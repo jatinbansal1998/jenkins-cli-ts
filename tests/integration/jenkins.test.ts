@@ -2172,6 +2172,8 @@ describe.skipIf(!integrationEnabled)(
               "--follow",
               "--plain",
             ]);
+            // A running build can report status before Jenkins starts its stage.
+            await logs.waitForOutput("restart-watch-started");
             const stageLogs = start([
               "logs",
               "--job-url",
@@ -2181,7 +2183,6 @@ describe.skipIf(!integrationEnabled)(
               "--follow",
               "--plain",
             ]);
-            await logs.waitForOutput("restart-watch-started");
             await stageLogs.waitForOutput("restart-watch-started");
 
             await gateway.restart();
