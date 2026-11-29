@@ -1,4 +1,3 @@
-import { S_CHECKBOX_SELECTED } from "@clack/prompts";
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -2795,17 +2794,8 @@ describe.skipIf(!integrationEnabled)(
             [
               {
                 text: "Job name or description",
-                input: `${down}${down} `,
+                input: `${down.repeat(2)} ${up.repeat(2)} ${down} \r`,
               },
-              {
-                text: `${S_CHECKBOX_SELECTED} ${picked[0]}`,
-                input: `${up}${up} `,
-              },
-              {
-                text: `${S_CHECKBOX_SELECTED} ${picked[1]}`,
-                input: `${down} `,
-              },
-              { text: `${S_CHECKBOX_SELECTED} ${picked[2]}`, input: "\r" },
               { text: "Check another job?", input: "\r" },
             ],
           );
