@@ -2782,16 +2782,10 @@ describe.skipIf(!integrationEnabled)(
       async () => {
         await withCliHome(async (home) => {
           await runCli(home, ["list", "--refresh", "--json"]);
-          // Picked out of name order: the output must follow the pick order.
-          const picked = ["cli-never-built", "cli-exact", "cli-history"];
-          const pickInput = picked
-            .map((name, index) => {
-              const clearPrevious = "\u007f".repeat(
-                index === 0 ? 0 : picked[index - 1]!.length,
-              );
-              return `${clearPrevious}${name}\t`;
-            })
-            .join("");
+          // A fresh picker sorts by name. Select the third, first, then second job.
+          const picked = ["cli-always-queued", "cli space job", "cli-activity"];
+          const down = "\u001b[B";
+          const up = "\u001b[A";
 
           // `status --json` reads one job; picking several is interactive only.
           const session = await observeInteractiveCli(
@@ -2800,7 +2794,7 @@ describe.skipIf(!integrationEnabled)(
             [
               {
                 text: "Job name or description",
-                input: `${pickInput}\r`,
+                input: `${down.repeat(2)} ${up.repeat(2)} ${down} \r`,
               },
               { text: "Check another job?", input: "\r" },
             ],

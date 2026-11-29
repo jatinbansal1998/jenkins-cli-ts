@@ -12,8 +12,8 @@ field. If a change truly needs to, open an issue first.
 
 ## Setup
 
-The project requires [Bun](https://bun.sh) 1.4.4 or newer: typechecking uses
-`bun check --no-script`, which requires that version. Follow the
+Use the [Bun](https://bun.sh) version pinned in `package.json`. GitHub Actions
+uses the same version for checks and release builds. Follow the
 [Development](README.md#development) section of the README to install, run, and
 build. [Testing](docs/testing.md) lists the prerequisites for the integration
 suites.
