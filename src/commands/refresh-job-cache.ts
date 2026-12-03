@@ -1,19 +1,18 @@
 /**
  * Hidden command run by the detached process that `loadJobs` spawns when the
- * job cache is stale. The parent hands over its resolved credentials through
- * an environment variable so this process never touches config or keychain.
+ * job cache is stale. The parent hands over its resolved credentials as JSON
+ * on stdin so this process never touches config or keychain.
  */
 import { CliError } from "../cli";
 import { JenkinsClient } from "../jenkins/client";
 import {
   clearJobCacheRefreshLock,
-  JOB_CACHE_REFRESH_ENV,
   type JobCacheRefreshPayload,
   loadJobs,
 } from "../jobs";
 
 export async function runJobCacheRefresh(): Promise<void> {
-  const env = parseRefreshEnv(process.env[JOB_CACHE_REFRESH_ENV]);
+  const env = parseRefreshPayload(await Bun.stdin.text());
   try {
     await loadJobs({
       client: new JenkinsClient({
@@ -33,16 +32,16 @@ export async function runJobCacheRefresh(): Promise<void> {
   }
 }
 
-function parseRefreshEnv(raw: string | undefined): JobCacheRefreshPayload {
+function parseRefreshPayload(raw: string): JobCacheRefreshPayload {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw ?? "");
+    parsed = JSON.parse(raw);
   } catch {
     parsed = undefined;
   }
   if (!parsed || typeof parsed !== "object") {
     throw new CliError(
-      `${JOB_CACHE_REFRESH_ENV} is missing or malformed.`,
+      "The job cache refresh payload on stdin is missing or malformed.",
       [],
       "INVALID_USAGE",
     );
@@ -67,7 +66,7 @@ function parseRefreshEnv(raw: string | undefined): JobCacheRefreshPayload {
     (transportRetries !== undefined && typeof transportRetries !== "number")
   ) {
     throw new CliError(
-      `${JOB_CACHE_REFRESH_ENV} is missing or malformed.`,
+      "The job cache refresh payload on stdin is missing or malformed.",
       [],
       "INVALID_USAGE",
     );
