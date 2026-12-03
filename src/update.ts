@@ -1,6 +1,5 @@
 import path from "node:path";
 import { chmod, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
-import parseSemver from "semver/functions/parse";
 import { lock } from "proper-lockfile";
 import {
   CLI_FLAGS,
@@ -196,10 +195,20 @@ function stripVersionPrefix(input: string): string {
   return input.trim().replace(/^v/i, "");
 }
 
+/**
+ * SemVer 2.0.0 grammar from semver.org. `Bun.semver.order` accepts looser
+ * input such as `1.2` or `01.0.0`, so versions are validated here first.
+ */
+const STRICT_SEMVER =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+
 export function compareVersions(a: string, b: string): number | null {
-  const aVersion = parseSemver(stripVersionPrefix(a));
-  const bVersion = parseSemver(stripVersionPrefix(b));
-  return aVersion && bVersion ? aVersion.compare(bVersion) : null;
+  const aVersion = stripVersionPrefix(a);
+  const bVersion = stripVersionPrefix(b);
+  if (!STRICT_SEMVER.test(aVersion) || !STRICT_SEMVER.test(bVersion)) {
+    return null;
+  }
+  return Bun.semver.order(aVersion, bVersion);
 }
 
 export async function readUpdateState(): Promise<UpdateState> {
