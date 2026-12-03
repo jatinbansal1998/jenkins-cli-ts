@@ -150,7 +150,7 @@ describe("job cache refresh", () => {
     const listJobs = mock(async () => [] as JenkinsJob[]);
     const resolveApiToken = mock(async () => "test-token");
     const spawnDetached = mock(
-      (_command: string[], _childEnv: Record<string, string>) => undefined,
+      async (_command: string[], _stdin: string) => undefined,
     );
     const restore = jobsModule.setJobsDepsForTesting({ spawnDetached });
     const load = () =>
@@ -164,14 +164,12 @@ describe("job cache refresh", () => {
       expect(listJobs).not.toHaveBeenCalled();
       expect(resolveApiToken).toHaveBeenCalledTimes(1);
       expect(spawnDetached).toHaveBeenCalledTimes(1);
-      const [command, childEnv] = spawnDetached.mock.calls[0] ?? [];
+      const [command, stdin] = spawnDetached.mock.calls[0] ?? [];
       expect(command?.slice(-2)).toEqual([
         "refresh-job-cache",
         "--non-interactive",
       ]);
-      expect(
-        JSON.parse(childEnv?.[jobsModule.JOB_CACHE_REFRESH_ENV] ?? ""),
-      ).toEqual({
+      expect(JSON.parse(stdin ?? "")).toEqual({
         jenkinsUrl: env.jenkinsUrl,
         jenkinsUser: env.jenkinsUser,
         jenkinsApiToken: "test-token",
@@ -249,7 +247,7 @@ describe("job cache refresh", () => {
       throw tokenError;
     });
     const spawnDetached = mock(
-      (_command: string[], _childEnv: Record<string, string>) => undefined,
+      async (_command: string[], _stdin: string) => undefined,
     );
     const restore = jobsModule.setJobsDepsForTesting({ spawnDetached });
 
@@ -274,7 +272,7 @@ describe("job cache refresh", () => {
     ];
     const listJobs = mock(async () => liveJobs);
     const spawnDetached = mock(
-      (_command: string[], _childEnv: Record<string, string>) => undefined,
+      async (_command: string[], _stdin: string) => undefined,
     );
     const restore = jobsModule.setJobsDepsForTesting({ spawnDetached });
     const load = () =>

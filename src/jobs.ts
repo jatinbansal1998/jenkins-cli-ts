@@ -112,22 +112,25 @@ export type JobCacheRefreshPayload = JobCacheEnv & { jenkinsApiToken: string };
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const REFRESH_LOCK_TTL_MS = 10 * 60 * 1000;
-export const JOB_CACHE_REFRESH_ENV = "JENKINS_CLI_JOB_CACHE_REFRESH";
 export const JOB_CACHE_REFRESH_COMMAND = "refresh-job-cache";
 
 type JobsDeps = {
-  spawnDetached: (command: string[], env: Record<string, string>) => void;
+  /** Starts `command` detached and writes `stdin` to it before returning. */
+  spawnDetached: (command: string[], stdin: string) => Promise<void>;
 };
 
 const defaultJobsDeps: JobsDeps = {
-  spawnDetached(command, env) {
-    Bun.spawn({
+  async spawnDetached(command, stdin) {
+    const child = Bun.spawn({
       cmd: command,
-      env: { ...process.env, ...env },
-      stdio: ["ignore", "ignore", "ignore"],
+      stdio: ["pipe", "ignore", "ignore"],
       detached: true,
       windowsHide: true,
-    }).unref();
+    });
+    // Flush before returning: the parent may exit as soon as this resolves.
+    await child.stdin.write(stdin);
+    await child.stdin.end();
+    child.unref();
   },
 };
 
@@ -215,9 +218,12 @@ async function scheduleBackgroundRefresh(
       timeoutMs: env.timeoutMs,
       transportRetries: env.transportRetries,
     };
-    jobsDeps.spawnDetached(
+    // The token goes over stdin, not the environment: a process's
+    // environment stays readable (`ps e`, /proc/<pid>/environ) for its whole
+    // life and is inherited by anything it starts.
+    await jobsDeps.spawnDetached(
       selfInvocation([JOB_CACHE_REFRESH_COMMAND, "--non-interactive"]),
-      { [JOB_CACHE_REFRESH_ENV]: JSON.stringify(payload) },
+      JSON.stringify(payload),
     );
   } catch (error) {
     // No worker will clear the lock, so release it for the next run.
