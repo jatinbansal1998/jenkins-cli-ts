@@ -3,3 +3,10 @@ preload = ["./tests/setup.ts"]
 coverageSkipTestFiles = true
 coveragePathIgnorePatterns = ["scripts/**", "tests/**"]
 coverageDir = "coverage"
+
+[install]
+# Save exact versions on `bun add`, so package.json matches the lockfile.
+exact = true
+# Refuse versions published in the last 3 days (seconds). A compromised
+# release is usually caught and pulled from npm within that window.
+minimumReleaseAge = 259200

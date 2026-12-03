@@ -50,7 +50,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
 
       - name: Install dependencies
-        run: bun install
+        # --frozen-lockfile silently resolves from package.json without bun.lock.
+        shell: bash
+        run: |
+          test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
+          bun install --frozen-lockfile
 
       - name: Install secure-store tooling (libsecret + keyring)
         run: |
@@ -194,7 +198,11 @@ jobs:
           java-version: "21"
 
       - name: Install dependencies
-        run: bun install
+        # --frozen-lockfile silently resolves from package.json without bun.lock.
+        shell: bash
+        run: |
+          test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
+          bun install --frozen-lockfile
 
       - name: Cache native Jenkins tools
         uses: actions/cache@v5
