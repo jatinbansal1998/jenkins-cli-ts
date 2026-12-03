@@ -50,7 +50,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
 
       - name: Install dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
 
       - name: Install secure-store tooling (libsecret + keyring)
         run: |
@@ -194,7 +194,7 @@ jobs:
           java-version: "21"
 
       - name: Install dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
 
       - name: Cache native Jenkins tools
         uses: actions/cache@v5
