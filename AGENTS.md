@@ -19,8 +19,8 @@
 - After your change, sweep what it orphaned: unused methods/constants/overloads,
   imports, properties nobody reads, test helpers with no callers. Delete them now;
   they are cheapest to remove while the context is loaded.
-- Keep UNRELATED cleanup out of the diff. If you notice pre-existing cruft outside
-  your change's blast radius, list it in your summary instead of fixing it inline.
+- Fix a bug or cruft in code you touch when the fix is small and certain, and say
+  so; list anything bigger in your summary instead of fixing it inline.
 - If you need a paragraph to justify a workaround, the code is wrong. Fix the code.
 
 Default to using Bun instead of Node.js.
