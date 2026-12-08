@@ -137,8 +137,20 @@ export class JenkinsClient {
 
     const jobs: JenkinsJob[] = [];
     const seen = new Set<string>();
+    const leaf = {
+      fields: FOLDER_LEAF_FIELDS,
+      label: "jobs",
+      normalize: (job: JenkinsApiJob) => {
+        const normalized = normalizeJob(job);
+        if (!normalized) {
+          printWarning(`Skipping malformed job entry: ${JSON.stringify(job)}`);
+        }
+        return normalized;
+      },
+      key: (job: JenkinsJob) => job.url,
+    };
     for (const item of data.jobs) {
-      await this.collectFolderJobs(item, jobs, seen);
+      await this.collectFolderItems(item, leaf, jobs, seen);
     }
 
     if (jobs.length === 0) {
@@ -172,8 +184,14 @@ export class JenkinsClient {
 
     const builds: RunningBuildSummary[] = [];
     const seen = new Set<string>();
+    const leaf = {
+      fields: RUNNING_BUILD_LEAF_FIELDS,
+      label: "running builds",
+      normalize: normalizeRunningBuild,
+      key: (build: RunningBuildSummary) => build.buildUrl,
+    };
     for (const item of data.jobs) {
-      await this.collectRunningBuilds(item, builds, seen);
+      await this.collectFolderItems(item, leaf, builds, seen);
     }
 
     builds.sort((left, right) => {
@@ -185,9 +203,16 @@ export class JenkinsClient {
     return builds;
   }
 
-  private async collectFolderJobs(
+  /** Walks folders (fetching ones Jenkins truncated at folderDepth) and keeps each leaf once. */
+  private async collectFolderItems<T>(
     item: JenkinsApiJob,
-    out: JenkinsJob[],
+    leaf: {
+      fields: string;
+      label: string;
+      normalize: (job: JenkinsApiJob) => T | null;
+      key: (value: T) => string;
+    },
+    out: T[],
     seen: Set<string>,
   ): Promise<void> {
     if (isFolderItem(item)) {
@@ -195,77 +220,30 @@ export class JenkinsClient {
       if (Array.isArray(item.jobs)) {
         children = item.jobs;
       } else if (typeof item.url === "string") {
-        const treeFields = buildFolderTree(
-          FOLDER_LEAF_FIELDS,
-          this.folderDepth,
-        );
+        const treeFields = buildFolderTree(leaf.fields, this.folderDepth);
         const folderUrl = this.withJob(
           item.url,
           `api/json?tree=jobs[${treeFields}]`,
         );
         const folderData = await this.requestJson<JenkinsJobsResponse>(
           folderUrl,
-          `list jobs in folder ${item.fullName ?? item.name ?? item.url}`,
+          `list ${leaf.label} in folder ${item.fullName ?? item.name ?? item.url}`,
         );
         children = Array.isArray(folderData.jobs) ? folderData.jobs : [];
       } else {
         return;
       }
       for (const child of children) {
-        await this.collectFolderJobs(child, out, seen);
+        await this.collectFolderItems(child, leaf, out, seen);
       }
       return;
     }
 
-    const normalized = normalizeJob(item);
-    if (!normalized) {
-      printWarning(`Skipping malformed job entry: ${JSON.stringify(item)}`);
-      return;
-    }
-    const key = normalizeUrl(normalized.url);
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(normalized);
-    }
-  }
-
-  private async collectRunningBuilds(
-    item: JenkinsApiJob,
-    out: RunningBuildSummary[],
-    seen: Set<string>,
-  ): Promise<void> {
-    if (isFolderItem(item)) {
-      let children: JenkinsApiJob[];
-      if (Array.isArray(item.jobs)) {
-        children = item.jobs;
-      } else if (typeof item.url === "string") {
-        const treeFields = buildFolderTree(
-          RUNNING_BUILD_LEAF_FIELDS,
-          this.folderDepth,
-        );
-        const folderUrl = this.withJob(
-          item.url,
-          `api/json?tree=jobs[${treeFields}]`,
-        );
-        const folderData = await this.requestJson<JenkinsJobsResponse>(
-          folderUrl,
-          `list running builds in folder ${item.fullName ?? item.name ?? item.url}`,
-        );
-        children = Array.isArray(folderData.jobs) ? folderData.jobs : [];
-      } else {
-        return;
-      }
-      for (const child of children) {
-        await this.collectRunningBuilds(child, out, seen);
-      }
-      return;
-    }
-
-    const normalized = normalizeRunningBuild(item);
+    const normalized = leaf.normalize(item);
     if (!normalized) {
       return;
     }
-    const key = normalizeUrl(normalized.buildUrl);
+    const key = normalizeUrl(leaf.key(normalized));
     if (!seen.has(key)) {
       seen.add(key);
       out.push(normalized);
