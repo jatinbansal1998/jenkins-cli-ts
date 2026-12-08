@@ -84,16 +84,14 @@ export function sortJobsByDisplayName(jobs: JenkinsJob[]): JenkinsJob[] {
 export function getSuggestedJobs(
   query: string,
   jobs: JenkinsJob[],
-  options?: { limit?: number },
 ): JenkinsJob[] {
-  const limit = options?.limit ?? MAX_OPTIONS;
   const trimmedQuery = query.trim();
   if (!trimmedQuery) {
-    return sortJobsByDisplayName(jobs).slice(0, limit);
+    return sortJobsByDisplayName(jobs).slice(0, MAX_OPTIONS);
   }
   return rankJobs(trimmedQuery, jobs)
     .filter((match) => match.score >= MIN_SCORE)
-    .slice(0, limit)
+    .slice(0, MAX_OPTIONS)
     .map((match) => match.job);
 }
 
