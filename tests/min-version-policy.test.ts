@@ -304,6 +304,10 @@ describe("minimum version policy", () => {
     await refreshMinimumVersionPolicy("0.7.0");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      GITHUB_VERSION_POLICY_URL,
+      expect.anything(),
+    );
     expect(updateState.minAllowedVersion).toBe("v1.2.3");
     expect(updateState.minAllowedMessage).toBe("Update is required.");
     expect(typeof updateState.minAllowedFetchedAt).toBe("string");
