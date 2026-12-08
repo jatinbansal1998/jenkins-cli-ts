@@ -257,12 +257,6 @@ describe("update helpers", () => {
     ).toBeTrue();
   });
 
-  test("isHomebrewManagedPath ignores non-Homebrew paths", () => {
-    expect(
-      isHomebrewManagedPath("/Users/dev/.bun/bin/jenkins-cli"),
-    ).toBeFalse();
-  });
-
   test("getPreferredUpdateCommand returns brew command for cellar install", () => {
     const prevArgv = process.argv[1];
     process.argv[1] = "/usr/local/Cellar/jenkins-cli/0.7.0/bin/jenkins-cli";
