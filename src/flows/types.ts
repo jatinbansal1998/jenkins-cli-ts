@@ -4,10 +4,8 @@ import type { EnvConfig } from "../env";
 /** All supported interactive flow definitions in the CLI. */
 type FlowId = "listInteractive" | "buildPre" | "buildPost" | "statusPost";
 
-/** Unique identifier for a state within a flow definition. */
 export type StateId = string;
 
-/** Event key used to resolve state transitions. */
 export type EventId = string;
 
 /** Terminal outcomes that stop flow execution. */
@@ -51,19 +49,16 @@ type PromptFilterOption = {
 /** Declarative prompt spec for a flow state. */
 export type PromptSpec<Ctx> =
   | {
-      /** Option picker prompt. */
       kind: "select";
       message: string | ((context: Ctx) => string);
       options: PromptOption[] | ((context: Ctx) => PromptOption[]);
     }
   | {
-      /** Yes/no confirmation prompt. */
       kind: "confirm";
       message: string | ((context: Ctx) => string);
       initialValue?: boolean | ((context: Ctx) => boolean);
     }
   | {
-      /** Free-form text input prompt. */
       kind: "text";
       message: string | ((context: Ctx) => string);
       placeholder?: string | ((context: Ctx) => string);
@@ -180,7 +175,6 @@ export type ActionEffectResult =
   | "root"
   | "exit";
 
-/** Runtime context for `listInteractive` flow. */
 export type ListInteractiveContext = {
   env: EnvConfig;
   jobs: JenkinsJob[];
@@ -201,7 +195,6 @@ export type ListInteractiveContext = {
   ) => Promise<ActionEffectResult>;
 };
 
-/** Runtime context for `buildPost` flow. */
 export type BuildPostContext = {
   env: EnvConfig;
   jobLabel: string;
@@ -254,7 +247,6 @@ export type BuildPreContext = {
   >;
 };
 
-/** Runtime context for `statusPost` flow. */
 export type StatusPostContext = {
   env: EnvConfig;
   targetLabel: string;

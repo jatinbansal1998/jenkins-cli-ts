@@ -71,7 +71,6 @@ type WaitOptions = {
   write?: JsonWrite;
 };
 
-/** JSON payload for the wait command. */
 type WaitJsonData = {
   result: string;
   build: JsonBuild;

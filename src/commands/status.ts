@@ -43,7 +43,6 @@ import { flows } from "../flows/definition";
 import { statusFlowHandlers } from "../flows/handlers";
 import type { ActionEffectResult, StatusPostContext } from "../flows/types";
 
-/** Options for the status command. */
 type StatusOptions = {
   client: JenkinsClient;
   env: EnvConfig;
@@ -58,7 +57,6 @@ type StatusOptions = {
   write?: JsonWrite;
 };
 
-/** JSON payload for the status command. */
 type StatusJsonData = {
   job: string;
   jobState?: JobState;

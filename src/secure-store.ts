@@ -162,7 +162,6 @@ export async function secureStoreLabel(
   return "OS secure store";
 }
 
-/** Stores (or updates) a token for the given account. */
 export async function setToken(
   account: string,
   token: string,

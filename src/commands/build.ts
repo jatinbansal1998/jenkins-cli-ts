@@ -102,7 +102,6 @@ import {
   type JsonWrite,
 } from "../json-output";
 
-/** Options for the build command. */
 type BuildOptions = {
   client: JenkinsClient;
   env: EnvConfig;

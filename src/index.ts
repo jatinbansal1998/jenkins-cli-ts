@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-/** CLI entry point for jenkins-cli. */
 import type { Argv } from "yargs";
 import yargs from "yargs/yargs";
 import parseArgs from "yargs-parser";
