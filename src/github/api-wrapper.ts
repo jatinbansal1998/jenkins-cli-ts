@@ -35,7 +35,6 @@ type GitHubReleaseRequestOptions = TimedRequestOptions & {
 
 type VersionPolicyRequestOptions = TimedRequestOptions & {
   currentVersion: string;
-  policyUrl?: string;
 };
 
 export async function fetchLatestRelease(
@@ -91,10 +90,9 @@ export async function downloadReleaseAsset(options: {
 export async function fetchVersionPolicy(
   options: VersionPolicyRequestOptions,
 ): Promise<unknown | null> {
-  const url = options.policyUrl ?? GITHUB_VERSION_POLICY_URL;
   const { controller, cleanup } = withTimeout(options.timeoutMs);
   try {
-    const response = await fetch(url, {
+    const response = await fetch(GITHUB_VERSION_POLICY_URL, {
       headers: createGitHubHeaders({
         version: options.currentVersion,
         headers: {

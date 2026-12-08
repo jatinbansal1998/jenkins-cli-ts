@@ -15,7 +15,6 @@ import {
   type UpdateState,
 } from "./update";
 
-const POLICY_URL = GITHUB_VERSION_POLICY_URL;
 const POLICY_FETCH_TIMEOUT_MS = 800;
 const POLICY_REFRESH_TTL_MS = 60 * 60 * 1000;
 export const MIN_VERSION_REFRESH_COMMAND = "refresh-version-policy";
@@ -170,7 +169,7 @@ export async function refreshMinimumVersionPolicy(
       minAllowedVersion: policy.minVersion,
       minAllowedMessage: policy.message,
       minAllowedFetchedAt: new Date().toISOString(),
-      minAllowedSourceUrl: POLICY_URL,
+      minAllowedSourceUrl: GITHUB_VERSION_POLICY_URL,
     });
   } catch {
     // Best-effort only; ignore failures.
@@ -194,7 +193,6 @@ async function fetchMinimumVersionPolicy(
   const payload = await fetchVersionPolicy({
     currentVersion,
     timeoutMs: POLICY_FETCH_TIMEOUT_MS,
-    policyUrl: POLICY_URL,
   });
   if (!payload) {
     return null;
