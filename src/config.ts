@@ -1,4 +1,4 @@
-import { normalizeOptionalString } from "./strings";
+import { normalizeOptionalString, parseBooleanFlag } from "./strings";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { chmod, mkdir, rename, rm } from "node:fs/promises";
@@ -308,7 +308,7 @@ function parseConfigContents(
           profiles,
           defaultProfile: undefined,
         });
-  const debug = parseBooleanLike(
+  const debug = parseBooleanFlag(
     record.debug ?? record[ENV_KEYS.JENKINS_DEBUG],
   );
 
@@ -396,7 +396,7 @@ function parseProfileRecord(
     "jenkinsUseCrumb",
     ENV_KEYS.JENKINS_USE_CRUMB,
   ]);
-  const folderDepth = firstPositiveInt(record, ["folderDepth"]);
+  const folderDepth = intAtLeast(record.folderDepth, 1);
   const timeoutMs = intAtLeast(record.timeoutMs, 1);
   const retries = intAtLeast(record.retries, 0);
   const tokenStorage = parseTokenStorage(record.tokenStorage);
@@ -552,38 +552,8 @@ function firstBoolean(
   return undefined;
 }
 
-function parseBooleanLike(value: unknown): boolean | undefined {
-  if (typeof value === "boolean") {
-    return value;
-  }
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const normalized = value.trim().toLowerCase();
-  if (normalized === "true" || normalized === "1") {
-    return true;
-  }
-  if (normalized === "false" || normalized === "0") {
-    return false;
-  }
-  return undefined;
-}
-
 function intAtLeast(value: unknown, min: number): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= min
     ? Math.floor(value)
     : undefined;
-}
-
-function firstPositiveInt(
-  record: Record<string, unknown>,
-  keys: string[],
-): number | undefined {
-  for (const key of keys) {
-    const value = record[key];
-    if (typeof value === "number" && Number.isFinite(value) && value >= 1) {
-      return Math.floor(value);
-    }
-  }
-  return undefined;
 }

@@ -7,9 +7,7 @@ export function normalizeOptionalString(value: unknown): string | undefined {
 }
 
 /** Tri-state boolean flag: "true"/"1" → true, "false"/"0" → false, else undefined. */
-export function parseBooleanFlag(
-  value: string | boolean | undefined,
-): boolean | undefined {
+export function parseBooleanFlag(value: unknown): boolean | undefined {
   if (typeof value === "boolean") {
     return value;
   }
