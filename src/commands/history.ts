@@ -1,10 +1,10 @@
 import { extractBranchFromParams, toParamRecord } from "../job-parameters";
-import { formatDuration } from "../status-format";
+import { formatDuration, resolveDurationMs } from "../status-format";
 import { truncateCell } from "../table";
 import { CliError, printLine, printOk } from "../cli";
 import { assertProtectedMutationAllowed, type EnvConfig } from "../env";
 import { printMenuActionError, runMenuAction } from "./menu-action";
-import type { JenkinsClient } from "../jenkins/client";
+import { type JenkinsClient, normalizePageOffset } from "../jenkins/client";
 import type { BuildHistoryEntry, BuildHistoryPage } from "../types/jenkins";
 import {
   jsonBuild,
@@ -81,7 +81,7 @@ export async function runHistory(
     jobUrl: options.jobUrl,
     nonInteractive: options.nonInteractive,
   });
-  const initialOffset = normalizeOffset(options.offset);
+  const initialOffset = normalizePageOffset(options.offset);
   const pageSize = options.limit ?? HISTORY_PAGE_SIZE;
 
   if (options.nonInteractive) {
@@ -163,7 +163,7 @@ async function runHistoryJson(options: HistoryOptions): Promise<void> {
         nonInteractive: true,
       });
       const page = await options.client.listBuildHistory(target.jobUrl, {
-        offset: normalizeOffset(options.offset),
+        offset: normalizePageOffset(options.offset),
         limit: options.limit ?? HISTORY_PAGE_SIZE,
       });
       return page.builds.map(jsonBuild);
@@ -468,7 +468,6 @@ async function runHistoryRebuildPostFlow(options: {
     definition: flows.buildPost,
     handlers: buildFlowHandlers,
     prompts: {
-      autocomplete: deps.autocomplete,
       confirm: deps.confirm,
       isCancel: deps.isCancel,
       select: deps.select,
@@ -626,32 +625,13 @@ function formatHistoryTimestamp(timestampMs: number | undefined): string {
 }
 
 function formatHistoryDuration(build: BuildHistoryEntry): string {
-  const durationMs = resolveHistoryDuration(build);
+  const durationMs = resolveDurationMs(build);
   if (durationMs <= 0) {
     return "-";
   }
   return formatDuration(durationMs);
 }
 
-function resolveHistoryDuration(build: BuildHistoryEntry): number {
-  if (
-    build.building &&
-    typeof build.timestampMs === "number" &&
-    build.timestampMs > 0
-  ) {
-    return Math.max(0, Date.now() - build.timestampMs);
-  }
-  return typeof build.durationMs === "number" ? build.durationMs : 0;
-}
-
 function padCell(value: string, width: number): string {
   return value.padEnd(width, " ");
-}
-
-function normalizeOffset(value: number | undefined): number {
-  if (!Number.isFinite(value) || typeof value !== "number") {
-    return 0;
-  }
-  const normalized = Math.floor(value);
-  return normalized >= 0 ? normalized : 0;
 }

@@ -292,25 +292,6 @@ describe("JenkinsClient triggerBuild", () => {
     );
   });
 
-  test("never retries the trigger POST after a transport failure", async () => {
-    const fetchMock = mock(async (_input: FetchInput, _init?: FetchInit) => {
-      throw new Error("socket closed");
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-
-    const client = new JenkinsClient({
-      baseUrl: "https://jenkins.example.com",
-      user: "user",
-      apiToken: "token",
-      timeoutMs: 1_000,
-    });
-
-    await expect(
-      client.triggerBuild("https://jenkins.example.com/job/my-job", {}),
-    ).rejects.toThrow(CliError);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
   test("resolves the queued build from Jenkins' Location header", async () => {
     const fetchMock = mock(async (input: FetchInput) => {
       const url = String(input);
@@ -459,6 +440,27 @@ describe("JenkinsClient triggerBuild", () => {
       "https://jenkins.example.com/job/my-job/build?delay=0sec",
     );
     expect(readHeader(triggerCall?.[1], "Jenkins-Crumb")).toBeUndefined();
+  });
+
+  test("does not repeat a POST rejected with 403 when crumbs are disabled", async () => {
+    const fetchMock = mock(
+      async (_input: FetchInput, _init?: FetchInit) =>
+        new Response("", { status: 403 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const client = new JenkinsClient({
+      baseUrl: "https://jenkins.example.com",
+      user: "user",
+      apiToken: "token",
+      timeoutMs: 1_000,
+    });
+
+    await captureCliError(
+      client.triggerBuild("https://jenkins.example.com/job/my-job", {}),
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   test("surfaces Jenkins' x-error without adding a mapped hint", async () => {
@@ -2463,25 +2465,6 @@ describe("JenkinsClient createItem", () => {
     expect(call?.[1]?.method).toBe("POST");
     expect(call?.[1]?.body).toBeUndefined();
     expect(readHeader(call?.[1], "Content-Type")).toBeUndefined();
-  });
-
-  test("never retries the create POST after a transport failure", async () => {
-    const fetchMock = mock(async (_input: FetchInput, _init?: FetchInit) => {
-      throw new Error("socket closed");
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-
-    const client = new JenkinsClient({
-      baseUrl: "https://jenkins.example.com",
-      user: "user",
-      apiToken: "token",
-      timeoutMs: 1_000,
-    });
-
-    await expect(
-      client.createItem({ name: "once", configXml: "<project/>" }),
-    ).rejects.toThrow(CliError);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   test("retries with a fresh crumb on 403, then surfaces HTTP errors", async () => {

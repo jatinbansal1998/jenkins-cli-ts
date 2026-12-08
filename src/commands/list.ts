@@ -20,7 +20,6 @@ import type {
   ListInteractiveContext,
 } from "../flows/types";
 
-/** Options for the list command. */
 type ListOptions = {
   client: JenkinsClient;
   env: EnvConfig;
@@ -159,7 +158,6 @@ async function runListActionMenu(
     definition: flows.listInteractive,
     handlers: listFlowHandlers,
     prompts: {
-      autocomplete: listDeps.autocomplete,
       select: listDeps.select,
       confirm: listDeps.confirm,
       text: listDeps.text,

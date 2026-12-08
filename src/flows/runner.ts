@@ -69,9 +69,6 @@ async function resolvePromptValue<Ctx>(
       ...(typeof prompt.placeholder !== "undefined"
         ? { placeholder: resolveValue(prompt.placeholder, context) }
         : {}),
-      ...(typeof prompt.maxItems !== "undefined"
-        ? { maxItems: resolveValue(prompt.maxItems, context) }
-        : {}),
     });
     if (prompts.isCancel(response)) {
       return ESC_SENTINEL;

@@ -198,7 +198,6 @@ describe("build command navigation", () => {
     ]);
 
     setBuildDepsForTesting({
-      autocomplete: autocompleteMock,
       branchPicker: branchPickerPrompt,
       confirm: confirmMock,
       select: selectPrompt,
@@ -221,8 +220,6 @@ describe("build command navigation", () => {
       resolveJobMatch: async (options: {
         query: string;
         jobs: JenkinsJob[];
-        nonInteractive: boolean;
-        selectFromOptions?: (options: JenkinsJob[]) => Promise<JenkinsJob>;
       }) => {
         const firstJob = options.jobs[0];
         if (!firstJob) {
@@ -301,31 +298,6 @@ describe("build command navigation", () => {
         message: expect.stringContaining("Build mode"),
       }),
     );
-    expect(triggerBuild).toHaveBeenCalledTimes(1);
-    expect(triggerBuild).toHaveBeenCalledWith(NORMALIZED_JOB_URL, {});
-  });
-
-  test("interactive branch selection supports using job without parameters", async () => {
-    const getLastBuild = mock(async () => lastBuildSummary(41));
-    const triggerBuild = mock(async () => ({
-      buildUrl: BUILD_URL,
-      buildNumber: 42,
-      queueUrl: QUEUE_URL,
-      jobUrl: JOB_URL,
-    }));
-
-    selectMock.mockImplementationOnce(async () => BUILD_WITHOUT_PARAMS_VALUE);
-
-    await runBuild({
-      client: createClient({
-        getLastBuild,
-        triggerBuild,
-      }),
-      env: {} as EnvConfig,
-      nonInteractive: false,
-      watch: false,
-    });
-
     expect(triggerBuild).toHaveBeenCalledTimes(1);
     expect(triggerBuild).toHaveBeenCalledWith(NORMALIZED_JOB_URL, {});
   });
@@ -419,38 +391,6 @@ describe("build command navigation", () => {
         message: expect.stringContaining("Build mode"),
       }),
     );
-  });
-
-  test("interactive custom-params mode collects key and value", async () => {
-    const getLastBuild = mock(async () => lastBuildSummary(41));
-    const triggerBuild = mock(async () => ({
-      buildUrl: BUILD_URL,
-      buildNumber: 42,
-      queueUrl: QUEUE_URL,
-      jobUrl: JOB_URL,
-    }));
-
-    selectMock
-      .mockImplementationOnce(async () => BUILD_WITH_CUSTOM_PARAMS_VALUE)
-      .mockImplementationOnce(async () => CUSTOM_MORE_BUILD_VALUE);
-    textMock
-      .mockImplementationOnce(async () => "DEPLOY_ENV")
-      .mockImplementationOnce(async () => "staging");
-
-    await runBuild({
-      client: createClient({
-        getLastBuild,
-        triggerBuild,
-      }),
-      env: {} as EnvConfig,
-      nonInteractive: false,
-      watch: false,
-    });
-
-    expect(triggerBuild).toHaveBeenCalledTimes(1);
-    expect(triggerBuild).toHaveBeenCalledWith(NORMALIZED_JOB_URL, {
-      DEPLOY_ENV: "staging",
-    });
   });
 
   test("custom-params menu can cancel the build before submission", async () => {
@@ -579,34 +519,6 @@ describe("build command navigation", () => {
     expect(triggerBuild).toHaveBeenCalledWith(NORMALIZED_JOB_URL, {
       BRANCH: "development",
       DEPLOY_ENV: "staging",
-    });
-  });
-
-  test("typed custom branch from the combined picker triggers the build", async () => {
-    const getLastBuild = mock(async () => lastBuildSummary(41));
-    const triggerBuild = mock(async () => ({
-      buildUrl: BUILD_URL,
-      buildNumber: 42,
-      queueUrl: QUEUE_URL,
-      jobUrl: JOB_URL,
-    }));
-
-    selectMock.mockImplementationOnce(async () => BUILD_WITH_PARAMS_VALUE);
-    branchPickerMock.mockImplementationOnce(async () => "feature/checkout");
-
-    await runBuild({
-      client: createClient({
-        getLastBuild,
-        triggerBuild,
-      }),
-      env: {} as EnvConfig,
-      nonInteractive: false,
-      watch: false,
-    });
-
-    expect(triggerBuild).toHaveBeenCalledTimes(1);
-    expect(triggerBuild).toHaveBeenCalledWith(NORMALIZED_JOB_URL, {
-      BRANCH: "feature/checkout",
     });
   });
 

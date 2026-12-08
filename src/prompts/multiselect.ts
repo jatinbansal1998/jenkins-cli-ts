@@ -11,7 +11,7 @@ import {
   symbol,
   symbolBar,
 } from "@clack/prompts";
-import type { Readable, Writable } from "node:stream";
+import type { Writable } from "node:stream";
 import { styleText } from "node:util";
 import { formatFocusedOption } from "./focused-option";
 
@@ -27,14 +27,7 @@ type MultiselectOption<Value extends Primitive> = {
 type MultiselectOptions<Value extends Primitive> = {
   message: string;
   options: MultiselectOption<Value>[];
-  initialValues?: Value[];
-  maxItems?: number;
   required?: boolean;
-  cursorAt?: Value;
-  showInstructions?: boolean;
-  withGuide?: boolean;
-  signal?: AbortSignal;
-  input?: Readable;
   output?: Writable;
 };
 
@@ -92,15 +85,10 @@ export async function multiselect<Value extends Primitive>(
   options: MultiselectOptions<Value>,
 ): Promise<Value[] | symbol> {
   const required = options.required ?? true;
-  const showInstructions = options.showInstructions ?? true;
   const prompt = new MultiSelectPrompt<MultiselectOption<Value>>({
     options: options.options,
-    signal: options.signal,
-    input: options.input,
     output: options.output,
-    initialValues: options.initialValues,
     required,
-    cursorAt: options.cursorAt,
     validate(value): string | undefined {
       if (required && (!value || value.length === 0)) {
         return "Please select at least one option.";
@@ -108,7 +96,7 @@ export async function multiselect<Value extends Primitive>(
       return undefined;
     },
     render() {
-      const hasGuide = options.withGuide ?? settings.withGuide;
+      const hasGuide = settings.withGuide;
       const message = wrapTextWithPrefix(
         options.output,
         options.message,
@@ -178,16 +166,11 @@ export async function multiselect<Value extends Primitive>(
             ...(hasGuide ? [styleText("yellow", S_BAR_END)] : []),
             ...this.error.split("\n").map((line) => styleText("yellow", line)),
           ]
-        : showInstructions
-          ? formatInstructionFooter(MULTISELECT_INSTRUCTIONS, hasGuide)
-          : hasGuide
-            ? [styleText("cyan", S_BAR_END)]
-            : [];
+        : formatInstructionFooter(MULTISELECT_INSTRUCTIONS, hasGuide);
       const renderedOptions = limitOptions({
         output: options.output,
         options: this.options,
         cursor: this.cursor,
-        maxItems: options.maxItems,
         columnPadding: prefix.length,
         rowPadding: titleRows + footer.length + 1,
         style: formatOption,

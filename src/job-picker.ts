@@ -1,6 +1,10 @@
 import { autocomplete, autocompleteMultiselect, isCancel } from "./clack";
 import type { EnvConfig } from "./env";
-import type { PromptAdapter, PromptOption } from "./flows/types";
+import type {
+  AutocompletePrompt,
+  PromptAdapter,
+  PromptOption,
+} from "./flows/types";
 import { findJobByUrl } from "./job-url";
 import { getJobDisplayLabel, getSuggestedJobs } from "./jobs";
 import { loadPreferredJobs } from "./recent-jobs";
@@ -21,7 +25,7 @@ export type JobPickerResult =
   | { kind: "cancelled"; userInput: string };
 
 export type JobPickerDeps = {
-  autocomplete: PromptAdapter["autocomplete"];
+  autocomplete: AutocompletePrompt;
   autocompleteMultiselect: NonNullable<
     PromptAdapter["autocompleteMultiselect"]
   >;

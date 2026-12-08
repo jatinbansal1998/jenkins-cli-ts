@@ -1,5 +1,4 @@
 import { withTimeout } from "../with-timeout";
-import { extractBranchParam } from "../job-parameters";
 /**
  * Jenkins REST API client.
  * Handles authentication, CSRF crumbs, and provides methods for
@@ -10,7 +9,12 @@ import { rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { CliError, printWarning } from "../cli";
 
-import { normalizeJobParameterDefinitions } from "../job-parameters";
+import {
+  extractBranchParam,
+  normalizeJobParameterDefinitions,
+} from "../job-parameters";
+import { normalizeJobUrl } from "../job-url";
+import { normalizeOptionalString } from "../strings";
 import { normalizePendingInputActions } from "../pipeline-inputs";
 import { JENKINS_READ_LIMIT, mapWithLimit } from "../map-with-limit";
 import {
@@ -87,27 +91,6 @@ import type {
   TestFailure,
 } from "../types/jenkins";
 
-export type {
-  BuildArtifacts,
-  BuildChangesReport,
-  BuildHistoryPage,
-  BuildStatus,
-  BuildTestReport,
-  ConsoleChunk,
-  CreateItemOptions,
-  JenkinsClientOptions,
-  JenkinsJob,
-  JobParameterDefinition,
-  JobStatus,
-  LastBuildSummary,
-  NodesSummary,
-  QueueBuildReference,
-  QueueItemSummary,
-  RunningBuildSummary,
-  TriggerBuildParams,
-  TriggerBuildResult,
-} from "../types/jenkins";
-
 export class JenkinsClient {
   private readonly baseUrl: string;
   private readonly user: string;
@@ -158,8 +141,20 @@ export class JenkinsClient {
 
     const jobs: JenkinsJob[] = [];
     const seen = new Set<string>();
+    const leaf = {
+      fields: FOLDER_LEAF_FIELDS,
+      label: "jobs",
+      normalize: (job: JenkinsApiJob) => {
+        const normalized = normalizeJob(job);
+        if (!normalized) {
+          printWarning(`Skipping malformed job entry: ${JSON.stringify(job)}`);
+        }
+        return normalized;
+      },
+      key: (job: JenkinsJob) => job.url,
+    };
     for (const item of data.jobs) {
-      await this.collectFolderJobs(item, jobs, seen);
+      await this.collectFolderItems(item, leaf, jobs, seen);
     }
 
     if (jobs.length === 0) {
@@ -193,8 +188,14 @@ export class JenkinsClient {
 
     const builds: RunningBuildSummary[] = [];
     const seen = new Set<string>();
+    const leaf = {
+      fields: RUNNING_BUILD_LEAF_FIELDS,
+      label: "running builds",
+      normalize: normalizeRunningBuild,
+      key: (build: RunningBuildSummary) => build.buildUrl,
+    };
     for (const item of data.jobs) {
-      await this.collectRunningBuilds(item, builds, seen);
+      await this.collectFolderItems(item, leaf, builds, seen);
     }
 
     builds.sort((left, right) => {
@@ -206,9 +207,16 @@ export class JenkinsClient {
     return builds;
   }
 
-  private async collectFolderJobs(
+  /** Walks folders (fetching ones Jenkins truncated at folderDepth) and keeps each leaf once. */
+  private async collectFolderItems<T>(
     item: JenkinsApiJob,
-    out: JenkinsJob[],
+    leaf: {
+      fields: string;
+      label: string;
+      normalize: (job: JenkinsApiJob) => T | null;
+      key: (value: T) => string;
+    },
+    out: T[],
     seen: Set<string>,
   ): Promise<void> {
     if (isFolderItem(item)) {
@@ -216,77 +224,30 @@ export class JenkinsClient {
       if (Array.isArray(item.jobs)) {
         children = item.jobs;
       } else if (typeof item.url === "string") {
-        const treeFields = buildFolderTree(
-          FOLDER_LEAF_FIELDS,
-          this.folderDepth,
-        );
+        const treeFields = buildFolderTree(leaf.fields, this.folderDepth);
         const folderUrl = this.withJob(
           item.url,
           `api/json?tree=jobs[${treeFields}]`,
         );
         const folderData = await this.requestJson<JenkinsJobsResponse>(
           folderUrl,
-          `list jobs in folder ${item.fullName ?? item.name ?? item.url}`,
+          `list ${leaf.label} in folder ${item.fullName ?? item.name ?? item.url}`,
         );
         children = Array.isArray(folderData.jobs) ? folderData.jobs : [];
       } else {
         return;
       }
       for (const child of children) {
-        await this.collectFolderJobs(child, out, seen);
+        await this.collectFolderItems(child, leaf, out, seen);
       }
       return;
     }
 
-    const normalized = normalizeJob(item);
-    if (!normalized) {
-      printWarning(`Skipping malformed job entry: ${JSON.stringify(item)}`);
-      return;
-    }
-    const key = normalizeUrl(normalized.url);
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(normalized);
-    }
-  }
-
-  private async collectRunningBuilds(
-    item: JenkinsApiJob,
-    out: RunningBuildSummary[],
-    seen: Set<string>,
-  ): Promise<void> {
-    if (isFolderItem(item)) {
-      let children: JenkinsApiJob[];
-      if (Array.isArray(item.jobs)) {
-        children = item.jobs;
-      } else if (typeof item.url === "string") {
-        const treeFields = buildFolderTree(
-          RUNNING_BUILD_LEAF_FIELDS,
-          this.folderDepth,
-        );
-        const folderUrl = this.withJob(
-          item.url,
-          `api/json?tree=jobs[${treeFields}]`,
-        );
-        const folderData = await this.requestJson<JenkinsJobsResponse>(
-          folderUrl,
-          `list running builds in folder ${item.fullName ?? item.name ?? item.url}`,
-        );
-        children = Array.isArray(folderData.jobs) ? folderData.jobs : [];
-      } else {
-        return;
-      }
-      for (const child of children) {
-        await this.collectRunningBuilds(child, out, seen);
-      }
-      return;
-    }
-
-    const normalized = normalizeRunningBuild(item);
+    const normalized = leaf.normalize(item);
     if (!normalized) {
       return;
     }
-    const key = normalizeUrl(normalized.buildUrl);
+    const key = normalizeJobUrl(leaf.key(normalized));
     if (!seen.has(key)) {
       seen.add(key);
       out.push(normalized);
@@ -847,52 +808,18 @@ export class JenkinsClient {
       .map((segment) => encodeURIComponent(segment))
       .join("/");
     const url = this.withJob(buildUrl, `artifact/${encodedPath}`);
-    const headers: Record<string, string> = {
-      Authorization: await this.authHeader(),
-    };
-
-    logApiRequest("GET", url, headers);
-
-    const { controller, cleanup } = withTimeout(this.timeoutMs);
-    let response: Response;
-    try {
-      // Only the response headers are guarded by the timeout; once the stream
-      // starts we clear it so large downloads are not aborted mid-flight.
-      response = await fetch(url, {
-        method: "GET",
-        headers,
-        signal: controller.signal,
-      });
-    } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") {
-        logNetworkError("GET", url, "TIMEOUT");
-
-        throw new CliError(
-          `Request timed out while trying to download artifact ${relativePath}: Jenkins did not respond within ${this.timeoutMs}ms.`,
-          timeoutHints(this.baseUrl),
-          "JENKINS_TIMEOUT",
-          { cause: error },
-        );
-      }
-      const errorMsg = error instanceof Error ? error.message : "Unknown error";
-      logNetworkError("GET", url, errorMsg);
-
-      throw new CliError(
-        `Network error while trying to download artifact ${relativePath}.`,
-        [`Check your network and that ${this.baseUrl} is reachable.`],
-        "JENKINS_UNREACHABLE",
-        { cause: error },
-      );
-    } finally {
-      cleanup();
-    }
-
+    const context = `download artifact ${relativePath}`;
+    // Retries stay off and the deadline covers only the response headers, so
+    // a large download is never aborted or restarted mid-stream.
+    const response = await this.fetchWithTimeout(
+      url,
+      { method: "GET", headers: { Authorization: await this.authHeader() } },
+      0,
+      context,
+    );
     if (!response.ok) {
-      logApiError("GET", url, response.status, response.headers);
-
-      await this.raiseHttpError(response, `download artifact ${relativePath}`);
+      await this.raiseHttpError(response, context);
     }
-    logApiResponse("GET", url, response.status, response.headers);
 
     // FileSink writes from offset 0 but does not truncate, so a smaller new
     // payload could leave trailing bytes from a previous file. Removing any
@@ -1450,10 +1377,6 @@ export class JenkinsClient {
     return Number.isSafeInteger(size) && size > 0 ? size : 0;
   }
 
-  async getPipelineDescription(buildUrl: string): Promise<PipelineInfo | null> {
-    return await this.getPipelineInfo(buildUrl);
-  }
-
   async getPipelineNodeDescription(
     nodeUrl: string,
   ): Promise<JenkinsPipelineNodeResponse | null> {
@@ -1658,29 +1581,10 @@ export class JenkinsClient {
       options.contentType ?? "application/x-www-form-urlencoded";
     const transportRetries = options.transportRetries ?? this.transportRetries;
     const redirect = options.redirect ?? "follow";
-    if (!this.useCrumb) {
-      const headers: Record<string, string> = {
-        Authorization: await this.authHeader(),
-      };
-      if (options.body !== undefined) {
-        headers["Content-Type"] = contentType;
-      }
-      return await this.fetchWithTimeout(
-        options.url,
-        {
-          method: "POST",
-          headers,
-          redirect,
-          ...(options.signal ? { signal: options.signal } : {}),
-          ...(options.body !== undefined ? { body: options.body } : {}),
-        },
-        transportRetries,
-        options.context,
-      );
-    }
-
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const crumb = await this.getCrumb();
+    // At most two attempts: a 403 on the first means a stale crumb, so the
+    // second fetches a fresh one. Without crumbs there is nothing to refresh.
+    for (let attempt = 0; ; attempt += 1) {
+      const crumb = this.useCrumb ? await this.getCrumb() : null;
       const headers: Record<string, string> = {
         Authorization: await this.authHeader(),
       };
@@ -1702,18 +1606,12 @@ export class JenkinsClient {
         transportRetries,
         options.context,
       );
-      if (response.status === 403 && attempt === 0) {
+      if (response.status === 403 && attempt === 0 && this.useCrumb) {
         this.crumbCache = undefined;
         continue;
       }
       return response;
     }
-
-    throw new CliError(
-      `Unable to complete request while trying to ${options.context}.`,
-      ["Try again, or check the Jenkins server logs."],
-      "JENKINS_HTTP_ERROR",
-    );
   }
 
   private async getCrumb(): Promise<Crumb | null> {
@@ -1998,7 +1896,7 @@ export class JenkinsClient {
     }
   }
 
-  private async getPipelineInfo(
+  async getPipelineInfo(
     buildUrl: string,
     options: {
       includeFailure?: boolean;
@@ -2089,8 +1987,8 @@ export class JenkinsClient {
 
     const failedNode = findFailedPipelineNode(stageNode);
     const reason =
-      cleanFailureReason(failedNode?.error?.message) ||
-      cleanFailureReason(stageNode.error?.message) ||
+      normalizeOptionalString(failedNode?.error?.message) ||
+      normalizeOptionalString(stageNode.error?.message) ||
       statusToReason(failedNode?.status) ||
       statusToReason(stageNode.status);
 
@@ -2267,10 +2165,6 @@ function buildFolderTree(fields: string, depth: number): string {
 
 function isFolderItem(item: JenkinsApiJob): boolean {
   return typeof item._class === "string" && FOLDER_CLASSES.has(item._class);
-}
-
-function normalizeUrl(value: string): string {
-  return value.trim().replace(/\/+$/, "");
 }
 
 function runningBuildDisplayName(build: RunningBuildSummary): string {
@@ -2514,22 +2408,14 @@ function extractTriggeredBy(
   return undefined;
 }
 
-/** Trimmed non-empty string, or undefined for any other wire value. Plugins
- * and proxies do return non-string scalars where strings are expected. */
-function trimmedText(value: unknown): string | undefined {
-  return typeof value === "string"
-    ? normalizedOptionalText(value.trim())
-    : undefined;
-}
-
 function normalizeBuildCause(cause: JenkinsApiBuildCause): BuildCause {
-  const causeClass = trimmedText(cause._class);
+  const causeClass = normalizeOptionalString(cause._class);
   return {
     type: (causeClass && CAUSE_TYPE_BY_CLASS[causeClass]) || "other",
-    summary: trimmedText(cause.shortDescription),
-    userId: trimmedText(cause.userId),
-    userName: trimmedText(cause.userName),
-    upstreamJob: trimmedText(cause.upstreamProject),
+    summary: normalizeOptionalString(cause.shortDescription),
+    userId: normalizeOptionalString(cause.userId),
+    userName: normalizeOptionalString(cause.userName),
+    upstreamJob: normalizeOptionalString(cause.upstreamProject),
     upstreamBuild:
       typeof cause.upstreamBuild === "number" ? cause.upstreamBuild : undefined,
   };
@@ -2643,9 +2529,11 @@ function normalizeChangeItem(
   // Plugins disagree on the id field: git reports commitId, Subversion also
   // reports a numeric revision, others only the generic Entry id.
   const rawId = [item.commitId, item.id, item.revision].find(
-    (candidate) => typeof candidate === "number" || trimmedText(candidate),
+    (candidate) =>
+      typeof candidate === "number" || normalizeOptionalString(candidate),
   );
-  const id = typeof rawId === "number" ? String(rawId) : trimmedText(rawId);
+  const id =
+    typeof rawId === "number" ? String(rawId) : normalizeOptionalString(rawId);
   const timestampMs =
     typeof item.timestamp === "number" && item.timestamp >= 0
       ? item.timestamp
@@ -2671,7 +2559,7 @@ function normalizeChangeItem(
     : fetchedPaths;
   const author =
     item.author && typeof item.author === "object"
-      ? trimmedText(item.author.fullName)
+      ? normalizeOptionalString(item.author.fullName)
       : undefined;
   return {
     id,
@@ -2716,7 +2604,8 @@ function normalizeBuildChanges(
     [];
   const rawChangeSets = collectChangeSets(payload);
   const gitChangeSetCount = rawChangeSets.filter(
-    (changeSet) => trimmedText(changeSet?.kind)?.toLowerCase() === "git",
+    (changeSet) =>
+      normalizeOptionalString(changeSet?.kind)?.toLowerCase() === "git",
   ).length;
   for (const changeSet of rawChangeSets) {
     if (!changeSet || typeof changeSet !== "object") {
@@ -2725,7 +2614,7 @@ function normalizeBuildChanges(
     if (changeSet.items !== undefined && !Array.isArray(changeSet.items)) {
       throw malformedChanges();
     }
-    const sourceType = trimmedText(changeSet.kind) ?? "unknown";
+    const sourceType = normalizeOptionalString(changeSet.kind) ?? "unknown";
     const changes: BuildChange[] = [];
     for (const item of changeSet.items ?? []) {
       if (!item || typeof item !== "object") {
@@ -3036,11 +2925,6 @@ function isFailureStatus(status: string | undefined): boolean {
   );
 }
 
-function cleanFailureReason(value: string | undefined): string | undefined {
-  const normalized = value?.trim() ?? "";
-  return normalized || undefined;
-}
-
 function statusToReason(status: string | undefined): string | undefined {
   const normalized = (status ?? "").trim();
   return normalized ? `Pipeline step status: ${normalized}` : undefined;
@@ -3054,7 +2938,7 @@ function normalizePageLimit(value: number | undefined): number {
   return normalized > 0 ? normalized : 5;
 }
 
-function normalizePageOffset(value: number | undefined): number {
+export function normalizePageOffset(value: number | undefined): number {
   if (!Number.isFinite(value) || typeof value !== "number") {
     return 0;
   }

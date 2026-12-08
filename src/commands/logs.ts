@@ -7,6 +7,7 @@ import { CliError, printHint, printWarning, writeStdout } from "../cli";
 import type { EnvConfig } from "../env";
 import type { JenkinsClient } from "../jenkins/client";
 import {
+  countCompleteLines,
   filterTimestampedLog,
   parseSinceCutoff,
   parseTimestampResponse,
@@ -361,9 +362,7 @@ async function resolveEffectiveOptions(
     effective.grep,
   );
   if (interactive && !hasExplicitMode) {
-    const pipeline = await options.client.getPipelineDescription(
-      target.buildUrl,
-    );
+    const pipeline = await options.client.getPipelineInfo(target.buildUrl);
     const mode = await activeLogsDependencies.select({
       message: "Choose log view",
       options: [
@@ -868,9 +867,7 @@ async function readSinceSnapshot(options: {
     if (log.cancelled) {
       return { ...log, skippedBytes: 0 };
     }
-    const completeLines = splitLogLines(log.text).filter((line) =>
-      /(?:\r\n|\n|\r)$/.test(line),
-    ).length;
+    const completeLines = countCompleteLines(splitLogLines(log.text));
     [controllerNow, timestamps] = await Promise.all([
       readControllerNow(),
       client.getConsoleTimestamps(buildUrl, {

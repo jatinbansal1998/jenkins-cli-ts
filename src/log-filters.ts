@@ -48,43 +48,6 @@ export function parseSinceCutoff(value: string, nowMs: number): number {
   return timestamp;
 }
 
-export function filterLogSince(
-  text: string,
-  timestampText: string,
-  cutoffMs: number,
-): FilteredLog {
-  const lines = splitLogLines(text);
-  const completeLineCount = countCompleteLines(lines);
-  const timestamps = timestampText
-    .split(/\r?\n/)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-
-  if (completeLineCount === 0) {
-    return { text, skippedBytes: 0 };
-  }
-  if (timestamps.length !== completeLineCount) {
-    throw timestampCapabilityError(
-      `Jenkins returned ${timestamps.length} timestamps for ${completeLineCount} complete log lines.`,
-    );
-  }
-
-  const parsed = timestamps.map((entry) => Date.parse(entry));
-  if (parsed.some((entry) => !Number.isFinite(entry))) {
-    throw timestampCapabilityError(
-      "Jenkins returned timestamp metadata in an unsupported format.",
-    );
-  }
-
-  const firstIncluded = parsed.findIndex((timestamp) => timestamp >= cutoffMs);
-  const index = firstIncluded < 0 ? completeLineCount : firstIncluded;
-  const skipped = lines.slice(0, index).join("");
-  return {
-    text: lines.slice(index).join(""),
-    skippedBytes: Buffer.byteLength(skipped),
-  };
-}
-
 export function filterTimestampedLog(
   timestampedText: string,
   cutoffMs: number,
@@ -203,7 +166,7 @@ export function timestampCapabilityError(message: string): CliError {
   );
 }
 
-function countCompleteLines(lines: string[]): number {
+export function countCompleteLines(lines: string[]): number {
   return lines.filter((line) => /(?:\r\n|\n|\r)$/.test(line)).length;
 }
 

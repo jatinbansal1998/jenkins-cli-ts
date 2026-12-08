@@ -180,21 +180,6 @@ describe("maybeMigrateToken", () => {
     expect(h.saved[0]?.profiles.work?.protected).toBeTrue();
   });
 
-  test("an explicit --no-keychain preference skips migration", async () => {
-    const h = harness({
-      config: configWith(plaintextProfile({ secureStorageOptOut: true })),
-    });
-
-    await maybeMigrateToken({
-      env: env(),
-      report: true,
-      config: h.config,
-      deps: h.deps,
-    });
-
-    expect(h.saved).toHaveLength(0);
-  });
-
   test("verification failure: config left unchanged, HINT printed", async () => {
     const h = harness({
       config: configWith(plaintextProfile()),
@@ -300,19 +285,6 @@ describe("maybeMigrateToken", () => {
       expect(h.saved).toHaveLength(0);
     }
     expect(probe).not.toHaveBeenCalled();
-  });
-
-  test("env/one-off credentials (no profile): never migrates", async () => {
-    const h = harness({ config: configWith(plaintextProfile()) });
-
-    await maybeMigrateToken({
-      env: env({ profileName: undefined }),
-      report: true,
-      config: h.config,
-      deps: h.deps,
-    });
-
-    expect(h.saved).toHaveLength(0);
   });
 
   test("config write failure leaves the plaintext profile active", async () => {

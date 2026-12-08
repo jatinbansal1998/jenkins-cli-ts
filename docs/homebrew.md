@@ -6,19 +6,7 @@ does not depend on Bun on the target machine.
 
 ## User install
 
-```bash
-brew tap jatinbansal1998/tap
-brew install jatinbansal1998/tap/jenkins-cli
-```
-
-For upgrades, use:
-
-```bash
-brew upgrade jenkins-cli
-```
-
-Homebrew installs are managed by brew, so `jenkins-cli update` is intentionally
-not used for in-place upgrades.
+See [Install](../README.md#install) in the README.
 
 ## Tap repository setup (one time)
 
@@ -32,8 +20,6 @@ not used for in-place upgrades.
 
 After this, each new `v*` tag release auto-syncs `Formula/jenkins-cli.rb` to the
 tap via `gh repo clone` in `.github/workflows/release.yml`.
-
-Users can install with `brew install jatinbansal1998/tap/jenkins-cli`.
 
 ## Release flow
 

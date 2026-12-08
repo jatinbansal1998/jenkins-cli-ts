@@ -8,13 +8,7 @@ dist
 
 # code coverage
 coverage
-*.lcov
 test-artifacts
-
-# logs
-logs
-_.log
-report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
 # dotenv environment variable files
 .env
@@ -24,9 +18,7 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .env.local
 
 # caches
-.eslintcache
 .cache
-*.tsbuildinfo
 .jenkins-cli
 
 # IntelliJ based IDEs
@@ -38,8 +30,6 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # Finder (MacOS) folder config
 .DS_Store
 
-# husky internal files
-.husky/_
 /*.bun-build
 
 # Claude Code local state (skills are symlinked from .agents/)

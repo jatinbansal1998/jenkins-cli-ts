@@ -1,4 +1,4 @@
-import { autocomplete, confirm, isCancel, select, text } from "../clack";
+import { confirm, isCancel, select, text } from "../clack";
 import {
   getJobDisplayLabel,
   loadJobs,
@@ -17,7 +17,6 @@ import { runStatus } from "./status";
 import { runWait } from "./wait";
 
 export const listDeps = {
-  autocomplete,
   confirm,
   isCancel,
   select,

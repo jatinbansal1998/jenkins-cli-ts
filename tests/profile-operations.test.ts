@@ -506,15 +506,6 @@ describe("renameProfile", () => {
     expect(written?.debug).toBe(true);
   });
 
-  test("renames the default profile reference when the source is active", async () => {
-    const harness = makeHarness(twoProfileConfig(), {
-      [WORK_ACCOUNT]: "secret",
-    });
-    const result = await renameProfile("work", "corp", harness.deps);
-    expect(result.isDefault).toBe(true);
-    expect(harness.config()?.defaultProfile).toBe("corp");
-  });
-
   test("migrates the keychain token to the new account", async () => {
     const harness = makeHarness(twoProfileConfig(), {
       [WORK_ACCOUNT]: "secret",

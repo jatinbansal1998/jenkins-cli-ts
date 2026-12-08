@@ -35,7 +35,6 @@ type GitHubReleaseRequestOptions = TimedRequestOptions & {
 
 type VersionPolicyRequestOptions = TimedRequestOptions & {
   currentVersion: string;
-  policyUrl?: string;
 };
 
 export async function fetchLatestRelease(
@@ -91,10 +90,9 @@ export async function downloadReleaseAsset(options: {
 export async function fetchVersionPolicy(
   options: VersionPolicyRequestOptions,
 ): Promise<unknown | null> {
-  const url = options.policyUrl ?? GITHUB_VERSION_POLICY_URL;
   const { controller, cleanup } = withTimeout(options.timeoutMs);
   try {
-    const response = await fetch(url, {
+    const response = await fetch(GITHUB_VERSION_POLICY_URL, {
       headers: createGitHubHeaders({
         version: options.currentVersion,
         headers: {
@@ -118,15 +116,7 @@ async function fetchRelease(
   endpoint: string,
   options: GitHubReleaseRequestOptions,
 ): Promise<GitHubReleaseInfo> {
-  const payload = await fetchJson(endpoint, options);
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new CliError(
-      "Unexpected release payload from GitHub.",
-      [],
-      "UPDATE_FAILED",
-    );
-  }
-  return validateReleaseInfo(payload);
+  return validateReleaseInfo(await fetchJson(endpoint, options));
 }
 
 async function fetchReleases(
@@ -178,15 +168,14 @@ async function fetchJson(
 }
 
 function validateReleaseInfo(payload: unknown): GitHubReleaseInfo {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new CliError(
-      "Unexpected release payload from GitHub.",
-      [],
-      "UPDATE_FAILED",
-    );
-  }
-  const release = payload as GitHubReleaseInfo;
-  if (!release.tag_name || !Array.isArray(release.assets)) {
+  const release = payload as GitHubReleaseInfo | null;
+  if (
+    !release ||
+    typeof release !== "object" ||
+    Array.isArray(release) ||
+    !release.tag_name ||
+    !Array.isArray(release.assets)
+  ) {
     throw new CliError(
       "Unexpected release payload from GitHub.",
       [],

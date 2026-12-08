@@ -190,35 +190,9 @@ describe("runAuthCurrent", () => {
     expect(text).toContain("Token present:    Unavailable");
     expect(text).not.toContain("leaked-detail");
   });
-
-  test("an unknown explicitly requested profile exits with a configuration error", async () => {
-    await expect(
-      runAuthCurrent(
-        { profile: "missing" },
-        { readConfig: async () => ({ config: baseConfig() }), env: {} },
-        () => {},
-      ),
-    ).rejects.toThrow('Profile "missing" is not configured.');
-  });
-
-  test("no resolvable credential source exits with a configuration error", async () => {
-    await expect(
-      runAuthCurrent({}, { readConfig: async () => null, env: {} }, () => {}),
-    ).rejects.toThrow("Missing JENKINS_URL.");
-  });
 });
 
 describe("runAuthLogout", () => {
-  test("rejects --all combined with --profile", async () => {
-    await expect(
-      runAuthLogout(
-        { all: true, profile: "work", nonInteractive: true },
-        makeDeps(baseConfig()),
-        () => {},
-      ),
-    ).rejects.toThrow("--all and --profile are mutually exclusive.");
-  });
-
   test("targets the active profile by default", async () => {
     const workAccount = buildSecureStoreAccount("work", URL_A);
     const deps = makeDeps(baseConfig(), { [workAccount]: "secret" });

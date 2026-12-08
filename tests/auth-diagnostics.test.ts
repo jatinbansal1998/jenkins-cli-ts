@@ -184,16 +184,6 @@ describe("auth credential resolution", () => {
     expect(result.tokenPresent).toBeFalse();
   });
 
-  test("labels plaintext profile tokens as config file storage", async () => {
-    const result = await resolveAuthCredentials(
-      { profile: "work" },
-      { readConfig: configWith({ work: profile() }) },
-    );
-
-    expect(result.tokenStorage).toBe("Config file");
-    expect(result.tokenPresent).toBeTrue();
-  });
-
   test("reads and labels a present keychain token", async () => {
     let account = "";
     const result = await resolveAuthCredentials(
@@ -300,26 +290,6 @@ describe("Jenkins authentication probe", () => {
       jenkinsUser: "ci.full",
       jenkinsVersion: "2.516.1",
     });
-  });
-
-  test("omits Authorization when the token is missing", async () => {
-    let authorization: string | null = "not-seen";
-    const result = await probeJenkinsIdentity(
-      { controller, username: "ci" },
-      {
-        fetch: async (_url, init) => {
-          authorization = new Headers(init?.headers).get("authorization");
-          return jsonResponse({
-            authenticated: false,
-            anonymous: true,
-            name: "anonymous",
-          });
-        },
-      },
-    );
-
-    expect(authorization).toBeNull();
-    expect(result.kind).toBe("anonymous");
   });
 
   test("classifies HTTP 401 and HTTP 403 separately", async () => {

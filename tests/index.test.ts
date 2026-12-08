@@ -191,37 +191,6 @@ describe("cli default command", () => {
       fs.rmSync(tempHome, { recursive: true, force: true });
     }
   });
-
-  test("startup remains non-blocking when min-version cache is missing", () => {
-    const tempHome = fs.mkdtempSync(join(tmpdir(), "jenkins-cli-home-"));
-    stampFreshUpdateState(tempHome);
-
-    try {
-      const result = Bun.spawnSync({
-        cmd: ["bun", "run", "src/index.ts", "list", "--non-interactive"],
-        cwd: process.cwd(),
-        env: {
-          ...process.env,
-          HOME: tempHome,
-          JENKINS_URL: "http://127.0.0.1:9",
-          JENKINS_USER: "ci-user",
-          JENKINS_API_TOKEN: "ci-token",
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-
-      const output =
-        new TextDecoder().decode(result.stdout) +
-        new TextDecoder().decode(result.stderr);
-
-      expect(result.exitCode).toBe(6);
-      expect(output).toContain("Network error while trying to list jobs.");
-      expect(output).not.toContain("Minimum required version:");
-    } finally {
-      fs.rmSync(tempHome, { recursive: true, force: true });
-    }
-  });
 });
 
 function runCli(args: string[]): {

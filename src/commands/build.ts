@@ -7,7 +7,6 @@ import { shellEscape } from "../shell-escape";
 import { dedupeCaseInsensitive, removeBranch } from "../branches";
 import { ensureValidUrl } from "./ops-helpers";
 import {
-  autocomplete,
   branchPicker,
   confirm,
   isCancel,
@@ -71,7 +70,12 @@ import {
   trackJenkinsOutage,
   waitForPollIntervalOrCancel,
 } from "./watch-utils";
-import { createWatchSpinner } from "./watch-output";
+import {
+  createWatchSpinner,
+  emitWatchMessage,
+  persistWatchMessage,
+  type WatchSpinner,
+} from "./watch-output";
 import { runFlow } from "../flows/runner";
 import { flows } from "../flows/definition";
 import { BRANCH_REMOVE_VALUE } from "../flows/constants";
@@ -98,7 +102,6 @@ import {
   type JsonWrite,
 } from "../json-output";
 
-/** Options for the build command. */
 type BuildOptions = {
   client: JenkinsClient;
   env: EnvConfig;
@@ -126,20 +129,12 @@ type BuildRunResult = {
   rootRequested?: boolean;
 };
 
-type BuildSpinner = {
-  start: (message: string) => void;
-  stop: (message?: string) => void;
-  message: (message: string) => void;
-  error: (message: string) => void;
-};
-
 type BuildDeps = {
-  autocomplete: PromptAdapter["autocomplete"];
   branchPicker: NonNullable<PromptAdapter["branchPicker"]>;
   confirm: PromptAdapter["confirm"];
   isCancel: PromptAdapter["isCancel"];
   select: PromptAdapter["select"];
-  spinner: () => BuildSpinner;
+  spinner: () => WatchSpinner;
   text: PromptAdapter["text"];
   password: typeof password;
   loadCachedBranchHistory: typeof loadCachedBranchHistory;
@@ -159,7 +154,6 @@ type BuildDeps = {
 };
 
 const defaultBuildDeps: BuildDeps = {
-  autocomplete,
   branchPicker,
   confirm,
   isCancel,
@@ -565,7 +559,6 @@ export async function runBuild(options: BuildOptions): Promise<BuildRunResult> {
       definition: flows.buildPost,
       handlers: buildFlowHandlers,
       prompts: {
-        autocomplete: deps.autocomplete,
         confirm: deps.confirm,
         isCancel: deps.isCancel,
         select: deps.select,
@@ -1348,30 +1341,6 @@ async function watchBuildStatus(options: {
   }
 }
 
-function emitWatchMessage(options: {
-  spinner: BuildSpinner | null;
-  message: string;
-}): void {
-  if (options.spinner) {
-    options.spinner.message(options.message);
-    return;
-  }
-  printOk(options.message);
-}
-
-function persistWatchMessage(options: {
-  spinner: BuildSpinner | null;
-  watchPrompt: string;
-  message: string;
-}): void {
-  if (options.spinner) {
-    options.spinner.stop(options.message);
-    options.spinner.start(options.watchPrompt);
-    return;
-  }
-  printOk(options.message);
-}
-
 function formatWatchMessage(options: {
   jobLabel: string;
   buildNumber?: number;
@@ -1529,7 +1498,6 @@ async function resolveInteractiveBuildSelection(options: {
     definition: flows.buildPre,
     handlers: buildPreFlowHandlers,
     prompts: {
-      autocomplete: deps.autocomplete,
       branchPicker: deps.branchPicker,
       confirm: deps.confirm,
       isCancel: deps.isCancel,
@@ -1640,11 +1608,7 @@ async function resolveJobTarget(options: {
     );
   }
 
-  const selectedJob = await deps.resolveJobMatch({
-    query,
-    jobs,
-    nonInteractive: options.nonInteractive,
-  });
+  const selectedJob = await deps.resolveJobMatch({ query, jobs });
 
   return {
     jobUrl: selectedJob.url,

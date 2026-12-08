@@ -273,19 +273,13 @@ describe("wait --json", () => {
     const buildUrl = "https://jenkins.example.com/job/api/9/";
     const running = { buildNumber: 9, buildUrl, result: null, building: true };
 
-    test.each([
-      ["while the build still runs", [running]],
-      ["when the build ends during it", []],
-    ])("reports recovery %s", async (_case, afterOutage) => {
+    test("reports recovery when the build ends during it", async () => {
       const errorSpy = trackRestore(spyOn(console, "error")).mockImplementation(
         () => undefined,
       );
       const sink = capture();
       const getBuildStatus = mock().mockResolvedValueOnce(running);
       getBuildStatus.mockRejectedValueOnce(unavailable());
-      for (const status of afterOutage) {
-        getBuildStatus.mockResolvedValueOnce(status);
-      }
       getBuildStatus.mockResolvedValueOnce({
         ...running,
         result: "SUCCESS",

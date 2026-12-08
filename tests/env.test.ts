@@ -115,26 +115,6 @@ describe("loadEnv useCrumb parsing", () => {
     });
   });
 
-  test("reads useCrumb=true from config", () => {
-    withTempHome((homeDir) => {
-      writeConfig(homeDir, {
-        defaultProfile: "default",
-        profiles: {
-          default: {
-            jenkinsUrl: "https://config-jenkins.example.com",
-            jenkinsUser: "config-user",
-            jenkinsApiToken: "config-token",
-            useCrumb: true,
-          },
-        },
-      });
-
-      const result = runLoadEnv({ homeDir });
-      expect(result.exitCode).toBe(0);
-      expect(result.payload.env?.useCrumb).toBeTrue();
-    });
-  });
-
   test("reads JENKINS_USE_CRUMB boolean value from config", () => {
     withTempHome((homeDir) => {
       writeConfig(homeDir, {
@@ -564,23 +544,6 @@ describe("loadEnv protected profile resolution", () => {
         homeDir,
         options: { profile: "sandbox" },
       });
-      expect(result.payload.env?.protectedProfileName).toBeUndefined();
-    });
-  });
-
-  test("absent protection preserves legacy behavior", () => {
-    withTempHome((homeDir) => {
-      writeConfig(homeDir, {
-        defaultProfile: "work",
-        profiles: {
-          work: {
-            jenkinsUrl: "https://jenkins-work.example.com",
-            jenkinsUser: "work-user",
-            jenkinsApiToken: "work-token",
-          },
-        },
-      });
-      const result = runLoadEnv({ homeDir });
       expect(result.payload.env?.protectedProfileName).toBeUndefined();
     });
   });

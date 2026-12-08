@@ -38,17 +38,8 @@ bun run test:integration:jenkins
 
 ## Test isolation
 
-Bun shares state in ways that make tests pass alone and fail together:
-
-- Run tests with `bun run test`, not bare `bun test`. The script passes
-  `--isolate` so each file gets a fresh module registry, as in CI.
-- Within a file, mocks are shared. Do not call `mock.restore()` in `afterEach`;
-  it does not undo `mock.module` and wipes every other mock in the file.
-- Create `spyOn` spies in `beforeEach` and call `mockRestore()` in `afterEach`.
-- Capture real functions with `.bind()` before calling `mock.module`, because
-  live namespace references become mocks afterwards.
-- Tests that assert on ANSI escape codes must call `forceColorForFile()` from
-  `tests/helpers.force-color.ts`.
+Run tests with `bun run test`, and follow the Bun mock rules in
+[AGENTS.md](AGENTS.md#test-isolation-bun-specific).
 
 ## Branches and pull requests
 

@@ -3,7 +3,7 @@
  * Shows the last build status (number, result, URL) for a job.
  */
 import { logCliError } from "../logger";
-import { autocomplete, confirm, isCancel, select, text } from "../clack";
+import { confirm, isCancel, select, text } from "../clack";
 
 import { type BuildSelection, resolveBuildSelector } from "../build-selector";
 import { CliError, printHint, printLine, printOk } from "../cli";
@@ -43,7 +43,6 @@ import { flows } from "../flows/definition";
 import { statusFlowHandlers } from "../flows/handlers";
 import type { ActionEffectResult, StatusPostContext } from "../flows/types";
 
-/** Options for the status command. */
 type StatusOptions = {
   client: JenkinsClient;
   env: EnvConfig;
@@ -58,7 +57,6 @@ type StatusOptions = {
   write?: JsonWrite;
 };
 
-/** JSON payload for the status command. */
 type StatusJsonData = {
   job: string;
   jobState?: JobState;
@@ -321,7 +319,7 @@ export async function runStatus(options: StatusOptions): Promise<void> {
     const postResult = await runFlow({
       definition: flows.statusPost,
       handlers: statusFlowHandlers,
-      prompts: { autocomplete, confirm, isCancel, select, text },
+      prompts: { confirm, isCancel, select, text },
       context: postContext,
       ...(primaryTarget ? {} : { startStateId: "again_confirm" }),
     });

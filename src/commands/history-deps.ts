@@ -1,4 +1,4 @@
-import { autocomplete, confirm, isCancel, select, text } from "../clack";
+import { confirm, isCancel, select, text } from "../clack";
 import { recordBranchSelection } from "../branches";
 import { recordRecentJob } from "../recent-jobs";
 import { runCancel } from "./cancel";
@@ -9,7 +9,6 @@ import { runWait } from "./wait";
 import type { PromptAdapter } from "../flows/types";
 
 type HistoryDeps = {
-  autocomplete: PromptAdapter["autocomplete"];
   confirm: PromptAdapter["confirm"];
   isCancel: PromptAdapter["isCancel"];
   select: PromptAdapter["select"];
@@ -24,7 +23,6 @@ type HistoryDeps = {
 };
 
 export const historyDeps: HistoryDeps = {
-  autocomplete,
   confirm,
   isCancel,
   select,

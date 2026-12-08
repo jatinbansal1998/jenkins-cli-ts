@@ -8,15 +8,10 @@ jenkins-cli build
 
 ## 1) Big picture
 
-```text
-CLI args
-  -> prepareContext (env + resolved token + Jenkins client)
-  -> runBuild(options)
-       -> buildPre flow (collect job + build parameters)
-       -> triggerBuild(...)
-       -> optional watch loop
-       -> buildPost flow (watch/logs/history/pending inputs/cancel/rerun/done)
-```
+`prepareContext` builds the client, then `runBuild` runs the `buildPre` flow,
+triggers the build, optionally watches it, and runs the `buildPost` flow. The
+state diagrams are in
+[TUI state diagrams](../tui-state-diagrams.md#build-command-orchestration).
 
 ## 2) Where each part lives
 
@@ -25,7 +20,7 @@ CLI args
 - Build orchestration: `src/commands/build.ts`
 - Flow map (states/transitions): `src/flows/definition.ts`
 - Flow state logic: `src/flows/handlers.ts`
-- Jenkins HTTP calls: `src/jenkins/api-wrapper.ts`
+- Jenkins HTTP calls: `src/jenkins/client.ts`
 
 ## 3) Full request path
 
@@ -51,16 +46,9 @@ CLI args
 
 ### C) `buildPre` flow (input collection)
 
-The flow chooses job + parameter strategy and returns when state reaches `complete`.
-
-```text
-entry
-  -> shared single-job picker
-  -> prepare_branch
-  -> branch_mode (branch/custom/without)
-  -> branch_select OR branch_entry OR custom_key/custom_value loop
-  -> complete
-```
+The flow chooses job + parameter strategy and returns when state reaches
+`complete`. States and transitions:
+[`buildPre`](../tui-state-diagrams.md#buildpre).
 
 `branch_select` is a single combined picker: cached branches are selectable
 rows, "Remove cached branch" stays after them, and a persistent custom-branch
@@ -111,19 +99,17 @@ If watch is enabled/chosen:
 
 After trigger (and optional initial watch), post menu runs:
 
-- `rerun same inputs`
-- `rerun last build`
-- `watch`
-- `logs`
-- `build history`
-- `cancel`
-- `done`
+- `Rerun last build`
+- `Rerun same inputs`
+- `Watch`
+- `Logs`
+- `Build history`
+- `Pending inputs`
+- `Cancel`
+- `Done`
 
-Possible outcomes:
-
-- `repeat` -> loop back and start another build flow
-- `exit_command`
-- caller-return outcomes for composed flows
+Outcomes (`repeat` loops back to `buildPre`): see
+[`buildPost`](../tui-state-diagrams.md#buildpost).
 
 ## 4) Concrete example with data
 
@@ -162,11 +148,7 @@ Trigger payload:
 
 ## 5) Esc/back behavior in `buildPre`
 
-```text
-job picker (Esc) -> exit command
-branch_select (Esc) -> branch_mode
-branch_mode (Esc) -> shared job picker
-```
-
-When `--job-url` locks the job selection, Esc from build mode exits instead of
-opening the picker.
+The `esc` transitions are in the
+[`buildPre` diagram](../tui-state-diagrams.md#buildpre). When `--job-url`
+locks the job selection, Esc from build mode exits instead of opening the
+picker.

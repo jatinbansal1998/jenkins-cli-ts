@@ -126,7 +126,7 @@ function formatLabelValue(label: string, value: string): string {
   return `${bold(label)} ${value}`;
 }
 
-function resolveDurationMs(status: StatusDetails): number {
+export function resolveDurationMs(status: BuildStatus): number {
   if (
     status.building &&
     typeof status.timestampMs === "number" &&

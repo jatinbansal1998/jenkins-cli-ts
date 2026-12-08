@@ -10,7 +10,7 @@ import type { JenkinsClient } from "../jenkins/client";
 import { formatTable, truncateCell } from "../table";
 import type { QueueItemSummary } from "../types/jenkins";
 import { jsonQueueItem, runJsonCommand, type JsonWrite } from "../json-output";
-import { runCancel } from "./cancel-core";
+import { runCancel } from "./cancel";
 
 const BACK_VALUE = "__jenkins_cli_queue_back__";
 const CANCEL_VALUE = "__jenkins_cli_queue_cancel__";

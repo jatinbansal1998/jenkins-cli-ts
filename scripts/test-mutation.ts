@@ -81,8 +81,9 @@ const mutations: Mutation[] = network
         name: "downloads artifacts without authentication",
         file: "src/jenkins/client.ts",
         original:
-          "const headers: Record<string, string> = {\n      Authorization: await this.authHeader(),\n    };",
-        replacement: "const headers: Record<string, string> = {};",
+          '{ method: "GET", headers: { Authorization: await this.authHeader() } },\n      0,\n      context,',
+        replacement:
+          '{ method: "GET", headers: {} },\n      0,\n      context,',
       },
       {
         name: "hides build results from history",
