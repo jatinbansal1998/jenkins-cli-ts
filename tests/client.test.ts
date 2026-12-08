@@ -461,6 +461,27 @@ describe("JenkinsClient triggerBuild", () => {
     expect(readHeader(triggerCall?.[1], "Jenkins-Crumb")).toBeUndefined();
   });
 
+  test("does not repeat a POST rejected with 403 when crumbs are disabled", async () => {
+    const fetchMock = mock(
+      async (_input: FetchInput, _init?: FetchInit) =>
+        new Response("", { status: 403 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const client = new JenkinsClient({
+      baseUrl: "https://jenkins.example.com",
+      user: "user",
+      apiToken: "token",
+      timeoutMs: 1_000,
+    });
+
+    await captureCliError(
+      client.triggerBuild("https://jenkins.example.com/job/my-job", {}),
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   test("surfaces Jenkins' x-error without adding a mapped hint", async () => {
     globalThis.fetch = mock(async () => {
       return new Response("<html>generic error page</html>", {

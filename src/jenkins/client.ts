@@ -1637,29 +1637,10 @@ export class JenkinsClient {
       options.contentType ?? "application/x-www-form-urlencoded";
     const transportRetries = options.transportRetries ?? this.transportRetries;
     const redirect = options.redirect ?? "follow";
-    if (!this.useCrumb) {
-      const headers: Record<string, string> = {
-        Authorization: await this.authHeader(),
-      };
-      if (options.body !== undefined) {
-        headers["Content-Type"] = contentType;
-      }
-      return await this.fetchWithTimeout(
-        options.url,
-        {
-          method: "POST",
-          headers,
-          redirect,
-          ...(options.signal ? { signal: options.signal } : {}),
-          ...(options.body !== undefined ? { body: options.body } : {}),
-        },
-        transportRetries,
-        options.context,
-      );
-    }
-
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const crumb = await this.getCrumb();
+    // At most two attempts: a 403 on the first means a stale crumb, so the
+    // second fetches a fresh one. Without crumbs there is nothing to refresh.
+    for (let attempt = 0; ; attempt += 1) {
+      const crumb = this.useCrumb ? await this.getCrumb() : null;
       const headers: Record<string, string> = {
         Authorization: await this.authHeader(),
       };
@@ -1681,18 +1662,12 @@ export class JenkinsClient {
         transportRetries,
         options.context,
       );
-      if (response.status === 403 && attempt === 0) {
+      if (response.status === 403 && attempt === 0 && this.useCrumb) {
         this.crumbCache = undefined;
         continue;
       }
       return response;
     }
-
-    throw new CliError(
-      `Unable to complete request while trying to ${options.context}.`,
-      ["Try again, or check the Jenkins server logs."],
-      "JENKINS_HTTP_ERROR",
-    );
   }
 
   private async getCrumb(): Promise<Crumb | null> {
