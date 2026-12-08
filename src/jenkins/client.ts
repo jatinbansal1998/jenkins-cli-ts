@@ -804,52 +804,18 @@ export class JenkinsClient {
       .map((segment) => encodeURIComponent(segment))
       .join("/");
     const url = this.withJob(buildUrl, `artifact/${encodedPath}`);
-    const headers: Record<string, string> = {
-      Authorization: await this.authHeader(),
-    };
-
-    logApiRequest("GET", url, headers);
-
-    const { controller, cleanup } = withTimeout(this.timeoutMs);
-    let response: Response;
-    try {
-      // Only the response headers are guarded by the timeout; once the stream
-      // starts we clear it so large downloads are not aborted mid-flight.
-      response = await fetch(url, {
-        method: "GET",
-        headers,
-        signal: controller.signal,
-      });
-    } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") {
-        logNetworkError("GET", url, "TIMEOUT");
-
-        throw new CliError(
-          `Request timed out while trying to download artifact ${relativePath}: Jenkins did not respond within ${this.timeoutMs}ms.`,
-          timeoutHints(this.baseUrl),
-          "JENKINS_TIMEOUT",
-          { cause: error },
-        );
-      }
-      const errorMsg = error instanceof Error ? error.message : "Unknown error";
-      logNetworkError("GET", url, errorMsg);
-
-      throw new CliError(
-        `Network error while trying to download artifact ${relativePath}.`,
-        [`Check your network and that ${this.baseUrl} is reachable.`],
-        "JENKINS_UNREACHABLE",
-        { cause: error },
-      );
-    } finally {
-      cleanup();
-    }
-
+    const context = `download artifact ${relativePath}`;
+    // Retries stay off and the deadline covers only the response headers, so
+    // a large download is never aborted or restarted mid-stream.
+    const response = await this.fetchWithTimeout(
+      url,
+      { method: "GET", headers: { Authorization: await this.authHeader() } },
+      0,
+      context,
+    );
     if (!response.ok) {
-      logApiError("GET", url, response.status, response.headers);
-
-      await this.raiseHttpError(response, `download artifact ${relativePath}`);
+      await this.raiseHttpError(response, context);
     }
-    logApiResponse("GET", url, response.status, response.headers);
 
     // FileSink writes from offset 0 but does not truncate, so a smaller new
     // payload could leave trailing bytes from a previous file. Removing any
