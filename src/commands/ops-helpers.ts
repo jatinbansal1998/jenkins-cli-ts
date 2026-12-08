@@ -80,13 +80,7 @@ export async function resolveJobTargets(options: {
   if (options.nonInteractive) {
     selection = {
       kind: "selected",
-      jobs: [
-        await resolveJobMatch({
-          query,
-          jobs,
-          nonInteractive: true,
-        }),
-      ],
+      jobs: [await resolveJobMatch({ query, jobs })],
     };
   } else if (query) {
     const candidates = await resolveInitialCandidates(query, jobs);
@@ -118,7 +112,7 @@ async function resolveInitialCandidates(
   jobs: JenkinsJob[],
 ): Promise<JenkinsJob[]> {
   try {
-    return [await resolveJobMatch({ query, jobs, nonInteractive: true })];
+    return [await resolveJobMatch({ query, jobs })];
   } catch (error) {
     if (
       error instanceof CliError &&

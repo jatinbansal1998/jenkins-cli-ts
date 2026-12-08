@@ -1614,11 +1614,7 @@ async function resolveJobTarget(options: {
     );
   }
 
-  const selectedJob = await deps.resolveJobMatch({
-    query,
-    jobs,
-    nonInteractive: options.nonInteractive,
-  });
+  const selectedJob = await deps.resolveJobMatch({ query, jobs });
 
   return {
     jobUrl: selectedJob.url,

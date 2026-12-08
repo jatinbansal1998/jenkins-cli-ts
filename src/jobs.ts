@@ -436,8 +436,6 @@ export function rankJobs(query: string, jobs: JenkinsJob[]): RankedJob[] {
 export async function resolveJobMatch(options: {
   query: string;
   jobs: JenkinsJob[];
-  nonInteractive: boolean;
-  selectFromOptions?: (options: JenkinsJob[]) => Promise<JenkinsJob>;
 }): Promise<JenkinsJob> {
   const trimmedQuery = ensureNonEmptyJobQuery(options.query);
 
@@ -447,21 +445,17 @@ export async function resolveJobMatch(options: {
     return firstMatch;
   }
 
-  if (options.nonInteractive || !options.selectFromOptions) {
-    const candidates = optionsList.map(toJobCandidate);
-    const optionNames = candidates.map((candidate) => candidate.name);
-    throw new CliError(
-      `Job name is ambiguous for "${trimmedQuery}".`,
-      [
-        `Options: ${optionNames.join(", ")}`,
-        "Pass `--job <exact name>` or `--job-url <url>`.",
-      ],
-      "JOB_AMBIGUOUS",
-      { details: { candidates } },
-    );
-  }
-
-  return options.selectFromOptions(optionsList);
+  const candidates = optionsList.map(toJobCandidate);
+  const optionNames = candidates.map((candidate) => candidate.name);
+  throw new CliError(
+    `Job name is ambiguous for "${trimmedQuery}".`,
+    [
+      `Options: ${optionNames.join(", ")}`,
+      "Pass `--job <exact name>` or `--job-url <url>`.",
+    ],
+    "JOB_AMBIGUOUS",
+    { details: { candidates } },
+  );
 }
 
 export function resolveJobCandidates(

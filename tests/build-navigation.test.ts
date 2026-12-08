@@ -221,8 +221,6 @@ describe("build command navigation", () => {
       resolveJobMatch: async (options: {
         query: string;
         jobs: JenkinsJob[];
-        nonInteractive: boolean;
-        selectFromOptions?: (options: JenkinsJob[]) => Promise<JenkinsJob>;
       }) => {
         const firstJob = options.jobs[0];
         if (!firstJob) {

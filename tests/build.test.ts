@@ -940,7 +940,6 @@ describe("build command", () => {
       expect(resolveJobMatch).toHaveBeenCalledWith({
         query: "api deploy",
         jobs: [cachedJob],
-        nonInteractive: true,
       });
       expect(triggerBuild).toHaveBeenCalledWith(cachedJob.url, {
         BRANCH: "staging",
