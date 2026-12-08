@@ -2952,7 +2952,7 @@ function normalizePageLimit(value: number | undefined): number {
   return normalized > 0 ? normalized : 5;
 }
 
-function normalizePageOffset(value: number | undefined): number {
+export function normalizePageOffset(value: number | undefined): number {
   if (!Number.isFinite(value) || typeof value !== "number") {
     return 0;
   }
