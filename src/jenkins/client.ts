@@ -1377,10 +1377,6 @@ export class JenkinsClient {
     return Number.isSafeInteger(size) && size > 0 ? size : 0;
   }
 
-  async getPipelineDescription(buildUrl: string): Promise<PipelineInfo | null> {
-    return await this.getPipelineInfo(buildUrl);
-  }
-
   async getPipelineNodeDescription(
     nodeUrl: string,
   ): Promise<JenkinsPipelineNodeResponse | null> {
@@ -1900,7 +1896,7 @@ export class JenkinsClient {
     }
   }
 
-  private async getPipelineInfo(
+  async getPipelineInfo(
     buildUrl: string,
     options: {
       includeFailure?: boolean;

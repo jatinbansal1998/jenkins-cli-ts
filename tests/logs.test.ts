@@ -1465,7 +1465,7 @@ describe("logs command", () => {
             buildUrl,
             building: true,
           })),
-          getPipelineDescription: mock(async () => null),
+          getPipelineInfo: mock(async () => null),
           getConsoleTextSize: mock(async () => 11),
           getConsoleChunk: mock(async () => ({
             text: "first\nlast\n",

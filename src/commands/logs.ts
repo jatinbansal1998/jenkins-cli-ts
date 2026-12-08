@@ -362,9 +362,7 @@ async function resolveEffectiveOptions(
     effective.grep,
   );
   if (interactive && !hasExplicitMode) {
-    const pipeline = await options.client.getPipelineDescription(
-      target.buildUrl,
-    );
+    const pipeline = await options.client.getPipelineInfo(target.buildUrl);
     const mode = await activeLogsDependencies.select({
       message: "Choose log view",
       options: [
