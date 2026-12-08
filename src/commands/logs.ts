@@ -7,6 +7,7 @@ import { CliError, printHint, printWarning, writeStdout } from "../cli";
 import type { EnvConfig } from "../env";
 import type { JenkinsClient } from "../jenkins/client";
 import {
+  countCompleteLines,
   filterTimestampedLog,
   parseSinceCutoff,
   parseTimestampResponse,
@@ -868,9 +869,7 @@ async function readSinceSnapshot(options: {
     if (log.cancelled) {
       return { ...log, skippedBytes: 0 };
     }
-    const completeLines = splitLogLines(log.text).filter((line) =>
-      /(?:\r\n|\n|\r)$/.test(line),
-    ).length;
+    const completeLines = countCompleteLines(splitLogLines(log.text));
     [controllerNow, timestamps] = await Promise.all([
       readControllerNow(),
       client.getConsoleTimestamps(buildUrl, {

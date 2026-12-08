@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CliError } from "../src/cli";
 import {
-  filterLogSince,
   filterTimestampedLog,
   parseSinceCutoff,
   splitLogLines,
@@ -43,31 +41,6 @@ describe("log filters", () => {
       text: "second\n",
       skippedBytes: Buffer.byteLength("🚀 first\n"),
     });
-  });
-
-  test("filters raw text using aligned Jenkins timestamp metadata", () => {
-    expect(
-      filterLogSince(
-        "old\nnew\nnewer\n",
-        [
-          "2026-08-01T11:59:00.000Z",
-          "2026-08-01T12:00:00.000Z",
-          "2026-08-01T12:01:00.000Z",
-        ].join("\n"),
-        Date.parse("2026-08-01T12:00:00Z"),
-      ),
-    ).toEqual({ text: "new\nnewer\n", skippedBytes: 4 });
-  });
-
-  test("rejects missing or malformed timestamp alignment", () => {
-    for (const timestamps of [
-      "2026-08-01T12:00:00.000Z\n",
-      "not-a-time\n2026-08-01T12:00:00.000Z\n",
-    ]) {
-      expect(() =>
-        filterLogSince("one\ntwo\n", timestamps, Date.now()),
-      ).toThrow(CliError);
-    }
   });
 
   test("strips Timestamper prefixes and ignores lines without timestamps", () => {
