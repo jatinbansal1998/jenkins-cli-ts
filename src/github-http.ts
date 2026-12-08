@@ -7,18 +7,9 @@ function buildGitHubUserAgent(version: string): string {
 
 export function createGitHubHeaders(options: {
   version: string;
-  headers?: Headers | Record<string, string>;
+  headers?: Record<string, string>;
 }): Headers {
-  const headers = new Headers();
-  if (options.headers instanceof Headers) {
-    for (const [key, value] of options.headers.entries()) {
-      headers.set(key, value);
-    }
-  } else if (options.headers) {
-    for (const [key, value] of Object.entries(options.headers)) {
-      headers.set(key, value);
-    }
-  }
+  const headers = new Headers(options.headers);
   headers.set("User-Agent", buildGitHubUserAgent(options.version));
   return headers;
 }
