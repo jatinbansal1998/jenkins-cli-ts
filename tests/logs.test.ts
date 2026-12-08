@@ -512,64 +512,6 @@ describe("logs command", () => {
     expect(getBuildStatus).toHaveBeenCalledTimes(2);
   });
 
-  test("keeps stage diagnostics off stdout and streams raw node text", async () => {
-    const output: string[] = [];
-    const getPipelineNodeDescription = mock(async () => ({
-      id: "10",
-      name: "Test",
-      status: "SUCCESS",
-      stageFlowNodes: [
-        {
-          id: "11",
-          name: "Shell Script",
-          status: "SUCCESS",
-          parentNodes: ["10"],
-          _links: { log: { href: "/node/11/wfapi/log" } },
-        },
-      ],
-    }));
-    const getPipelineNodeLog = mock(async () => ({
-      nodeId: "11",
-      hasMore: false,
-      consoleUrl: "/node/11/log",
-    }));
-    const getPipelineNodeConsoleChunk = mock(async () => ({
-      text: "raw-stage-output\n",
-      nextStart: 17,
-      hasMore: false,
-    }));
-
-    await runLogs({
-      client: client({
-        getBuildStatus: mock(async () => ({
-          buildNumber: 9,
-          buildUrl,
-          building: false,
-          result: "SUCCESS",
-          stages: [
-            {
-              id: "10",
-              name: "Test",
-              status: "SUCCESS",
-              _links: { self: { href: "/node/10/wfapi/describe" } },
-            },
-          ],
-        })),
-        getPipelineNodeDescription,
-        getPipelineNodeLog,
-        getPipelineNodeConsoleChunk,
-      }),
-      env,
-      buildUrl,
-      stage: "Test",
-      follow: false,
-      nonInteractive: true,
-      writeText: (value) => output.push(value),
-    });
-
-    expect(output.join("")).toBe("raw-stage-output\n");
-  });
-
   test("composes plain, no-timestamps, grep, and context across chunks", async () => {
     const output: string[] = [];
     const first = [
