@@ -1,5 +1,4 @@
 import { withTimeout } from "../with-timeout";
-import { extractBranchParam } from "../job-parameters";
 /**
  * Jenkins REST API client.
  * Handles authentication, CSRF crumbs, and provides methods for
@@ -10,7 +9,12 @@ import { rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { CliError, printWarning } from "../cli";
 
-import { normalizeJobParameterDefinitions } from "../job-parameters";
+import {
+  extractBranchParam,
+  normalizeJobParameterDefinitions,
+} from "../job-parameters";
+import { normalizeJobUrl } from "../job-url";
+import { normalizeOptionalString } from "../strings";
 import { normalizePendingInputActions } from "../pipeline-inputs";
 import { JENKINS_READ_LIMIT, mapWithLimit } from "../map-with-limit";
 import {
@@ -243,7 +247,7 @@ export class JenkinsClient {
     if (!normalized) {
       return;
     }
-    const key = normalizeUrl(leaf.key(normalized));
+    const key = normalizeJobUrl(leaf.key(normalized));
     if (!seen.has(key)) {
       seen.add(key);
       out.push(normalized);
@@ -1987,8 +1991,8 @@ export class JenkinsClient {
 
     const failedNode = findFailedPipelineNode(stageNode);
     const reason =
-      cleanFailureReason(failedNode?.error?.message) ||
-      cleanFailureReason(stageNode.error?.message) ||
+      normalizeOptionalString(failedNode?.error?.message) ||
+      normalizeOptionalString(stageNode.error?.message) ||
       statusToReason(failedNode?.status) ||
       statusToReason(stageNode.status);
 
@@ -2165,10 +2169,6 @@ function buildFolderTree(fields: string, depth: number): string {
 
 function isFolderItem(item: JenkinsApiJob): boolean {
   return typeof item._class === "string" && FOLDER_CLASSES.has(item._class);
-}
-
-function normalizeUrl(value: string): string {
-  return value.trim().replace(/\/+$/, "");
 }
 
 function runningBuildDisplayName(build: RunningBuildSummary): string {
@@ -2412,22 +2412,14 @@ function extractTriggeredBy(
   return undefined;
 }
 
-/** Trimmed non-empty string, or undefined for any other wire value. Plugins
- * and proxies do return non-string scalars where strings are expected. */
-function trimmedText(value: unknown): string | undefined {
-  return typeof value === "string"
-    ? normalizedOptionalText(value.trim())
-    : undefined;
-}
-
 function normalizeBuildCause(cause: JenkinsApiBuildCause): BuildCause {
-  const causeClass = trimmedText(cause._class);
+  const causeClass = normalizeOptionalString(cause._class);
   return {
     type: (causeClass && CAUSE_TYPE_BY_CLASS[causeClass]) || "other",
-    summary: trimmedText(cause.shortDescription),
-    userId: trimmedText(cause.userId),
-    userName: trimmedText(cause.userName),
-    upstreamJob: trimmedText(cause.upstreamProject),
+    summary: normalizeOptionalString(cause.shortDescription),
+    userId: normalizeOptionalString(cause.userId),
+    userName: normalizeOptionalString(cause.userName),
+    upstreamJob: normalizeOptionalString(cause.upstreamProject),
     upstreamBuild:
       typeof cause.upstreamBuild === "number" ? cause.upstreamBuild : undefined,
   };
@@ -2541,9 +2533,11 @@ function normalizeChangeItem(
   // Plugins disagree on the id field: git reports commitId, Subversion also
   // reports a numeric revision, others only the generic Entry id.
   const rawId = [item.commitId, item.id, item.revision].find(
-    (candidate) => typeof candidate === "number" || trimmedText(candidate),
+    (candidate) =>
+      typeof candidate === "number" || normalizeOptionalString(candidate),
   );
-  const id = typeof rawId === "number" ? String(rawId) : trimmedText(rawId);
+  const id =
+    typeof rawId === "number" ? String(rawId) : normalizeOptionalString(rawId);
   const timestampMs =
     typeof item.timestamp === "number" && item.timestamp >= 0
       ? item.timestamp
@@ -2569,7 +2563,7 @@ function normalizeChangeItem(
     : fetchedPaths;
   const author =
     item.author && typeof item.author === "object"
-      ? trimmedText(item.author.fullName)
+      ? normalizeOptionalString(item.author.fullName)
       : undefined;
   return {
     id,
@@ -2614,7 +2608,8 @@ function normalizeBuildChanges(
     [];
   const rawChangeSets = collectChangeSets(payload);
   const gitChangeSetCount = rawChangeSets.filter(
-    (changeSet) => trimmedText(changeSet?.kind)?.toLowerCase() === "git",
+    (changeSet) =>
+      normalizeOptionalString(changeSet?.kind)?.toLowerCase() === "git",
   ).length;
   for (const changeSet of rawChangeSets) {
     if (!changeSet || typeof changeSet !== "object") {
@@ -2623,7 +2618,7 @@ function normalizeBuildChanges(
     if (changeSet.items !== undefined && !Array.isArray(changeSet.items)) {
       throw malformedChanges();
     }
-    const sourceType = trimmedText(changeSet.kind) ?? "unknown";
+    const sourceType = normalizeOptionalString(changeSet.kind) ?? "unknown";
     const changes: BuildChange[] = [];
     for (const item of changeSet.items ?? []) {
       if (!item || typeof item !== "object") {
@@ -2932,11 +2927,6 @@ function isFailureStatus(status: string | undefined): boolean {
     normalized === "UNSTABLE" ||
     normalized === "ABORTED"
   );
-}
-
-function cleanFailureReason(value: string | undefined): string | undefined {
-  const normalized = value?.trim() ?? "";
-  return normalized || undefined;
 }
 
 function statusToReason(status: string | undefined): string | undefined {
