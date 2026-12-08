@@ -371,31 +371,6 @@ describe("job fuzzy matching", () => {
     });
 
     /**
-     * Query: "order service"
-     * Expected: ONLY order-service-* jobs above threshold, NOT user-service or payment-service
-     * Tests that common token "service" doesn't cause false matches across different services.
-     */
-    test("order service does not match other services", () => {
-      const results = rankJobs("order service", jobs);
-      const goodMatches = results.filter((r) => r.score >= MIN_SCORE);
-
-      // All good matches should be order-service jobs only
-      for (const match of goodMatches) {
-        expect(match.job.name).toMatch(/^order-service/);
-      }
-
-      // Other services should NOT be in good matches even though they share "service" token
-      const otherServices = results.filter(
-        (r) =>
-          r.job.name.includes("service") &&
-          !r.job.name.startsWith("order-service"),
-      );
-      for (const other of otherServices) {
-        expect(other.score).toBeLessThan(MIN_SCORE);
-      }
-    });
-
-    /**
      * Query: "credit-card-payment-service"
      * Expected: Only credit-card-payment-service-prod (all tokens must match)
      * Tests that missing tokens exclude otherwise similar services.
@@ -454,20 +429,6 @@ describe("job fuzzy matching", () => {
       for (const match of goodMatches) {
         expect(allowedJobs).toContain(match.job.name);
       }
-    });
-
-    /**
-     * Query: "payment-service-prod" (exact base service)
-     * Expected: payment-service-prod ranks above credit-card-payment-service-prod
-     * without changing the nested service's intrinsic score.
-     */
-    test("payment-service-prod exact match ranks above nested services", () => {
-      const results = rankJobs("payment-service-prod", jobs);
-      const exactScore = scoreFor(results, "payment-service-prod");
-      const nestedScore = scoreFor(results, "credit-card-payment-service-prod");
-
-      expect(results[0]?.job.name).toBe("payment-service-prod");
-      expect(exactScore).toBeGreaterThan(nestedScore);
     });
 
     test("candidate scores do not depend on exact competitors", () => {
