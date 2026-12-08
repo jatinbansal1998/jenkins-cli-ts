@@ -110,6 +110,20 @@ type FlowHandler<Ctx> = (options: {
 /** Registry that maps handler ids to implementations. */
 export type FlowHandlerRegistry<Ctx> = Record<string, FlowHandler<Ctx>>;
 
+/** Single-choice job search; only the job picker uses it, outside any flow. */
+export type AutocompletePrompt = (options: {
+  message: string;
+  options: PromptOption[] | ((this: { userInput: string }) => PromptOption[]);
+  filter?: (search: string, option: PromptFilterOption) => boolean;
+  maxItems?: number;
+  placeholder?: string;
+  initialValue?: string;
+  initialUserInput?: string;
+  validate?: (
+    value: string | string[] | undefined,
+  ) => string | Error | undefined;
+}) => Promise<AutocompletePromptResult>;
+
 /** Prompt runtime adapter (implemented with `@clack/prompts`). */
 export type PromptAdapter = {
   select: (options: {
@@ -117,18 +131,6 @@ export type PromptAdapter = {
     options: PromptOption[];
     initialValue?: string;
   }) => Promise<unknown>;
-  autocomplete: (options: {
-    message: string;
-    options: PromptOption[] | ((this: { userInput: string }) => PromptOption[]);
-    filter?: (search: string, option: PromptFilterOption) => boolean;
-    maxItems?: number;
-    placeholder?: string;
-    initialValue?: string;
-    initialUserInput?: string;
-    validate?: (
-      value: string | string[] | undefined,
-    ) => string | Error | undefined;
-  }) => Promise<AutocompletePromptResult>;
   branchPicker?: (options: {
     message: string;
     options: PromptOption[];

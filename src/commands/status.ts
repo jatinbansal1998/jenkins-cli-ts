@@ -3,7 +3,7 @@
  * Shows the last build status (number, result, URL) for a job.
  */
 import { logCliError } from "../logger";
-import { autocomplete, confirm, isCancel, select, text } from "../clack";
+import { confirm, isCancel, select, text } from "../clack";
 
 import { type BuildSelection, resolveBuildSelector } from "../build-selector";
 import { CliError, printHint, printLine, printOk } from "../cli";
@@ -321,7 +321,7 @@ export async function runStatus(options: StatusOptions): Promise<void> {
     const postResult = await runFlow({
       definition: flows.statusPost,
       handlers: statusFlowHandlers,
-      prompts: { autocomplete, confirm, isCancel, select, text },
+      prompts: { confirm, isCancel, select, text },
       context: postContext,
       ...(primaryTarget ? {} : { startStateId: "again_confirm" }),
     });

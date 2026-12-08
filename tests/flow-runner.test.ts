@@ -32,7 +32,6 @@ function createPromptAdapter(
 ) {
   let cursor = 0;
   return {
-    autocomplete: async () => responses[cursor++] as AutocompletePromptResult,
     select: async () => responses[cursor++],
     confirm: async () => responses[cursor++],
     text: async () => responses[cursor++],
@@ -254,7 +253,6 @@ describe("flow runner", () => {
   test("branch picker prompts resolve select events from the adapter value", async () => {
     resetValidatedFlowsForTesting();
     const prompts: PromptAdapter = {
-      autocomplete: async () => "",
       branchPicker: async (options) => {
         expect(options.message).toBe("Branch name");
         expect(options.options).toEqual([
@@ -298,7 +296,6 @@ describe("flow runner", () => {
   test("branch picker cancellation maps to the esc event", async () => {
     resetValidatedFlowsForTesting();
     const prompts: PromptAdapter = {
-      autocomplete: async () => "",
       branchPicker: async () => CANCEL,
       select: async () => "",
       confirm: async () => false,
@@ -335,7 +332,6 @@ describe("flow runner", () => {
   test("branch picker prompts fail fast without adapter support", async () => {
     resetValidatedFlowsForTesting();
     const prompts: PromptAdapter = {
-      autocomplete: async () => "",
       select: async () => "",
       confirm: async () => false,
       text: async () => "",

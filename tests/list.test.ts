@@ -102,7 +102,6 @@ void mock.module("../src/commands/list-deps", () => ({
   ...realListDeps,
   listDeps: {
     ...realListDeps.listDeps,
-    autocomplete: autocompleteMock,
     confirm: confirmMock,
     isCancel: isCancelMock,
     select: selectMock,

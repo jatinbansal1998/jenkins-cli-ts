@@ -159,7 +159,6 @@ async function runListActionMenu(
     definition: flows.listInteractive,
     handlers: listFlowHandlers,
     prompts: {
-      autocomplete: listDeps.autocomplete,
       select: listDeps.select,
       confirm: listDeps.confirm,
       text: listDeps.text,

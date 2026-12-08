@@ -198,7 +198,6 @@ describe("build command navigation", () => {
     ]);
 
     setBuildDepsForTesting({
-      autocomplete: autocompleteMock,
       branchPicker: branchPickerPrompt,
       confirm: confirmMock,
       select: selectPrompt,

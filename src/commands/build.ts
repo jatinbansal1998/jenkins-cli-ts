@@ -7,7 +7,6 @@ import { shellEscape } from "../shell-escape";
 import { dedupeCaseInsensitive, removeBranch } from "../branches";
 import { ensureValidUrl } from "./ops-helpers";
 import {
-  autocomplete,
   branchPicker,
   confirm,
   isCancel,
@@ -132,7 +131,6 @@ type BuildRunResult = {
 };
 
 type BuildDeps = {
-  autocomplete: PromptAdapter["autocomplete"];
   branchPicker: NonNullable<PromptAdapter["branchPicker"]>;
   confirm: PromptAdapter["confirm"];
   isCancel: PromptAdapter["isCancel"];
@@ -157,7 +155,6 @@ type BuildDeps = {
 };
 
 const defaultBuildDeps: BuildDeps = {
-  autocomplete,
   branchPicker,
   confirm,
   isCancel,
@@ -563,7 +560,6 @@ export async function runBuild(options: BuildOptions): Promise<BuildRunResult> {
       definition: flows.buildPost,
       handlers: buildFlowHandlers,
       prompts: {
-        autocomplete: deps.autocomplete,
         confirm: deps.confirm,
         isCancel: deps.isCancel,
         select: deps.select,
@@ -1503,7 +1499,6 @@ async function resolveInteractiveBuildSelection(options: {
     definition: flows.buildPre,
     handlers: buildPreFlowHandlers,
     prompts: {
-      autocomplete: deps.autocomplete,
       branchPicker: deps.branchPicker,
       confirm: deps.confirm,
       isCancel: deps.isCancel,
