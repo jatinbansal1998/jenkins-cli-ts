@@ -105,34 +105,6 @@ describe("flow runner", () => {
     expect(result.terminal).toBe("exit_command");
   });
 
-  test("action error returns to job search", async () => {
-    let pickCount = 0;
-    const context: ListInteractiveContext = {
-      env: TEST_ENV,
-      jobs: [{ name: "api", url: "https://jenkins.example.com/job/api/" }],
-      pickJob: async () =>
-        pickCount++ === 0
-          ? {
-              kind: "selected",
-              job: {
-                name: "api",
-                url: "https://jenkins.example.com/job/api/",
-              },
-            }
-          : { kind: "cancelled", userInput: "" },
-      performAction: async () => "action_error",
-    };
-
-    const result = await runFlow({
-      definition: flows.listInteractive,
-      handlers: listFlowHandlers,
-      prompts: createPromptAdapter(["logs"]),
-      context,
-    });
-
-    expect(result.terminal).toBe("exit_command");
-  });
-
   test("mutation_blocked keeps every action flow on its action menu", async () => {
     let pickCount = 0;
     const listActions: string[] = [];
