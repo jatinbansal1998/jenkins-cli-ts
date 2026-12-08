@@ -87,27 +87,6 @@ import type {
   TestFailure,
 } from "../types/jenkins";
 
-export type {
-  BuildArtifacts,
-  BuildChangesReport,
-  BuildHistoryPage,
-  BuildStatus,
-  BuildTestReport,
-  ConsoleChunk,
-  CreateItemOptions,
-  JenkinsClientOptions,
-  JenkinsJob,
-  JobParameterDefinition,
-  JobStatus,
-  LastBuildSummary,
-  NodesSummary,
-  QueueBuildReference,
-  QueueItemSummary,
-  RunningBuildSummary,
-  TriggerBuildParams,
-  TriggerBuildResult,
-} from "../types/jenkins";
-
 export class JenkinsClient {
   private readonly baseUrl: string;
   private readonly user: string;
