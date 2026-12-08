@@ -54,8 +54,8 @@ file is read and rewritten. Most of the perf list below is one of those two.
       Cost then scales with executors. Pipeline builds appear under
       `oneOffExecutors`.
 
-- [ ] **P13. Folders deeper than `folderDepth` are fetched one at a time.** - Today: `client.ts:192-222` and `:236-266` `await` each folder's request
-      inside a loop. - Why it matters: deep folder trees on a slow controller take the sum of
+- [ ] **P13. Folders deeper than `folderDepth` are fetched one at a time.** - Today: `collectFolderItems` (`client.ts:211`) `await`s each folder's
+      request inside a loop. - Why it matters: deep folder trees on a slow controller take the sum of
       all latencies during `list --refresh`. - Do: gather the unexpanded folders at each level and fetch them with
       capped concurrency (~6).
 
@@ -81,6 +81,18 @@ file is read and rewritten. Most of the perf list below is one of those two.
       does a sync `readdirSync` plus `statSync` on every exit
       (`index.ts:309`). - Why it matters: small per-request overhead on every HTTP call. - Do: early-return when debug is off. Prune once a day using a stamp
       file or the mtime of today's log.
+
+### Startup and commands
+
+- [ ] **P7 (rest). The keychain backend is detected on every token read.** - Today: the token is read lazily (P7, shipped), but `cross-keychain`
+      still probes every backend on first use. - Why it matters: commands that reach Jenkins pay the detection cost each
+      run. - Do: pick the platform backend with
+      `useBackend("native-linux" | "native-macos" | "native-windows")` and
+      fall back to detection only if that fails.
+
+- [ ] **P14 (rest). `status` records recent jobs one at a time.** - Today: statuses are read 6 in flight (P14, shipped), but `status.ts:139`
+      awaits `recordRecentJob` per target. - Why it matters: each selected job adds a cache read and write in
+      series. - Do: record all picked jobs in one cache write.
 
 ### Tests
 
