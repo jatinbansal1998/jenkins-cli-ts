@@ -79,7 +79,6 @@ export type PromptSpec<Ctx> =
       message: string | ((context: Ctx) => string);
       options: PromptOption[] | ((context: Ctx) => PromptOption[]);
       placeholder?: string | ((context: Ctx) => string);
-      maxItems?: number | ((context: Ctx) => number);
     };
 
 /** Single state in a flow state machine. */
