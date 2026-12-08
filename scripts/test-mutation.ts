@@ -28,7 +28,7 @@ const mutations: Mutation[] = network
         replacement: "context,\n      transportRetries: 1,",
       },
       {
-        name: "does not retry a timed-out read",
+        name: "does not retry a reset read",
         file: "src/jenkins/client.ts",
         original:
           'private async requestJson<T>(url: string, context: string): Promise<T> {\n    const response = await this.fetchWithTimeout(\n      url,\n      { method: "GET", headers: await this.authHeaders() },\n      this.transportRetries,',
