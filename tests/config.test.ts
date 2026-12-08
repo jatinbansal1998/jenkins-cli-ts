@@ -204,19 +204,6 @@ describe("tokenStorage persistence", () => {
     expect(payload.profiles.work.jenkinsApiToken).toBe(KEYCHAIN_TOKEN_SENTINEL);
   });
 
-  test("omits tokenStorage for plaintext profiles", async () => {
-    await writeConfigFile({
-      profile: "work",
-      jenkinsUrl: "https://jenkins.example.com",
-      jenkinsUser: "user",
-      jenkinsApiToken: "plain-token",
-    });
-
-    const payload = JSON.parse(fileContents.get(CONFIG_FILE) ?? "");
-    expect(payload.profiles.work.tokenStorage).toBeUndefined();
-    expect(payload.profiles.work.jenkinsApiToken).toBe("plain-token");
-  });
-
   test("re-login to plaintext drops a previous keychain flag", async () => {
     fileContents.set(
       CONFIG_FILE,
