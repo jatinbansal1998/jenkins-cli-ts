@@ -31,14 +31,15 @@ const mutations: Mutation[] = network
         name: "does not retry a timed-out read",
         file: "src/jenkins/client.ts",
         original:
-          'private async requestJson<T>(url: string, context: string): Promise<T> {\n    const response = await this.fetchWithTimeout(\n      url,\n      { method: "GET", headers: await this.authHeaders() },\n      1,',
+          'private async requestJson<T>(url: string, context: string): Promise<T> {\n    const response = await this.fetchWithTimeout(\n      url,\n      { method: "GET", headers: await this.authHeaders() },\n      this.transportRetries,',
         replacement:
           'private async requestJson<T>(url: string, context: string): Promise<T> {\n    const response = await this.fetchWithTimeout(\n      url,\n      { method: "GET", headers: await this.authHeaders() },\n      0,',
       },
       {
         name: "does not retry an idempotent cancellation",
         file: "src/jenkins/client.ts",
-        original: "const transportRetries = options.transportRetries ?? 1;",
+        original:
+          "const transportRetries = options.transportRetries ?? this.transportRetries;",
         replacement: "const transportRetries = options.transportRetries ?? 0;",
       },
     ]
