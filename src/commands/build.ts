@@ -71,7 +71,12 @@ import {
   trackJenkinsOutage,
   waitForPollIntervalOrCancel,
 } from "./watch-utils";
-import { createWatchSpinner } from "./watch-output";
+import {
+  createWatchSpinner,
+  emitWatchMessage,
+  persistWatchMessage,
+  type WatchSpinner,
+} from "./watch-output";
 import { runFlow } from "../flows/runner";
 import { flows } from "../flows/definition";
 import { BRANCH_REMOVE_VALUE } from "../flows/constants";
@@ -126,20 +131,13 @@ type BuildRunResult = {
   rootRequested?: boolean;
 };
 
-type BuildSpinner = {
-  start: (message: string) => void;
-  stop: (message?: string) => void;
-  message: (message: string) => void;
-  error: (message: string) => void;
-};
-
 type BuildDeps = {
   autocomplete: PromptAdapter["autocomplete"];
   branchPicker: NonNullable<PromptAdapter["branchPicker"]>;
   confirm: PromptAdapter["confirm"];
   isCancel: PromptAdapter["isCancel"];
   select: PromptAdapter["select"];
-  spinner: () => BuildSpinner;
+  spinner: () => WatchSpinner;
   text: PromptAdapter["text"];
   password: typeof password;
   loadCachedBranchHistory: typeof loadCachedBranchHistory;
@@ -1346,30 +1344,6 @@ async function watchBuildStatus(options: {
   } finally {
     cancelSignal?.cleanup();
   }
-}
-
-function emitWatchMessage(options: {
-  spinner: BuildSpinner | null;
-  message: string;
-}): void {
-  if (options.spinner) {
-    options.spinner.message(options.message);
-    return;
-  }
-  printOk(options.message);
-}
-
-function persistWatchMessage(options: {
-  spinner: BuildSpinner | null;
-  watchPrompt: string;
-  message: string;
-}): void {
-  if (options.spinner) {
-    options.spinner.stop(options.message);
-    options.spinner.start(options.watchPrompt);
-    return;
-  }
-  printOk(options.message);
 }
 
 function formatWatchMessage(options: {

@@ -1,3 +1,4 @@
+import { printOk } from "../cli";
 /**
  * A live update must remain one column short of the terminal width so writing
  * it never triggers an automatic line wrap.
@@ -16,6 +17,36 @@ export type WatchSpinner = {
   message: (message: string) => void;
   error: (message: string) => void;
 };
+
+/** Shows a live update on the spinner, or prints it when there is none. */
+export function emitWatchMessage(options: {
+  spinner: WatchSpinner | null;
+  message: string;
+  emitOutput?: boolean;
+}): void {
+  if (options.spinner) {
+    options.spinner.message(options.message);
+    return;
+  }
+  if (options.emitOutput === false) {
+    return;
+  }
+  printOk(options.message);
+}
+
+/** Leaves the message in scrollback and restarts the spinner below it. */
+export function persistWatchMessage(options: {
+  spinner: WatchSpinner | null;
+  watchPrompt: string;
+  message: string;
+}): void {
+  if (options.spinner) {
+    options.spinner.stop(options.message);
+    options.spinner.start(options.watchPrompt);
+    return;
+  }
+  printOk(options.message);
+}
 
 export function createWatchSpinner(
   output: WatchOutput = process.stdout,

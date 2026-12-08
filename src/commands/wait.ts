@@ -49,7 +49,11 @@ import {
   trackJenkinsOutage,
   waitForPollIntervalOrCancel,
 } from "./watch-utils";
-import { createWatchSpinner } from "./watch-output";
+import {
+  createWatchSpinner,
+  emitWatchMessage,
+  persistWatchMessage,
+} from "./watch-output";
 
 type WaitOptions = {
   client: JenkinsClient;
@@ -294,7 +298,7 @@ export async function waitForBuild(options: {
     report: (message) => {
       if (statusSpinner) {
         persistWatchMessage({
-          spinnerInstance: statusSpinner,
+          spinner: statusSpinner,
           watchPrompt,
           message,
         });
@@ -367,14 +371,14 @@ export async function waitForBuild(options: {
             buildNumber = cancelResult.buildNumber ?? buildNumber;
             queueUrl = undefined;
             persistWatchMessage({
-              spinnerInstance: statusSpinner,
+              spinner: statusSpinner,
               watchPrompt,
               message: cancelResult.message,
             });
             continue;
           }
           persistWatchMessage({
-            spinnerInstance: statusSpinner,
+            spinner: statusSpinner,
             watchPrompt,
             message: cancelResult.message,
           });
@@ -435,8 +439,8 @@ export async function waitForBuild(options: {
               continue;
             }
           }
-          emitProgress({
-            spinnerInstance: statusSpinner,
+          emitWatchMessage({
+            spinner: statusSpinner,
             message: `${options.jobLabel}: queued | elapsed ${formatDuration(elapsedMs)}`,
             emitOutput,
           });
@@ -453,7 +457,7 @@ export async function waitForBuild(options: {
             status,
             knownTotalStages,
           );
-          emitProgress({ spinnerInstance: statusSpinner, message, emitOutput });
+          emitWatchMessage({ spinner: statusSpinner, message, emitOutput });
           if (!status.building) {
             if (statusSpinner) {
               statusSpinner.stop("Build completed.");
@@ -498,8 +502,8 @@ export async function waitForBuild(options: {
             buildUrl = lastBuild.buildUrl;
             continue;
           }
-          emitProgress({
-            spinnerInstance: statusSpinner,
+          emitWatchMessage({
+            spinner: statusSpinner,
             message: `${options.jobLabel}: waiting for build start | elapsed ${formatDuration(elapsedMs)}`,
             emitOutput,
           });
@@ -521,34 +525,6 @@ export async function waitForBuild(options: {
   } finally {
     cancelSignal?.cleanup();
   }
-}
-
-function emitProgress(options: {
-  spinnerInstance: ReturnType<typeof createWatchSpinner> | null;
-  message: string;
-  emitOutput?: boolean;
-}): void {
-  if (options.spinnerInstance) {
-    options.spinnerInstance.message(options.message);
-    return;
-  }
-  if (options.emitOutput === false) {
-    return;
-  }
-  printOk(options.message);
-}
-
-function persistWatchMessage(options: {
-  spinnerInstance: ReturnType<typeof createWatchSpinner> | null;
-  watchPrompt: string;
-  message: string;
-}): void {
-  if (options.spinnerInstance) {
-    options.spinnerInstance.stop(options.message);
-    options.spinnerInstance.start(options.watchPrompt);
-    return;
-  }
-  printOk(options.message);
 }
 
 function formatBuildProgress(
