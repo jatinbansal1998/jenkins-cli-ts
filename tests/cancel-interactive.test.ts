@@ -1,10 +1,7 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { CliError } from "../src/cli";
 import { cancelDeps } from "../src/commands/cancel-deps";
-import {
-  runCancel,
-  setCancelDepsForTesting,
-} from "../src/commands/cancel-core";
+import { runCancel, setCancelDepsForTesting } from "../src/commands/cancel";
 import type { EnvConfig } from "../src/env";
 import type { JenkinsClient } from "../src/jenkins/client";
 import type { RunningBuildSummary } from "../src/types/jenkins";
