@@ -30,8 +30,6 @@ test-artifacts
 # Finder (MacOS) folder config
 .DS_Store
 
-# husky internal files
-.husky/_
 /*.bun-build
 
 # Claude Code local state (skills are symlinked from .agents/)
