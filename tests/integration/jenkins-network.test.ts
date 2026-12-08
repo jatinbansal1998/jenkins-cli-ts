@@ -249,7 +249,9 @@ describe.skipIf(!api)("compiled CLI through Toxiproxy and real Jenkins", () => {
         const before = await jenkinsJson<{ nextBuildNumber: number }>(
           "/job/cli-network/api/json",
         );
-        proxy.loseNextPost({ type: "timeout", attributes: { timeout: 0 } });
+        // A reset, unlike a timeout, is a failure the client would retry, so
+        // this proves the trigger POST opts out of transport retries.
+        proxy.loseNextPost({ type: "reset_peer", attributes: { timeout: 0 } });
         const build = await invokeCli(
           home,
           [
@@ -286,7 +288,7 @@ describe.skipIf(!api)("compiled CLI through Toxiproxy and real Jenkins", () => {
         proxy.requests.length = 0;
         const item = `cli-network-copy-${Date.now()}`;
         proxy.loseNextPost({
-          type: "timeout",
+          type: "reset_peer",
           attributes: { timeout: 0 },
         });
         const create = await invokeCli(
