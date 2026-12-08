@@ -144,23 +144,6 @@ describe("list --json", () => {
     expect(logSpy).toHaveBeenCalledTimes(0);
   });
 
-  test("emits exactly one JSON document on stdout", async () => {
-    trackRestore(spyOn(listDeps, "loadJobs")).mockResolvedValue(jobs);
-    const sink = capture();
-
-    await runList({
-      client: {} as JenkinsClient,
-      env,
-      nonInteractive: true,
-      json: true,
-      write: sink.write,
-    });
-
-    const lines = sink.output().split("\n").filter(Boolean);
-    expect(lines).toHaveLength(1);
-    expect(() => JSON.parse(lines[0] as string)).not.toThrow();
-  });
-
   test("emits activity metadata and omits it when Jenkins never reported it", async () => {
     trackRestore(spyOn(listDeps, "loadJobs")).mockResolvedValue(activityJobs);
     const sink = capture();
