@@ -1,6 +1,6 @@
 {
   "name": "jenkins-cli-ts",
-  "version": "1.1.1-rc.1",
+  "version": "1.1.1-rc.2",
   "packageManager": "bun@1.4.5",
   "type": "module",
   "private": true,
