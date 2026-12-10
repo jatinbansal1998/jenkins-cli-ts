@@ -413,16 +413,18 @@ pub async fn wait_for_build(
             }
             if let Some(job_url) = job_url.as_deref() {
                 // A queued build is the one to wait for: the job's last build
-                // ran before it. The last build is read first, so a build
-                // leaving the queue in between is newer than the baseline.
-                let last = client.get_last_build(job_url).await?;
+                // ran before it. The baseline is read before the queue, so a
+                // build leaving the queue in between is newer than it.
+                let baseline_build = client.get_last_build(job_url).await?;
                 let items = client.list_queue_items().await?;
                 if let Some(queued) = find_queue_item_for_job(&items, job_url) {
                     queue_url = Some(queued.queue_url.clone());
-                    baseline = Some(last);
+                    baseline = Some(baseline_build);
                     return Ok(Poll::Again);
                 }
-                if let Some(last) = last {
+                // Read again: a build that left the queue after the first read
+                // is the job's last build now.
+                if let Some(last) = client.get_last_build(job_url).await? {
                     build_number = Some(last.build_number);
                     build_url = Some(last.build_url);
                     return Ok(Poll::Again);

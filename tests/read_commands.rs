@@ -1,8 +1,8 @@
 //! The built binary against a fake Jenkins, only for what a real controller
 //! cannot produce: an artifact whose `relativePath` escapes `--dest`, an
-//! error page where a queue item should be, and a history request whose
-//! range Jenkins ignored. The normal paths are proven by the real-Jenkins
-//! suites.
+//! error page where a queue item should be, a history request whose range
+//! Jenkins ignored, and a build that leaves the queue between two reads. The
+//! normal paths are proven by the real-Jenkins suites.
 
 use std::time::Duration;
 
@@ -283,4 +283,74 @@ async fn a_malformed_build_neither_hides_the_next_page_nor_joins_this_one() {
     let (header, shown) = history_page(&recording, builds, 0, 3).await;
     assert_eq!(shown, [numbers[0], numbers[2]]);
     assert!(header.ends_with(" (more available)."), "{header}");
+}
+
+/// `wait --job-url` reads the last build as a baseline, then the queue. A
+/// build that leaves the queue between those reads is in neither, so the
+/// last build is read again: waiting on the baseline would report the
+/// previous build. A real controller cannot hold a build at that point, so
+/// the fake answers the first last-build read with #1 and later ones with #2.
+#[tokio::test]
+async fn wait_for_a_job_takes_a_build_that_left_the_queue_after_the_baseline() {
+    let server = MockServer::start().await;
+    let job_path = "/job/cli-race/";
+    let last_build = |number: i64| {
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "application/json;charset=utf-8")
+            .set_body_json(serde_json::json!({
+                "lastBuild": {"number": number, "building": false, "result": "SUCCESS"}
+            }))
+    };
+    Mock::given(method("GET"))
+        .and(path(format!("{job_path}api/json")))
+        .and(query_param("tree", "lastBuild[number,building,result]"))
+        .respond_with(last_build(1))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{job_path}api/json")))
+        .and(query_param("tree", "lastBuild[number,building,result]"))
+        .respond_with(last_build(2))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/queue/api/json"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json;charset=utf-8")
+                .set_body_json(serde_json::json!({"items": []})),
+        )
+        .mount(&server)
+        .await;
+    for number in [1, 2] {
+        Mock::given(method("GET"))
+            .and(path(format!("{job_path}{number}/api/json")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/json;charset=utf-8")
+                    .set_body_json(serde_json::json!({
+                        "number": number, "building": false, "result": "SUCCESS"
+                    })),
+            )
+            .mount(&server)
+            .await;
+    }
+    let home = TempDir::new().unwrap();
+    let job_url = format!("{}{job_path}", server.uri());
+    let output = cli(&home, &server)
+        .args(["wait", "--non-interactive", "--json", "--timeout", "10s"])
+        .args(["--job-url", &job_url])
+        .timeout(Duration::from_secs(30))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| {
+        panic!(
+            "stdout {stdout}, stderr {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    assert_eq!(result["data"]["build"]["number"], 2, "{stdout}");
 }
