@@ -8,15 +8,7 @@
     "eslint/no-underscore-dangle": [
       "error",
       {
-        "allow": [
-          "_class",
-          "_links",
-          "__BUILD_TARGET__",
-          "__COMPILED_ENTRYPOINT__",
-          "_cursor",
-          "_setUserInput",
-          "_setValue"
-        ]
+        "allow": ["_class"]
       }
     ],
     "typescript/no-floating-promises": "error",

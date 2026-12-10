@@ -1,5 +1,5 @@
 /**
- * The Rust fake-Jenkins tests replay these responses. They are recorded from
+ * The fake-Jenkins tests in tests/*.rs replay these responses. They are recorded from
  * the disposable controller, never hand-written: with
  * JENKINS_RECORD_FIXTURES=1 this suite rewrites the files, and otherwise it
  * fails when the controller's response no longer has the recorded shape.
@@ -17,15 +17,7 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { jenkinsUrl } from "./jenkins/harness";
 
-const FIXTURE_DIR = join(
-  import.meta.dir,
-  "..",
-  "..",
-  "rust",
-  "tests",
-  "fixtures",
-  "jenkins-recorded",
-);
+const FIXTURE_DIR = join(import.meta.dir, "..", "fixtures", "jenkins-recorded");
 const RECORDED_ROOT = "http://jenkins.invalid";
 const KEPT_HEADERS = ["content-type", "location", "x-error"];
 const recording = process.env.JENKINS_RECORD_FIXTURES === "1";
@@ -270,7 +262,7 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     );
     expect(replay.status).toBe(302);
     // The fields the CLI asks for when it looks for the build a replay
-    // started (find_replayed_build in rust/src/jenkins/client.rs).
+    // started (find_replayed_build in src/jenkins/client.rs).
     const causes = "actions[causes[_class,shortDescription,userId]]";
     const queuePath = `/queue/api/json?tree=items[id,task[url],${causes}]`;
     const queueId = await until(async () => {
@@ -302,7 +294,7 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
 
   test("a queue item Jenkins does not know", async () => {
     // The CLI's queue item lookup (get_queue_item in
-    // rust/src/jenkins/client.rs), for an id no queue item ever had.
+    // src/jenkins/client.rs), for an id no queue item ever had.
     await recordOrVerify(
       "queue-item-missing",
       await capture(
@@ -316,7 +308,7 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     // A controller or proxy that ignores the {start,end} range of a history
     // request answers with every build, so this asks for no range. The
     // fields are the CLI's (build_history_fields in
-    // rust/src/jenkins/client.rs).
+    // src/jenkins/client.rs).
     const job = "cli-recording-history";
     expect(
       (

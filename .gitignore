@@ -4,6 +4,7 @@ node_modules
 # output
 out
 dist
+/target
 *.tgz
 
 # code coverage
@@ -29,8 +30,6 @@ test-artifacts
 
 # Finder (MacOS) folder config
 .DS_Store
-
-/*.bun-build
 
 # Claude Code local state (skills are symlinked from .agents/)
 .claude/*

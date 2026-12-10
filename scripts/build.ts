@@ -1,37 +1,39 @@
 #!/usr/bin/env bun
 
 /**
- * Cross-compile jenkins-cli for all supported platforms in parallel
- * and (optionally) prepare release artifacts.
+ * Package release binaries that the release workflow's cargo matrix put in
+ * dist/: tarballs, the Homebrew formula and checksums.txt.
  *
  * Usage:
- *   bun scripts/build.ts            — build all platform binaries
- *   bun scripts/build.ts --release  — build + package tarballs, checksums, Homebrew formula
- *
- * Environment:
- *   TAG_NAME  — git tag (e.g. "v0.7.12"). Required when --release is set.
+ *   TAG_NAME=v2.0.0 bun scripts/build.ts
  */
 
-import { copyFile, mkdir, writeFile, chmod, rm } from "node:fs/promises";
+import { chmod, copyFile, rm, writeFile } from "node:fs/promises";
 import { mkdtempSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import {
-  HOMEBREW_RELEASE_TARGETS,
-  NATIVE_RELEASE_TARGETS,
-} from "../src/release-targets";
-import { embedCrossKeychainAssets } from "./build-plugins";
 
-const ENTRY = "./src/index.ts";
 const DIST = "./dist";
-const RELEASE = process.argv.includes("--release");
-
 const REPO_SLUG = "jatinbansal1998/jenkins-cli";
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+// Installed 1.x binaries find their update by these names, so they must
+// never change (src/update/install.rs keeps the same list).
+const RELEASE_ASSETS = [
+  "jenkins-cli-linux-x64",
+  "jenkins-cli-linux-x64-musl",
+  "jenkins-cli-linux-arm64",
+  "jenkins-cli-linux-arm64-musl",
+  "jenkins-cli-darwin-x64",
+  "jenkins-cli-darwin-arm64",
+  "jenkins-cli-windows-x64.exe",
+];
+const HOMEBREW_ASSETS = [
+  "jenkins-cli-linux-x64",
+  "jenkins-cli-linux-arm64",
+  "jenkins-cli-darwin-x64",
+  "jenkins-cli-darwin-arm64",
+];
 
 async function sha256(filePath: string): Promise<string> {
   const data = await Bun.file(filePath).arrayBuffer();
@@ -45,92 +47,46 @@ async function tar(srcFile: string, destTarGz: string): Promise<void> {
 
   try {
     await copyFile(srcFile, tmpBin);
+    await chmod(tmpBin, 0o755);
     await Bun.$`tar -czf ${destTarGzAbsolute} jenkins-cli`.cwd(tmpDir).quiet();
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
 }
 
-// ---------------------------------------------------------------------------
-// 1. Build
-// ---------------------------------------------------------------------------
-
-await mkdir(DIST, { recursive: true });
-
-// Cross-compile all platform executables in parallel
-const results = await Promise.allSettled(
-  NATIVE_RELEASE_TARGETS.map(async ({ compileTarget, assetName }) => {
-    const start = performance.now();
-    const outpath = join(DIST, assetName);
-
-    const result = await Bun.build({
-      entrypoints: [ENTRY],
-      // Bun always enables tree-shaking for builds, including compiled outputs.
-      // @ts-expect-error -- Bun compile targets are valid at runtime
-      compile: { target: compileTarget, outfile: outpath },
-      plugins: [embedCrossKeychainAssets],
-      // Bytecode defaults to CJS, which rejects the entry's top-level await.
-      bytecode: true,
-      format: "esm",
-      minify: true,
-      sourcemap: "linked",
-      define: {
-        __BUILD_TARGET__: JSON.stringify(compileTarget),
-        __COMPILED_ENTRYPOINT__: "true",
-      },
-    });
-
-    if (!result.success) {
-      throw new Error(`${compileTarget}: ${result.logs.join("\n")}`);
-    }
-
-    const elapsed = (performance.now() - start).toFixed(0);
-    console.log(
-      `✅ ${compileTarget.padEnd(28)} → ${assetName}  (${elapsed}ms)`,
-    );
-  }),
-);
-
-const failures = results.filter(
-  (r): r is PromiseRejectedResult => r.status === "rejected",
-);
-
-if (failures.length > 0) {
-  console.error(`\n❌ ${failures.length} build(s) failed:\n`);
-  for (const f of failures) {
-    console.error(` • ${f.reason}`);
-  }
-  process.exit(1);
-}
-
-console.log(`\n🎉 All ${NATIVE_RELEASE_TARGETS.length} builds complete`);
-
-if (!RELEASE) process.exit(0);
-
-// ---------------------------------------------------------------------------
-// 2. Release packaging  (only when --release is passed)
-// ---------------------------------------------------------------------------
-
-console.log("\n📦 Preparing release artifacts…\n");
-
-// Validate tag vs package.json version
 const tagName = process.env.TAG_NAME;
 if (!tagName) {
-  console.error("❌ TAG_NAME environment variable is required with --release");
+  console.error("❌ TAG_NAME environment variable is required");
   process.exit(1);
 }
 
 const tagVersion = tagName.replace(/^v/, "");
-const pkg = await Bun.file("package.json").json();
-if (pkg.version !== tagVersion) {
+const cargo = Bun.TOML.parse(await Bun.file("Cargo.toml").text()) as {
+  package: { version: string };
+};
+if (cargo.package.version !== tagVersion) {
   console.error(
-    `❌ Tag ${tagName} does not match package.json version ${pkg.version}`,
+    `❌ Tag ${tagName} does not match Cargo.toml version ${cargo.package.version}`,
   );
   process.exit(1);
 }
 
-// Make all platform binaries executable
-for (const { assetName } of NATIVE_RELEASE_TARGETS) {
+const missing: string[] = [];
+for (const assetName of RELEASE_ASSETS) {
+  if (!(await Bun.file(join(DIST, assetName)).exists())) {
+    missing.push(assetName);
+  }
+}
+if (missing.length > 0) {
+  console.error(
+    `❌ Missing release binaries in ${DIST}: ${missing.join(", ")}`,
+  );
+  process.exit(1);
+}
+
+console.log("\n📦 Preparing release artifacts…\n");
+
+for (const assetName of RELEASE_ASSETS) {
   if (!assetName.endsWith(".exe")) {
     await chmod(join(DIST, assetName), 0o755);
   }
@@ -139,15 +95,12 @@ for (const { assetName } of NATIVE_RELEASE_TARGETS) {
 // Per-platform tarballs (each contains "jenkins-cli" for Homebrew)
 const tarballSha: Record<string, string> = {};
 
-for (const target of HOMEBREW_RELEASE_TARGETS) {
-  const src = join(DIST, target.assetName);
-  const dest = join(DIST, target.homebrewTarballName);
-  await tar(src, dest);
+for (const assetName of HOMEBREW_ASSETS) {
+  const dest = join(DIST, `${assetName}.tar.gz`);
+  await tar(join(DIST, assetName), dest);
   const hash = await sha256(dest);
-  tarballSha[target.assetName] = hash;
-  console.log(
-    `  📁 ${target.homebrewTarballName}  sha256:${hash.slice(0, 12)}…`,
-  );
+  tarballSha[assetName] = hash;
+  console.log(`  📁 ${assetName}.tar.gz  sha256:${hash.slice(0, 12)}…`);
 }
 
 // Homebrew formula — uses array join to avoid escaping Ruby's #{bin} interpolation
@@ -197,8 +150,8 @@ console.log("  🍺 homebrew-jenkins-cli.rb");
 
 // Checksums for every release artifact
 const checksumFiles = [
-  ...NATIVE_RELEASE_TARGETS.map((target) => target.assetName),
-  ...HOMEBREW_RELEASE_TARGETS.map((target) => target.homebrewTarballName),
+  ...RELEASE_ASSETS,
+  ...HOMEBREW_ASSETS.map((assetName) => `${assetName}.tar.gz`),
   "homebrew-jenkins-cli.rb",
 ];
 
