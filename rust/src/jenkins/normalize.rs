@@ -681,6 +681,70 @@ pub fn extract_branch_param(params: Option<&[BuildParameter]>) -> Option<String>
         .map(|p| p.value.clone())
 }
 
+/// [`extract_branch_param`] for parameters already keyed by name.
+pub fn extract_branch_from_params(params: &IndexMap<String, String>) -> Option<String> {
+    for key in BRANCH_PARAM_CANDIDATES {
+        if let Some(value) = params.get(key).filter(|value| !value.is_empty()) {
+            return Some(value.clone());
+        }
+    }
+    params
+        .iter()
+        .find(|(name, value)| name.to_lowercase().contains("branch") && !value.is_empty())
+        .map(|(_, value)| value.clone())
+}
+
+/// A build's recorded parameters by name, the later of a repeated name winning.
+pub fn to_param_record(params: Option<&[BuildParameter]>) -> IndexMap<String, String> {
+    let mut record = IndexMap::new();
+    for param in params.unwrap_or_default() {
+        let key = param.name.trim();
+        if !key.is_empty() {
+            record.insert(key.to_string(), param.value.clone());
+        }
+    }
+    record
+}
+
+/// Checks `--param` values against the job's definitions: choices must be
+/// listed and booleans readable. A name Jenkins did not report is sent
+/// unchanged and returned in the second list.
+pub fn validate_build_parameters(
+    definitions: &[JobParameterDefinition],
+    input: &IndexMap<String, String>,
+) -> Result<(IndexMap<String, String>, Vec<String>), CliError> {
+    let mut params = IndexMap::new();
+    let mut unknown = Vec::new();
+    for (name, value) in input {
+        let Some(definition) = definitions.iter().find(|d| &d.name == name) else {
+            unknown.push(name.clone());
+            params.insert(name.clone(), value.clone());
+            continue;
+        };
+        if definition.kind == ParameterType::Choice
+            && let Some(choices) = definition.choices.as_ref().filter(|c| !c.is_empty())
+            && !choices.contains(value)
+        {
+            return Err(CliError::usage(
+                format!("Invalid value for choice parameter \"{name}\"."),
+                vec![format!("Allowed values: {}.", choices.join(", "))],
+            ));
+        }
+        if definition.kind == ParameterType::Boolean {
+            let Some(parsed) = parse_boolean_parameter(value) else {
+                return Err(CliError::usage(
+                    format!("Invalid boolean value for parameter \"{name}\"."),
+                    vec!["Use true/false, yes/no, on/off, or 1/0.".to_string()],
+                ));
+            };
+            params.insert(name.clone(), parsed.to_string());
+            continue;
+        }
+        params.insert(name.clone(), value.clone());
+    }
+    Ok((params, unknown))
+}
+
 pub fn normalize_artifact(artifact: &ApiArtifact) -> Option<ArtifactEntry> {
     let relative = artifact
         .relative_path

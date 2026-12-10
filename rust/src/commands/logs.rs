@@ -22,7 +22,9 @@ use crate::log_filters::{
     parse_since_cutoff, parse_tail, parse_timestamp_response, split_log_lines, strip_line_ending,
     tail_log_lines, timestamp_capability_error, transform_log_line,
 };
-use crate::output::{JsonLogEvent, JsonLogIdentity, emit_json_log_event, print_hint, write_stdout};
+use crate::output::{
+    JsonLogEvent, JsonLogIdentity, emit_json_log_event, print_hint, print_warning, write_stdout,
+};
 use crate::pipeline_logs::{
     PipelineLogIdentity, PipelineLogResolver, PipelineLogSelection, PipelineLogSelector,
     PipelineLogSource, is_settled_pipeline_status,
@@ -89,7 +91,73 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &LogsArgs) -> Result<
         }
     }
 
-    let mut output = LogOutput::new(jsonl, &effective);
+    stream_build_logs(
+        &session,
+        &build_url,
+        &job_label,
+        &effective,
+        poll_ms,
+        jsonl,
+        non_interactive,
+        status,
+    )
+    .await
+}
+
+/// Follows a build `replay` started, as `logs --build-url <url> --follow
+/// --non-interactive` would.
+pub async fn follow_build(session: &Session, build_url: &str) -> Result<u8, CliError> {
+    let selector = SelectorArgs {
+        build_url: Some(build_url.to_string()),
+        ..SelectorArgs::default()
+    };
+    let (build_url, job_label) = match resolve_build_selector(session, &selector, true).await? {
+        ResolvedTarget::Build {
+            build_url,
+            job_label,
+            build_number,
+            ..
+        } => (build_url, format!("{job_label} #{build_number}")),
+        _ => (build_url.to_string(), build_url.to_string()),
+    };
+    let status = session.client.get_build_status(&build_url).await?;
+    let effective = Effective {
+        follow: true,
+        tail: None,
+        since: None,
+        stage: None,
+        stage_id: None,
+        failed: false,
+        plain: false,
+        no_timestamps: false,
+        grep: None,
+        context: 0,
+    };
+    stream_build_logs(
+        session,
+        &build_url,
+        &job_label,
+        &effective,
+        DEFAULT_LOG_POLL_MS,
+        false,
+        true,
+        status,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_build_logs(
+    session: &Session,
+    build_url: &str,
+    job_label: &str,
+    effective: &Effective,
+    poll_ms: u64,
+    jsonl: bool,
+    non_interactive: bool,
+    status: BuildStatus,
+) -> Result<u8, CliError> {
+    let mut output = LogOutput::new(jsonl, effective);
     if !jsonl {
         print_hint(&format!("Reading logs for {job_label}."));
     }
@@ -102,8 +170,8 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &LogsArgs) -> Result<
     } else if pipeline {
         stream_pipeline_logs(
             &session.client,
-            &build_url,
-            &effective,
+            build_url,
+            effective,
             poll_ms,
             &mut output,
             &cancel,
@@ -113,8 +181,8 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &LogsArgs) -> Result<
     } else {
         stream_whole_build_logs(
             &session.client,
-            &build_url,
-            &effective,
+            build_url,
+            effective,
             poll_ms,
             &mut output,
             &cancel,
@@ -274,17 +342,17 @@ pub async fn wait_for_queued_build(
     queue_url: &str,
     poll_ms: u64,
 ) -> Result<String, CliError> {
-    let mut outage = JenkinsOutage::new(poll_ms);
+    let mut outage = JenkinsOutage::new(Some(poll_ms));
     loop {
         let queue_build = match client.get_queue_build(queue_url).await {
             Ok(queue_build) => queue_build,
             Err(error) => {
-                let delay = outage.retry_delay_ms(error)?;
+                let delay = outage.retry_delay_ms(error, &mut print_warning)?;
                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                 continue;
             }
         };
-        outage.recovered();
+        outage.recovered(&mut print_warning);
         if let Some(queue_build) = queue_build {
             if let Some(build_url) = queue_build.build_url {
                 return Ok(build_url);
@@ -382,7 +450,7 @@ async fn stream_whole_build_logs(
         log_open = streamed.has_more;
     }
 
-    let mut outage = JenkinsOutage::new(poll_ms);
+    let mut outage = JenkinsOutage::new(Some(poll_ms));
     // Without a snapshot, the first pass reads the log written so far, so an
     // outage during that catch-up is retried too.
     if effective.follow {
@@ -397,7 +465,7 @@ async fn stream_whole_build_logs(
                 if !log_open {
                     let status = client.get_build_status(build_url).await?;
                     if !status.building {
-                        outage.recovered();
+                        outage.recovered(&mut print_warning);
                         output.complete(
                             status.build_url.as_deref().unwrap_or(build_url),
                             offset,
@@ -432,14 +500,14 @@ async fn stream_whole_build_logs(
                 Ok(Some(cancelled)) => return Ok(cancelled),
                 Ok(None) => {}
                 Err(error) => {
-                    let delay = outage.retry_delay_ms(error)?;
+                    let delay = outage.retry_delay_ms(error, &mut print_warning)?;
                     if wait_for_poll(delay, cancel).await {
                         return Ok(true);
                     }
                     continue;
                 }
             }
-            outage.recovered();
+            outage.recovered(&mut print_warning);
             if wait_for_poll(poll_ms, cancel).await {
                 return Ok(true);
             }
@@ -561,7 +629,7 @@ async fn stream_pipeline_logs(
         }
     }
 
-    let mut outage = JenkinsOutage::new(poll_ms);
+    let mut outage = JenkinsOutage::new(Some(poll_ms));
     // Without a snapshot, the first pass reads the log written so far, so an
     // outage during that catch-up is retried too. Each later poll reads status
     // once; it carries the wfapi stage list too, so it doubles as the stage
@@ -605,7 +673,7 @@ async fn stream_pipeline_logs(
             Ok(true) => return Ok(true),
             Ok(false) => {}
             Err(error) => {
-                let delay = outage.retry_delay_ms(error)?;
+                let delay = outage.retry_delay_ms(error, &mut print_warning)?;
                 if wait_for_poll(delay, cancel).await {
                     return Ok(true);
                 }
@@ -613,7 +681,7 @@ async fn stream_pipeline_logs(
             }
         }
         caught_up = true;
-        outage.recovered();
+        outage.recovered(&mut print_warning);
     }
 
     output.complete(

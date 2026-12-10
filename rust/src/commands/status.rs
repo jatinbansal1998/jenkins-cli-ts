@@ -1,10 +1,11 @@
 //! `status`: a job's last build, or one exact build. Ported from
-//! `src/commands/status.ts`. `--watch` runs `wait` (PR 2b) and the
-//! interactive follow-up menu is PR 2c.
+//! `src/commands/status.ts`. `--watch` then runs `wait`; the interactive
+//! follow-up menu is PR 2c.
 
 use chrono::Utc;
 use serde::Serialize;
 
+use super::wait::run_wait;
 use super::{job_query, non_interactive, not_ported, open_session};
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::StatusArgs;
@@ -30,7 +31,7 @@ struct StatusJson {
     build: Option<JsonBuild>,
 }
 
-pub async fn run(ctx: &Context, global: &GlobalArgs, args: &StatusArgs) -> Result<(), CliError> {
+pub async fn run(ctx: &Context, global: &GlobalArgs, args: &StatusArgs) -> Result<u8, CliError> {
     let session = open_session(ctx, global, "status")?;
     let job = job_query(&args.job)?;
     let build = parse_build_selection(args.build.build.as_deref())?;
@@ -50,11 +51,9 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &StatusArgs) -> Resul
                 vec!["The --json output is a single document. Drop --watch or --json.".to_string()],
             ));
         }
-        return run_json(ctx, &session, &selector).await;
+        return run_json(ctx, &session, &selector).await.map(|()| 0);
     }
-    if watch {
-        return Err(not_ported("status --watch (it runs `wait`)"));
-    }
+    let interval = args.interval.interval.as_deref();
     let non_interactive = non_interactive(global);
     let has_build_url = args
         .build_url
@@ -62,7 +61,15 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &StatusArgs) -> Resul
         .as_deref()
         .is_some_and(|url| !url.trim().is_empty());
     if build.is_some() || has_build_url {
-        return run_exact(ctx, &session, &selector, non_interactive).await;
+        let build_url = run_exact(ctx, &session, &selector, non_interactive).await?;
+        if !watch {
+            return Ok(0);
+        }
+        let selector = SelectorArgs {
+            build_url: Some(build_url),
+            ..SelectorArgs::default()
+        };
+        return watch_build(ctx, &session, &selector, interval, non_interactive).await;
     }
     let has = |value: &Option<String>| value.as_deref().is_some_and(|text| !text.is_empty());
     if has(&job) && has(&args.job.job_url) {
@@ -100,7 +107,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &StatusArgs) -> Resul
             &format!("No builds found for {label}."),
             job_state,
         ));
-        return Ok(());
+        return Ok(0);
     };
     let url = status
         .build_url
@@ -116,7 +123,35 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &StatusArgs) -> Resul
         job_state,
     )
     .await;
-    Ok(())
+    if !watch {
+        return Ok(0);
+    }
+    let selector = SelectorArgs {
+        job_url: Some(target.job_url),
+        ..SelectorArgs::default()
+    };
+    watch_build(ctx, &session, &selector, interval, true).await
+}
+
+/// `--watch`: wait for the shown build, exiting with its result's code.
+async fn watch_build(
+    ctx: &Context,
+    session: &Session,
+    selector: &SelectorArgs,
+    interval: Option<&str>,
+    non_interactive: bool,
+) -> Result<u8, CliError> {
+    let result = run_wait(
+        ctx,
+        session,
+        selector,
+        interval,
+        None,
+        non_interactive,
+        false,
+    )
+    .await?;
+    Ok(result.exit_code())
 }
 
 async fn run_json(
@@ -176,7 +211,7 @@ async fn run_exact(
     session: &Session,
     selector: &SelectorArgs,
     non_interactive: bool,
-) -> Result<(), CliError> {
+) -> Result<String, CliError> {
     let ResolvedTarget::Build {
         job_url,
         job_label,
@@ -210,7 +245,7 @@ async fn run_exact(
         job_state(disabled),
     )
     .await;
-    Ok(())
+    Ok(url)
 }
 
 /// Prints the summary and details, then remembers the stage count of a

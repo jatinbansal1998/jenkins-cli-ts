@@ -227,22 +227,6 @@ fn env_for(home: &TempDir) -> jenkins_cli::config::env::EnvSnapshot {
 }
 
 #[test]
-fn unported_commands_say_so() {
-    let home = TempDir::new().unwrap();
-    cli(&home)
-        .args(["build", "--job", "api"])
-        .assert()
-        .code(1)
-        .stdout("")
-        .stderr("ERROR: 'build' is not ported to Rust yet.\n");
-    cli(&home)
-        .args(["wait", "--json"])
-        .assert()
-        .code(1)
-        .stdout("{\"ok\":false,\"error\":{\"code\":\"UNEXPECTED_ERROR\",\"message\":\"'wait' is not ported to Rust yet.\",\"hints\":[]}}\n");
-}
-
-#[test]
 fn quiet_still_prints_errors() {
     let home = TempDir::new().unwrap();
     cli(&home)
