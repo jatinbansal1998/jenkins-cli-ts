@@ -617,7 +617,7 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
     if let Err(mut error) = written {
         // TS dropped a failed restore silently; the owner chose to report it,
         // since the keychain then holds a token the config does not match.
-        if !plan.rollback(&keychain) {
+        if !plan.rollback(&keychain) || plan.keychain_unrestored {
             error.hints.push(format!(
                 "Restoring the previous {} entry also failed; run `jenkins-cli auth login --profile {profile_name}` again to store a matching token.",
                 keychain.label()
@@ -717,6 +717,9 @@ struct TokenPlan {
     /// The new entry's account and what it held before (`None`: nothing),
     /// restored if the config write fails.
     restore_on_failure: Option<(String, Option<String>)>,
+    /// A keychain update that failed verification could not be undone before
+    /// falling back to plaintext, so the keychain may hold the unverified token.
+    keychain_unrestored: bool,
 }
 
 impl TokenPlan {
@@ -775,6 +778,7 @@ fn plan_token_persistence(
             secure_storage_opt_out: opt_out,
             delete_after_write: previous_account.clone(),
             restore_on_failure: None,
+            keychain_unrestored: false,
         })
     };
 
@@ -795,6 +799,7 @@ fn plan_token_persistence(
             secure_storage_opt_out: false,
             delete_after_write: None,
             restore_on_failure: None,
+            keychain_unrestored: false,
         });
     }
 
@@ -840,17 +845,20 @@ fn plan_token_persistence(
             .clone()
             .filter(|previous| *previous != account),
         restore_on_failure: Some((account.clone(), prior)),
+        keychain_unrestored: false,
     };
     match failure {
         None => Ok(plan),
         Some(detail) => {
-            // Whatever the restore does, the token now goes to plaintext.
-            let _ = plan.rollback(keychain);
+            let restored = plan.rollback(keychain);
             print_hint(&format!(
                 "Could not store the token in the {} ({detail}); falling back to plaintext in {config_file}.",
                 keychain.label()
             ));
-            plaintext(false)
+            plaintext(false).map(|plan| TokenPlan {
+                keychain_unrestored: !restored,
+                ..plan
+            })
         }
     }
 }
