@@ -1,5 +1,9 @@
-//! Polling helpers shared by the commands that follow a build. Ported from
-//! `src/commands/watch-utils.ts`.
+//! Following a build to its end, shared by `build`, `wait`, `logs` and
+//! `cancel`: polling helpers here (ported from `src/commands/watch-utils.ts`),
+//! the live status line in `output` and the desktop notification in `notify`.
+
+pub mod notify;
+pub mod output;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

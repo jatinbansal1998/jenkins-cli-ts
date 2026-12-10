@@ -7,11 +7,6 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use super::watch_output::{WatchSpinner, emit_watch_message, persist_watch_message, report_outage};
-use super::watch_utils::{
-    JenkinsOutage, WatchAction, WatchCancel, WatchControls, find_watched_build, next_watch_poll_ms,
-    parse_watch_interval_ms, request_cancellation_for_watch_target, wait_for_poll_interval,
-};
 use super::{command_args, job_query, non_interactive};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::WaitArgs;
@@ -29,6 +24,13 @@ use crate::output::{emit_json_success, print_error, print_hint, print_ok};
 use crate::session::{Session, is_interactive};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 use crate::util::parse_duration_ms;
+use crate::watch::output::{
+    WatchSpinner, emit_watch_message, persist_watch_message, report_outage,
+};
+use crate::watch::{
+    JenkinsOutage, WatchAction, WatchCancel, WatchControls, find_watched_build, next_watch_poll_ms,
+    parse_watch_interval_ms, request_cancellation_for_watch_target, wait_for_poll_interval,
+};
 
 /// What a wait ended with. `status` is the finished build, when one was read.
 #[derive(Debug, Clone, Default)]
