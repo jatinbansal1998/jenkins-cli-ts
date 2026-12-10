@@ -659,6 +659,7 @@ async fn run_interactive(
             job_url: &job_url,
             display: &display,
             params: &trigger.params,
+            sensitive_names: &selection.sensitive_names,
             branch_param: &request.branch_param,
             interval_ms: request.interval_ms,
         };
@@ -720,6 +721,8 @@ struct PostBuild<'a> {
     display: &'a str,
     /// What the build was triggered with; "Rerun same inputs" sends it again.
     params: &'a IndexMap<String, String>,
+    /// The selection's sensitive parameters, which rerun tips redact too.
+    sensitive_names: &'a BTreeSet<String>,
     branch_param: &'a str,
     interval_ms: Option<u64>,
 }
@@ -770,6 +773,15 @@ impl PostBuild<'_> {
             }
             self.params.clone()
         };
+        // The last build's parameters may not be the selection's, so their
+        // names are checked as well.
+        let mut sensitive_names = self.sensitive_names.clone();
+        sensitive_names.extend(
+            params
+                .keys()
+                .filter(|name| is_likely_sensitive_parameter_name(name))
+                .cloned(),
+        );
         let mut custom_params = clone_params(&params);
         let branch = custom_params.shift_remove(self.branch_param);
         print_build_tip(&BuildTip {
@@ -777,7 +789,7 @@ impl PostBuild<'_> {
             default_branch: branch.is_none() && custom_params.is_empty(),
             branch: branch.as_deref().unwrap_or_default(),
             custom_params: &custom_params,
-            sensitive_names: &BTreeSet::new(),
+            sensitive_names: &sensitive_names,
             branch_param: self.branch_param,
             watch: false,
         });
@@ -1045,8 +1057,14 @@ fn non_interactive_build_command(tip: &BuildTip) -> String {
             parts.push("--without-params".to_string());
         }
     } else {
+        // A job may define its branch parameter as a password.
+        let shown = if tip.sensitive_names.contains(tip.branch_param) {
+            "<redacted>"
+        } else {
+            branch
+        };
         parts.push("--branch".to_string());
-        parts.push(shell_escape(branch));
+        parts.push(shell_escape(shown));
         if !tip.branch_param.is_empty() && tip.branch_param != "BRANCH" {
             parts.push("--branch-param".to_string());
             parts.push(shell_escape(tip.branch_param));
@@ -1453,6 +1471,40 @@ async fn watch_build_status_structured(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_build_tip_redacts_sensitive_values_and_keeps_the_rest() {
+        let params: IndexMap<String, String> = [
+            ("API_TOKEN".to_string(), "tok".to_string()),
+            ("ENV".to_string(), "prod".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let sensitive: BTreeSet<String> = ["API_TOKEN".to_string(), "DEPLOY_KEY".to_string()]
+            .into_iter()
+            .collect();
+        let tip = |branch_param: &'static str| BuildTip {
+            job_url: "https://ci.example/job/app/",
+            branch: "s3cr3t-or-branch",
+            default_branch: false,
+            custom_params: &params,
+            sensitive_names: &sensitive,
+            branch_param,
+            watch: false,
+        };
+        assert_eq!(
+            non_interactive_build_command(&tip("BRANCH")),
+            "jenkins-cli build --non-interactive --job-url 'https://ci.example/job/app/' \
+             --branch 's3cr3t-or-branch' --param 'API_TOKEN=<redacted>' --param 'ENV=prod'"
+        );
+        // A branch parameter defined as a password is redacted like any other.
+        assert_eq!(
+            non_interactive_build_command(&tip("DEPLOY_KEY")),
+            "jenkins-cli build --non-interactive --job-url 'https://ci.example/job/app/' \
+             --branch '<redacted>' --branch-param 'DEPLOY_KEY' \
+             --param 'API_TOKEN=<redacted>' --param 'ENV=prod'"
+        );
+    }
 
     #[test]
     fn custom_params_are_key_value_pairs_with_unique_keys() {
