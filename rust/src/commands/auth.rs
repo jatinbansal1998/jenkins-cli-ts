@@ -614,8 +614,15 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
             protected,
         },
     );
-    if let Err(error) = written {
-        plan.rollback(&keychain);
+    if let Err(mut error) = written {
+        // TS dropped a failed restore silently; the owner chose to report it,
+        // since the keychain then holds a token the config does not match.
+        if !plan.rollback(&keychain) {
+            error.hints.push(format!(
+                "Restoring the previous {} entry also failed; run `jenkins-cli auth login --profile {profile_name}` again to store a matching token.",
+                keychain.label()
+            ));
+        }
         return Err(error);
     }
     if let Some(account) = &plan.delete_after_write {
@@ -713,16 +720,12 @@ struct TokenPlan {
 }
 
 impl TokenPlan {
-    fn rollback(&self, keychain: &Keychain) {
-        if let Some((account, prior)) = &self.restore_on_failure {
-            match prior {
-                None => {
-                    keychain.delete_token(account);
-                }
-                Some(token) => {
-                    let _ = keychain.set_token(account, token);
-                }
-            }
+    /// `false` when the keychain could not be put back as it was.
+    fn rollback(&self, keychain: &Keychain) -> bool {
+        match &self.restore_on_failure {
+            None => true,
+            Some((account, None)) => keychain.delete_token(account),
+            Some((account, Some(token))) => keychain.set_token(account, token).is_ok(),
         }
     }
 }
@@ -841,7 +844,8 @@ fn plan_token_persistence(
     match failure {
         None => Ok(plan),
         Some(detail) => {
-            plan.rollback(keychain);
+            // Whatever the restore does, the token now goes to plaintext.
+            let _ = plan.rollback(keychain);
             print_hint(&format!(
                 "Could not store the token in the {} ({detail}); falling back to plaintext in {config_file}.",
                 keychain.label()
