@@ -160,7 +160,12 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
               text: "Action for cli-no-params",
               input: `${down.repeat(6)}\r`,
             },
-            { text: "Select a build for cli-no-params", input: "\r" },
+            // The menu passes the job URL, so the picker names the job by
+            // it (ops-helpers.ts:54).
+            {
+              text: `Select a build for ${jenkinsUrl}/job/cli-no-params`,
+              input: "\r",
+            },
             // Last N lines is the second view.
             { text: "Choose log view", input: `${down}\r` },
             { text: "Number of existing lines", input: "3\r" },
