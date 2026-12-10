@@ -197,4 +197,103 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
       await capture("POST", "/job/cli-recording-copy/submitDescription"),
     );
   });
+
+  test("a queued replay, then the build it became", async () => {
+    // Pipeline jobs run on the controller's flyweight executor, so a replay
+    // stays queued only behind a running build of a job that disallows
+    // concurrent builds: build 2 holds at an input step while build 1 is
+    // replayed.
+    const job = "cli-recording-replay-queue";
+    const jobPath = `/job/${job}/`;
+    const post = async (path: string, body?: string, type?: string) => {
+      const response = await fetch(`${jenkinsUrl}${path}`, {
+        method: "POST",
+        headers: {
+          Authorization: adminAuthorization,
+          ...(type ? { "Content-Type": type } : {}),
+        },
+        body,
+        redirect: "manual",
+      });
+      await response.body?.cancel();
+      return response;
+    };
+    const config = `<?xml version='1.1' encoding='UTF-8'?>
+<flow-definition>
+  <properties>
+    <org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty/>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.BooleanParameterDefinition>
+          <name>HOLD</name>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition">
+    <script>if (params.HOLD) { input message: 'hold', id: 'Hold' }</script>
+    <sandbox>true</sandbox>
+  </definition>
+</flow-definition>`;
+    expect(
+      (await post(`/createItem?name=${job}`, config, "application/xml")).status,
+    ).toBe(200);
+    const runBuild = async (hold: boolean): Promise<string> => {
+      const trigger = await post(`${jobPath}buildWithParameters?HOLD=${hold}`);
+      expect(trigger.status).toBe(201);
+      const queueUrl = trigger.headers.get("location")!;
+      return await until(async () => {
+        const item = await json<{ executable?: { url: string } }>(
+          `${queueUrl}api/json`,
+        );
+        return item.executable?.url;
+      });
+    };
+    const finished = async (buildUrl: string) =>
+      await until(async () => {
+        const build = await json<{ building: boolean }>(
+          `${buildUrl}api/json?tree=building`,
+        );
+        return build.building ? undefined : true;
+      });
+    const source = await runBuild(false);
+    await finished(source);
+    const holding = await runBuild(true);
+    await until(async () => {
+      const inputs = await json<unknown[]>(
+        `${holding}wfapi/pendingInputActions`,
+      );
+      return inputs.length > 0 ? true : undefined;
+    });
+    const replay = await post(
+      `${jobPath}1/replay/run`,
+      `json=${encodeURIComponent(JSON.stringify({ mainScript: "if (params.HOLD) { input message: 'hold', id: 'Hold' }" }))}`,
+      "application/x-www-form-urlencoded",
+    );
+    expect(replay.status).toBe(302);
+    // The fields the CLI asks for when it looks for the build a replay
+    // started (find_replayed_build in rust/src/jenkins/client.rs).
+    const causes = "actions[causes[_class,shortDescription,userId]]";
+    const queuePath = `/queue/api/json?tree=items[id,task[url],${causes}]`;
+    await until(async () => {
+      const queue = await json<{ items: unknown[] }>(
+        `${jenkinsUrl}${queuePath}`,
+      );
+      return queue.items.length === 1 ? true : undefined;
+    });
+    await recordOrVerify("replay-queued", await capture("GET", queuePath));
+
+    // Releasing build 2 lets the queued replay run as build 3.
+    expect((await post(`${jobPath}2/stop`)).status).toBe(302);
+    await finished(`${jenkinsUrl}${jobPath}3/`);
+    await recordOrVerify(
+      "replay-builds",
+      await capture(
+        "GET",
+        `${jobPath}api/json?tree=builds[number,${causes}]{0,20}`,
+      ),
+    );
+    expect((await post(`${jobPath}doDelete`)).status).toBe(302);
+  }, 120_000);
 });

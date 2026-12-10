@@ -19,13 +19,13 @@ use jenkins_cli::jenkins::http::{Http, HttpOptions, PostSubmission, RejectionKin
 use jenkins_cli::logger::Logger;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn client(base_url: &str, retries: u64) -> JenkinsClient {
+fn client(base_url: &str, retries: u64, user: &str) -> JenkinsClient {
     let http = Http::new(HttpOptions {
         base_url: base_url.to_string(),
-        user: "alice".to_string(),
+        user: user.to_string(),
         token: Box::new(|| Ok("secret-token".to_string())),
         timeout_ms: Some(2_000),
         transport_retries: Some(retries),
@@ -37,7 +37,7 @@ fn client(base_url: &str, retries: u64) -> JenkinsClient {
         )),
     })
     .unwrap();
-    JenkinsClient::new(http, "alice", None)
+    JenkinsClient::new(http, user, None)
 }
 
 /// Reads each request, then closes without answering: Jenkins may have
@@ -70,7 +70,7 @@ fn recorded(name: &str) -> serde_json::Value {
 #[tokio::test]
 async fn an_idempotent_write_is_resent_after_a_lost_response() {
     let (base, accepted) = losing_server().await;
-    let error = client(&base, 1)
+    let error = client(&base, 1, "alice")
         .stop_build(&format!("{base}/job/app/1/"))
         .await
         .unwrap_err();
@@ -81,7 +81,7 @@ async fn an_idempotent_write_is_resent_after_a_lost_response() {
 #[tokio::test]
 async fn a_build_trigger_is_never_resent_after_a_lost_response() {
     let (base, accepted) = losing_server().await;
-    let error = client(&base, 3)
+    let error = client(&base, 3, "alice")
         .trigger_build(&format!("{base}/job/app/"), &IndexMap::new())
         .await
         .unwrap_err();
@@ -107,7 +107,7 @@ async fn a_redirect_answering_a_config_write_is_reported_as_a_login_redirect() {
         .expect(1)
         .mount(&server)
         .await;
-    let error = client(&server.uri(), 0)
+    let error = client(&server.uri(), 0, "alice")
         .update_job_config_xml(&format!("{}/job/app/", server.uri()), "<project/>")
         .await
         .unwrap_err();
@@ -269,4 +269,84 @@ async fn a_success_whose_body_stalls_is_unconfirmed() {
             reason: "the HTTP 200 response body could not be read while trying to abort pending input (body did not finish within 300ms)".to_string(),
         }
     );
+}
+
+/// A fake controller answering with the recorded queue (a replay of build 1
+/// waiting behind build 2) and build history (that replay, run as build 3).
+/// Returns the job URL, the replaying user and the recorded queue item id.
+async fn replay_controller(server: &MockServer) -> (String, String, i64) {
+    let mut user = None;
+    let mut queue_id = None;
+    for name in ["replay-queued", "replay-builds"] {
+        let recording = recorded(name);
+        let request = recording["source"]["request"]["path"].as_str().unwrap();
+        let (request_path, tree) = request.split_once("?tree=").unwrap();
+        let body = recording["response"]["body"].as_str().unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+        if let Some(item) = parsed["items"].get(0) {
+            queue_id = item["id"].as_i64();
+            user = item["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|action| action["causes"].as_array().cloned().unwrap_or_default())
+                .find_map(|cause| cause["userId"].as_str().map(str::to_string));
+        }
+        Mock::given(method("GET"))
+            .and(path(request_path))
+            .and(query_param("tree", tree))
+            .respond_with(
+                ResponseTemplate::new(recording["response"]["status"].as_u64().unwrap() as u16)
+                    .set_body_string(body)
+                    .insert_header(
+                        "content-type",
+                        recording["response"]["headers"]["content-type"]
+                            .as_str()
+                            .unwrap(),
+                    ),
+            )
+            .mount(server)
+            .await;
+    }
+    let job_url = format!("{}/job/cli-recording-replay-queue/", server.uri());
+    (job_url, user.unwrap(), queue_id.unwrap())
+}
+
+// The baselines are what tell a replay's build or queue item from an earlier
+// replay of the same build by the same user. A real controller shows an
+// earlier match only while the new one is not yet visible, a race no
+// scenario can arrange, hence the recordings.
+
+#[tokio::test]
+async fn a_replay_build_from_before_the_post_is_not_taken_for_the_new_one() {
+    let server = MockServer::start().await;
+    let (job_url, user, _) = replay_controller(&server).await;
+    let client = client(&server.uri(), 0, &user);
+    let found = client
+        .find_replayed_build(&job_url, 1, 2, i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(found.and_then(|found| found.build_number), Some(3));
+    let found = client
+        .find_replayed_build(&job_url, 1, 3, i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(found, None);
+}
+
+#[tokio::test]
+async fn a_queued_replay_from_before_the_post_is_not_taken_for_the_new_one() {
+    let server = MockServer::start().await;
+    let (job_url, user, queue_id) = replay_controller(&server).await;
+    let client = client(&server.uri(), 0, &user);
+    let found = client
+        .find_replayed_build(&job_url, 1, 3, queue_id - 1)
+        .await
+        .unwrap();
+    assert_eq!(found.and_then(|found| found.queue_id), Some(queue_id));
+    let found = client
+        .find_replayed_build(&job_url, 1, 3, queue_id)
+        .await
+        .unwrap();
+    assert_eq!(found, None);
 }
