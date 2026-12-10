@@ -260,7 +260,7 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
       });
     }, 120_000);
 
-    test("a profile name typed with spaces re-logs into the stored protected profile", async () => {
+    test("a profile name typed with spaces or U+FEFF re-logs into the stored protected profile", async () => {
       await withCliHome(async (home) => {
         const url = jenkinsUrl!.replace(/\/+$/, "");
         const login = await runCli(home, [
@@ -287,7 +287,11 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
           home,
           ["auth", "login", "--no-keychain"],
           [
-            { text: "Profile name", input: `${"\u007f".repeat(8)} prod \r` },
+            // JS trim also drops U+FEFF, which a pasted name can carry.
+            {
+              text: "Profile name",
+              input: `${"\u007f".repeat(8)}\uFEFF prod \uFEFF\r`,
+            },
             { text: "Jenkins URL", input: "\r" },
             {
               text: `Open ${url} in your browser? (useful for finding your Jenkins username)`,

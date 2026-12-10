@@ -23,7 +23,7 @@ use crate::jenkins::urls::encode_uri_component;
 use crate::output::{emit_json_success, print_hint, print_line, print_ok};
 use crate::prompts::{self, Text, Validator, operation_cancelled};
 use crate::secret::Secret;
-use crate::util::{normalize_optional_string, normalize_url};
+use crate::util::{js_trim, normalize_optional_string, normalize_url};
 
 const DEFAULT_BRANCH_PARAM: &str = "BRANCH";
 const LOGOUT_LOCAL_ONLY_HINT: &str = "Local credentials were removed. The Jenkins-side API token is not revoked; delete it from the Jenkins user configuration page if needed.";
@@ -512,16 +512,15 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
             if non_interactive {
                 fallback
             } else {
-                // Trimmed before the lookup, as TS does: the save trims the
-                // name, so an untrimmed miss would overwrite the stored profile.
-                prompt_text(Text {
+                // Normalized before the lookup the way the save normalizes it
+                // (JS trim, so U+FEFF goes too); a miss would overwrite the
+                // stored profile.
+                normalize_profile_name(&prompt_text(Text {
                     message: "Profile name",
                     placeholder: Some(&fallback),
                     default: Some(&fallback),
                     validate: Some(required(None)),
-                })?
-                .trim()
-                .to_string()
+                })?)
             }
         }
     };
@@ -785,7 +784,7 @@ fn prompt_text(options: Text<'_>) -> Result<String, CliError> {
 /// "Value required." unless the answer or the value it would keep is set.
 fn required(keep: Option<String>) -> Validator {
     Box::new(move |value: &str| {
-        if value.trim().is_empty() && keep.is_none() {
+        if js_trim(value).is_empty() && keep.is_none() {
             Err("Value required.".to_string())
         } else {
             Ok(())
@@ -795,13 +794,14 @@ fn required(keep: Option<String>) -> Validator {
 
 /// The URL error and its first hint, inline under the prompt.
 fn validate_login_url(value: &str, keep: Option<&str>) -> Result<(), String> {
-    if value.trim().is_empty() {
+    let value = js_trim(value);
+    if value.is_empty() {
         return match keep {
             Some(_) => Ok(()),
             None => Err("Value required.".to_string()),
         };
     }
-    normalize_url(value.trim()).map(|_| ()).map_err(|error| {
+    normalize_url(value).map(|_| ()).map_err(|error| {
         std::iter::once(error.message.clone())
             .chain(error.hints.first().cloned())
             .filter(|part| !part.is_empty())
