@@ -27,7 +27,17 @@ fn golden_cases() -> Vec<GoldenCase> {
 }
 
 /// A clean environment: nothing from the developer's own config or keychain.
+/// The update check and policy refresh are marked as just done, so no run
+/// calls GitHub or leaves a detached worker writing into a deleted HOME.
 fn cli(home: &TempDir) -> Command {
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let now = chrono::Utc::now().to_rfc3339();
+    std::fs::write(
+        config.join("update-state.json"),
+        format!(r#"{{"lastCheckedAt":"{now}","minAllowedFetchedAt":"{now}"}}"#),
+    )
+    .unwrap();
     let mut command = Command::cargo_bin("jenkins-cli").unwrap();
     command
         .env_clear()
