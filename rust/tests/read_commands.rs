@@ -1,6 +1,10 @@
 //! The built binary against a fake Jenkins, only for what a real controller
-//! cannot produce: an artifact whose `relativePath` escapes `--dest`. The
-//! normal download path is proven by the real-Jenkins suites.
+//! cannot produce: an artifact whose `relativePath` escapes `--dest`, an
+//! error page where a queue item should be, and a history request whose
+//! range Jenkins ignored. The normal paths are proven by the real-Jenkins
+//! suites.
+
+use std::time::Duration;
 
 use assert_cmd::Command;
 use tempfile::TempDir;
@@ -96,4 +100,187 @@ async fn an_artifact_path_outside_dest_is_refused_before_it_is_downloaded() {
         stderr.contains(&format!("ERROR: Unsafe artifact path: {escaping}.")),
         "{stderr}"
     );
+}
+
+/// Answers every GET of `path` with `body` and the recorded content type.
+async fn serve(
+    server: &MockServer,
+    path_only: &str,
+    status: u16,
+    recording: &serde_json::Value,
+    body: String,
+) {
+    Mock::given(method("GET"))
+        .and(path(path_only))
+        .respond_with(
+            ResponseTemplate::new(status)
+                .set_body_string(body)
+                .insert_header(
+                    "content-type",
+                    recording["response"]["headers"]["content-type"]
+                        .as_str()
+                        .unwrap(),
+                ),
+        )
+        .mount(server)
+        .await;
+}
+
+/// TS #205: only a 404 means a queue item is gone. Any other failure is an
+/// error, or `wait` and `logs` would fall back to a build that is not the
+/// queued one and `cancel` would report the item as already gone.
+#[tokio::test]
+async fn a_queue_item_answered_with_an_error_page_is_an_error_not_gone() {
+    // Jenkins' own page for a queue item it does not know, served with the
+    // smallest change that makes the failure: its status, 500 for a broken
+    // controller and 200 for a proxy that answers with an HTML page.
+    let recording = recorded("queue-item-missing");
+    let request_path = recording["source"]["request"]["path"].as_str().unwrap();
+    let (item_path, _) = request_path.split_once("api/json").unwrap();
+    let page = recording["response"]["body"].as_str().unwrap();
+    let mut failures = Vec::new();
+    for status in [500, 200] {
+        let server = MockServer::start().await;
+        serve(
+            &server,
+            &format!("{item_path}api/json"),
+            status,
+            &recording,
+            page.to_string(),
+        )
+        .await;
+        let queue_url = format!("{}{item_path}", server.uri());
+        let home = TempDir::new().unwrap();
+        for command in [
+            vec!["wait", "--timeout", "10s"],
+            vec!["logs"],
+            vec!["cancel"],
+        ] {
+            let output = cli(&home, &server)
+                .args(&command)
+                .args(["--non-interactive", "--queue-url", &queue_url])
+                // Bounds the run should the item read as gone: `logs` then
+                // polls for the build forever.
+                .timeout(Duration::from_secs(30))
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            if output.status.code() != Some(6)
+                || !stderr.contains("while trying to fetch queue item")
+            {
+                failures.push(format!(
+                    "HTTP {status}, {}: exit {:?}, {stderr}",
+                    command[0],
+                    output.status.code()
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The recorded builds of a job with four, newest first: what a controller
+/// or proxy that ignores the `{start,end}` range of a history request
+/// answers with, whatever range the request asks for.
+fn recorded_history() -> (serde_json::Value, Vec<serde_json::Value>) {
+    let recording = recorded("history-whole");
+    let body: serde_json::Value =
+        serde_json::from_str(recording["response"]["body"].as_str().unwrap()).unwrap();
+    let builds = body["builds"].as_array().unwrap().clone();
+    assert_eq!(builds.len(), 4, "the cases assume four builds");
+    (recording, builds)
+}
+
+fn build_numbers(builds: &[serde_json::Value]) -> Vec<i64> {
+    builds
+        .iter()
+        .map(|build| build["number"].as_i64().unwrap())
+        .collect()
+}
+
+/// Runs `history` against a server that answers with `builds` in place of
+/// the recorded ones; returns its header line and the table's build numbers.
+async fn history_page(
+    recording: &serde_json::Value,
+    builds: Vec<serde_json::Value>,
+    offset: u64,
+    limit: u64,
+) -> (String, Vec<i64>) {
+    let request_path = recording["source"]["request"]["path"].as_str().unwrap();
+    let (api_path, _) = request_path.split_once('?').unwrap();
+    let mut body: serde_json::Value =
+        serde_json::from_str(recording["response"]["body"].as_str().unwrap()).unwrap();
+    body["builds"] = builds.into();
+    let server = MockServer::start().await;
+    serve(&server, api_path, 200, recording, body.to_string()).await;
+    let job_url = format!(
+        "{}{}",
+        server.uri(),
+        api_path.strip_suffix("api/json").unwrap()
+    );
+    let home = TempDir::new().unwrap();
+    let output = cli(&home, &server)
+        .args(["history", "--non-interactive", "--job-url", &job_url])
+        .args([
+            "--offset",
+            &offset.to_string(),
+            "--limit",
+            &limit.to_string(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let header = stdout.lines().next().unwrap_or_default().to_string();
+    let numbers = stdout
+        .lines()
+        .filter_map(|line| line.split_whitespace().next()?.parse().ok())
+        .collect();
+    (header, numbers)
+}
+
+/// TS #146/#147: when Jenkins ignores the requested range, `history`
+/// windows the whole list itself. With exactly one page plus the lookahead
+/// build, only `lastBuild` shows the range was ignored.
+#[tokio::test]
+async fn history_pages_correctly_when_jenkins_ignores_the_requested_range() {
+    let (recording, builds) = recorded_history();
+    let numbers = build_numbers(&builds);
+    for (offset, limit, more) in [(1, 1, " (more available)"), (1, 3, "")] {
+        let (header, shown) = history_page(&recording, builds.clone(), offset, limit).await;
+        assert_eq!(
+            shown,
+            numbers[offset as usize..(offset + limit) as usize],
+            "offset {offset} limit {limit}"
+        );
+        assert!(
+            header.starts_with(&format!(
+                "OK: Showing builds {}-{} for ",
+                offset + 1,
+                offset + limit
+            )) && header.ends_with(&format!("{more}.")),
+            "offset {offset} limit {limit}: {header}"
+        );
+    }
+}
+
+/// TS #147: a malformed build entry is dropped only after the page is
+/// windowed, so it neither hides the next page nor pulls the lookahead build
+/// into this one.
+#[tokio::test]
+async fn a_malformed_build_neither_hides_the_next_page_nor_joins_this_one() {
+    let (recording, mut builds) = recorded_history();
+    let numbers = build_numbers(&builds);
+    // The smallest change that makes an entry malformed: no build number.
+    builds[1]["number"] = serde_json::Value::Null;
+    // Four builds are a page of three plus the lookahead build, so at offset
+    // 0 they read as a range Jenkins honoured.
+    let (header, shown) = history_page(&recording, builds, 0, 3).await;
+    assert_eq!(shown, [numbers[0], numbers[2]]);
+    assert!(header.ends_with(" (more available)."), "{header}");
 }
