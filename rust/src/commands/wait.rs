@@ -3,27 +3,29 @@
 //! `src/commands/wait.ts`. `status --watch`, `cancel` and `replay --follow
 //! --json` reuse [`wait_for_build`].
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde::Serialize;
 
-use super::watch_output::{WatchSpinner, emit_watch_message, persist_watch_message};
+use super::watch_output::{WatchSpinner, emit_watch_message, persist_watch_message, report_outage};
 use super::watch_utils::{
-    JenkinsOutage, find_watched_build, next_watch_poll_ms, parse_watch_interval_ms,
+    JenkinsOutage, WatchAction, WatchCancel, WatchControls, find_watched_build, next_watch_poll_ms,
+    parse_watch_interval_ms, request_cancellation_for_watch_target, wait_for_poll_interval,
 };
-use super::{job_query, non_interactive};
+use super::{command_args, job_query, non_interactive};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::WaitArgs;
 use crate::context::Context;
 use crate::error::{
     CliError, EXIT_INTERRUPTED, EXIT_SUCCESS, EXIT_TIMEOUT, exit_code_for_build_result,
 };
+use crate::flows::print_menu_action_error;
 use crate::format::format_duration;
 use crate::format::json::{JsonBuild, json_build};
 use crate::format::status::{format_compact_status, format_status_details};
 use crate::jenkins::models::{BuildStatus, LastBuildSummary};
 use crate::jobs::state::{known_stage_total, record_known_stage_total};
-use crate::output::{emit_json_success, print_error, print_ok, print_warning};
+use crate::output::{emit_json_success, print_error, print_hint, print_ok};
 use crate::session::{Session, is_interactive};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 use crate::util::parse_duration_ms;
@@ -96,19 +98,10 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &WaitArgs) -> Result<
     let started_at = Instant::now();
     let session = Session::open(ctx, global, "wait", is_interactive(ctx, global, false))?;
     let non_interactive = non_interactive(global) || global.json;
-    let selector = SelectorArgs {
-        job: job_query(&args.job)?,
-        job_url: args.job.job_url.clone(),
-        build: parse_build_selection(args.build.build.as_deref())?,
-        build_url: args.build_url.build_url.clone(),
-        queue_url: args.queue_url.queue_url.clone(),
-        allow_queue: true,
-        allow_queue_with_job: true,
-    };
     let result = run_wait(
         ctx,
         &session,
-        &selector,
+        &selector(args)?,
         args.interval.interval.as_deref(),
         args.timeout.as_deref(),
         non_interactive,
@@ -140,6 +133,39 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &WaitArgs) -> Result<
         );
     }
     Ok(result.exit_code())
+}
+
+fn selector(args: &WaitArgs) -> Result<SelectorArgs, CliError> {
+    Ok(SelectorArgs {
+        job: job_query(&args.job)?,
+        job_url: args.job.job_url.clone(),
+        build: parse_build_selection(args.build.build.as_deref())?,
+        build_url: args.build_url.build_url.clone(),
+        queue_url: args.queue_url.queue_url.clone(),
+        allow_queue: true,
+        allow_queue_with_job: true,
+    })
+}
+
+/// A menu's "Watch": an interactive wait on `target_flag` (`--job-url=…`,
+/// `--build-url=…` or `--queue-url=…`). Its result is not the exit code.
+pub async fn watch_from_menu(
+    ctx: &Context,
+    session: &Session,
+    target_flag: String,
+    interval: Option<&str>,
+) -> Result<WaitResult, CliError> {
+    let args: WaitArgs = command_args(&[target_flag]);
+    run_wait(
+        ctx,
+        session,
+        &selector(&args)?,
+        interval,
+        None,
+        false,
+        false,
+    )
+    .await
 }
 
 /// Resolves the selector and waits, as `runWait` does for `wait` itself and
@@ -194,6 +220,7 @@ pub async fn run_wait(
         },
     };
     wait_for_build(
+        ctx,
         session,
         target,
         &WaitOptions {
@@ -207,6 +234,7 @@ pub async fn run_wait(
 }
 
 pub async fn wait_for_build(
+    ctx: &Context,
     session: &Session,
     target: WaitTarget,
     options: &WaitOptions,
@@ -220,7 +248,16 @@ pub async fn wait_for_build(
     let client = &session.client;
     let emit_output = !options.suppress_output;
     let label = target.job_label.clone();
-    let prompt = format!("Waiting for {label}");
+    let controls = WatchControls::listen(ctx);
+    let prompt = if controls.is_some() {
+        format!("Waiting for {label} (Esc to stop, c to cancel)")
+    } else {
+        format!("Waiting for {label}")
+    };
+    if controls.is_some() {
+        print_hint("Controls: Esc stops watching. Press c to cancel the build.");
+    }
+    let mut cancel_issued = false;
     let mut spinner = options.spinner.then(WatchSpinner::on_terminal);
     if let Some(spinner) = spinner.as_mut() {
         spinner.start(&prompt);
@@ -263,6 +300,64 @@ pub async fn wait_for_build(
                 timed_out: true,
                 ..WaitResult::ended("TIMEOUT", build_number, build_url)
             });
+        }
+
+        match controls.as_ref().and_then(WatchControls::action) {
+            Some(WatchAction::Stop) => {
+                let message = "Wait stopped.";
+                match spinner.as_mut() {
+                    Some(spinner) => spinner.stop(message),
+                    None => print_hint(message),
+                }
+                return Ok(WaitResult {
+                    cancelled: true,
+                    cancel_issued,
+                    ..WaitResult::ended("CANCELLED", build_number, build_url)
+                });
+            }
+            Some(WatchAction::Cancel) => {
+                if let Some(controls) = &controls {
+                    controls.clear();
+                }
+                match request_cancellation_for_watch_target(
+                    session,
+                    job_url.as_deref(),
+                    build_url.as_deref(),
+                    queue_url.as_deref(),
+                )
+                .await
+                {
+                    Ok(WatchCancel::Build {
+                        build_url: cancelled_url,
+                        build_number: cancelled_number,
+                        message,
+                    }) => {
+                        cancel_issued = true;
+                        build_url = Some(cancelled_url);
+                        build_number = cancelled_number.or(build_number);
+                        queue_url = None;
+                        persist_watch_message(spinner.as_mut(), &prompt, &message);
+                        continue;
+                    }
+                    Ok(WatchCancel::Queue { message }) => {
+                        persist_watch_message(spinner.as_mut(), &prompt, &message);
+                        return Ok(WaitResult {
+                            cancel_issued: true,
+                            ..WaitResult::ended("ABORTED", build_number, build_url)
+                        });
+                    }
+                    Err(error) => {
+                        if let Some(spinner) = spinner.as_mut() {
+                            spinner.stop("Cancel failed.");
+                        }
+                        print_menu_action_error(ctx, &error);
+                        if let Some(spinner) = spinner.as_mut() {
+                            spinner.start(&prompt);
+                        }
+                    }
+                }
+            }
+            None => {}
         }
 
         let poll: Result<Poll, CliError> = async {
@@ -334,7 +429,7 @@ pub async fn wait_for_build(
                 let delay = outage.retry_delay_ms(error, &mut |message| {
                     report_outage(spinner.as_mut(), &prompt, message)
                 })?;
-                tokio::time::sleep(Duration::from_millis(delay)).await;
+                wait_for_poll_interval(controls.as_ref(), delay).await;
                 continue;
             }
         };
@@ -379,34 +474,29 @@ pub async fn wait_for_build(
                         .clone()
                         .filter(|u| !u.is_empty())
                         .unwrap_or(url);
-                    return Ok(finish(
-                        session,
-                        job_url.as_deref(),
-                        &label,
-                        *status,
-                        final_url,
-                        build_number,
-                        known_total_stages,
-                        emit_output,
-                    )
-                    .await);
+                    return Ok(WaitResult {
+                        cancel_issued,
+                        ..finish(
+                            session,
+                            job_url.as_deref(),
+                            &label,
+                            *status,
+                            final_url,
+                            build_number,
+                            known_total_stages,
+                            emit_output,
+                        )
+                        .await
+                    });
                 }
             }
         }
-        tokio::time::sleep(Duration::from_millis(next_watch_poll_ms(
-            completed_polls,
-            options.interval_ms,
-        )))
+        wait_for_poll_interval(
+            controls.as_ref(),
+            next_watch_poll_ms(completed_polls, options.interval_ms),
+        )
         .await;
         completed_polls += 1;
-    }
-}
-
-/// Outage news stays in scrollback above a live spinner.
-fn report_outage(spinner: Option<&mut WatchSpinner>, prompt: &str, message: &str) {
-    match spinner {
-        Some(spinner) => persist_watch_message(Some(spinner), prompt, message),
-        None => print_warning(message),
     }
 }
 

@@ -3,7 +3,7 @@
 
 use console::measure_text_width;
 
-use crate::output::{print_ok, terminal_columns, write_stdout};
+use crate::output::{print_ok, print_warning, terminal_columns, write_stdout};
 
 const ACTIVE_PREFIX: &str = "◒  ";
 /// A live update stays one column short of the terminal width so writing it
@@ -157,6 +157,14 @@ pub fn persist_watch_message(spinner: Option<&mut WatchSpinner>, prompt: &str, m
             spinner.start(prompt);
         }
         None => print_ok(message),
+    }
+}
+
+/// Outage news stays in scrollback above a live spinner.
+pub fn report_outage(spinner: Option<&mut WatchSpinner>, prompt: &str, message: &str) {
+    match spinner {
+        Some(spinner) => persist_watch_message(Some(spinner), prompt, message),
+        None => print_warning(message),
     }
 }
 

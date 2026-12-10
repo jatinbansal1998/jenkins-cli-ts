@@ -1,15 +1,22 @@
 //! Polling helpers shared by the commands that follow a build. Ported from
-//! `src/commands/watch-utils.ts`. The Esc/c watch controls need raw key
-//! input, which arrives with the prompt layer (PR 2c).
+//! `src/commands/watch-utils.ts`.
 
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use tokio::sync::Notify;
+
+use crate::config::resolve::assert_protected_mutation_allowed;
+use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::format::format_duration;
 use crate::jenkins::client::JenkinsClient;
 use crate::jenkins::http::is_jenkins_unavailable;
 use crate::jenkins::models::{LastBuildSummary, QueueItemSummary};
-use crate::jenkins::urls::are_same_job_urls;
+use crate::jenkins::urls::{are_same_job_urls, normalize_optional_job_url};
+use crate::prompts::RawMode;
+use crate::session::Session;
 use crate::util::parse_duration_ms;
 
 /// How long a watch keeps polling while Jenkins cannot answer.
@@ -153,4 +160,217 @@ pub fn find_queue_item_for_job<'a>(
                 _ => Some(item),
             },
         )
+}
+
+/// What a key pressed during a watch asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchAction {
+    /// Esc: stop watching; the build keeps running.
+    Stop,
+    /// `c`: cancel the watched build.
+    Cancel,
+}
+
+/// The first key that asked for something, until cleared.
+struct ControlState {
+    action: Mutex<Option<WatchAction>>,
+    notify: Notify,
+    done: AtomicBool,
+}
+
+/// The watch keys on a terminal: Esc stops watching, `c` cancels the build.
+/// A thread reads stdin in raw mode and checks between keys whether the
+/// watch ended, so a key typed after it reaches the next prompt. As in TS,
+/// raw mode turns Ctrl-C into a plain key, which the watch ignores.
+pub struct WatchControls {
+    state: Arc<ControlState>,
+    reader: Option<std::thread::JoinHandle<()>>,
+    _raw: RawMode,
+}
+
+impl WatchControls {
+    /// `None` unless stdin and stdout are both terminals, as in TS.
+    pub fn listen(ctx: &Context) -> Option<WatchControls> {
+        if !ctx.stdin_is_tty || !ctx.stdout_is_tty {
+            return None;
+        }
+        listen_on_stdin()
+    }
+
+    pub fn action(&self) -> Option<WatchAction> {
+        *self.state.action.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// After a cancel request, so the next key counts again.
+    pub fn clear(&self) {
+        *self.state.action.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+impl Drop for WatchControls {
+    fn drop(&mut self) {
+        self.state.done.store(true, Ordering::SeqCst);
+        if let Some(reader) = self.reader.take() {
+            // The reader checks `done` at least every READ_POLL_MS.
+            let _ = reader.join();
+        }
+    }
+}
+
+#[cfg(unix)]
+const READ_POLL_MS: i32 = 50;
+
+#[cfg(unix)]
+fn listen_on_stdin() -> Option<WatchControls> {
+    let raw = RawMode::enter();
+    let state = Arc::new(ControlState {
+        action: Mutex::new(None),
+        notify: Notify::new(),
+        done: AtomicBool::new(false),
+    });
+    let reader = std::thread::spawn({
+        let state = state.clone();
+        move || read_watch_keys(&state)
+    });
+    Some(WatchControls {
+        state,
+        reader: Some(reader),
+        _raw: raw,
+    })
+}
+
+/// No controls: the watch runs to the end or to Ctrl-C.
+#[cfg(not(unix))]
+fn listen_on_stdin() -> Option<WatchControls> {
+    None
+}
+
+#[cfg(unix)]
+fn read_watch_keys(state: &ControlState) {
+    let mut buffer = [0u8; 64];
+    while !state.done.load(Ordering::SeqCst) {
+        let mut poll = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd for the length given.
+        let ready = unsafe { libc::poll(&mut poll, 1, READ_POLL_MS) };
+        if ready < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return;
+        }
+        if ready == 0 {
+            continue;
+        }
+        // SAFETY: reads at most the buffer's length into it.
+        let read =
+            unsafe { libc::read(libc::STDIN_FILENO, buffer.as_mut_ptr().cast(), buffer.len()) };
+        if read <= 0 {
+            if read < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            return;
+        }
+        if let Some(action) = watch_key_action(&buffer[..read as usize]) {
+            let mut current = state.action.lock().unwrap_or_else(|e| e.into_inner());
+            if current.is_none() {
+                *current = Some(action);
+                state.notify.notify_one();
+            }
+        }
+    }
+}
+
+/// A chunk of key bytes as TS read it: any Esc byte (arrow keys included)
+/// stops, else any `c` cancels.
+fn watch_key_action(chunk: &[u8]) -> Option<WatchAction> {
+    if chunk.contains(&0x1b) {
+        Some(WatchAction::Stop)
+    } else if chunk.iter().any(|byte| byte.eq_ignore_ascii_case(&b'c')) {
+        Some(WatchAction::Cancel)
+    } else {
+        None
+    }
+}
+
+/// Sleeps between polls; a watch key ends the wait early.
+pub async fn wait_for_poll_interval(controls: Option<&WatchControls>, ms: u64) {
+    let sleep = tokio::time::sleep(Duration::from_millis(ms));
+    let Some(controls) = controls else {
+        sleep.await;
+        return;
+    };
+    if controls.action().is_some() {
+        return;
+    }
+    tokio::select! {
+        () = sleep => {}
+        () = controls.state.notify.notified() => {}
+    }
+}
+
+/// What the cancel key did.
+pub enum WatchCancel {
+    /// A stop was requested; the watch follows the build to its end.
+    Build {
+        build_url: String,
+        build_number: Option<i64>,
+        message: String,
+    },
+    /// The queue item is gone; the watch ends.
+    Queue { message: String },
+}
+
+/// Cancels whatever the watch follows: its build, else its queue item, else
+/// the job's running build or newest queue item.
+pub async fn request_cancellation_for_watch_target(
+    session: &Session,
+    job_url: Option<&str>,
+    build_url: Option<&str>,
+    queue_url: Option<&str>,
+) -> Result<WatchCancel, CliError> {
+    // Watching itself reads only, but the cancel key writes to Jenkins.
+    assert_protected_mutation_allowed(&session.env)?;
+    let client = &session.client;
+    let requested = |build_url: String, build_number: Option<i64>| WatchCancel::Build {
+        message: format!("Cancellation requested for build: {build_url}"),
+        build_url,
+        build_number,
+    };
+    if let Some(build_url) = build_url.map(str::trim).filter(|url| !url.is_empty()) {
+        client.stop_build(build_url).await?;
+        return Ok(requested(build_url.to_string(), None));
+    }
+    if let Some(queue_url) = queue_url.map(str::trim).filter(|url| !url.is_empty())
+        && client.cancel_queue_item(queue_url).await?
+    {
+        return Ok(WatchCancel::Queue {
+            message: format!("Cancelled queue item: {queue_url}"),
+        });
+    }
+    if let Some(job_url) = normalize_optional_job_url(job_url) {
+        if let Some(last) = client.get_last_build(&job_url).await?
+            && last.building
+        {
+            client.stop_build(&last.build_url).await?;
+            return Ok(requested(last.build_url, Some(last.build_number)));
+        }
+        let items = client.list_queue_items().await?;
+        if let Some(item) = find_queue_item_for_job(&items, &job_url)
+            && client.cancel_queue_item(&item.queue_url).await?
+        {
+            return Ok(WatchCancel::Queue {
+                message: format!("Cancelled queue item: {}", item.queue_url),
+            });
+        }
+    }
+    Err(CliError::new(
+        ErrorCode::NoActiveBuild,
+        "No running or queued build found for the current watch.",
+        vec!["The build may have already completed.".to_string()],
+    ))
 }
