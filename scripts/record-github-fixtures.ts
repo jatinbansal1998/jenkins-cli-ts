@@ -74,17 +74,26 @@ function scrubBody(body: string, contentType: string): string {
 
 /**
  * One request, recorded under `recordedUrl` (`url` without a signature).
- * Also returns the Location as sent, which a redirect's recording drops.
+ * Throws unless GitHub answered `expected`, so a transient error page is
+ * never recorded. Also returns the Location as sent, which a redirect's
+ * recording drops.
  */
 async function capture(
   url: string,
   accept: string,
+  expected: number,
   recordedUrl = url,
 ): Promise<{ recording: Recording; location: string | null }> {
   const response = await fetch(url, {
     headers: { ...HEADERS, Accept: accept },
     redirect: "manual",
   });
+  if (response.status !== expected) {
+    await response.body?.cancel();
+    throw new Error(
+      `${recordedUrl} answered HTTP ${response.status}, expected ${expected}; nothing was written.`,
+    );
+  }
   const headers: Record<string, string> = {};
   for (const name of KEPT_HEADERS) {
     const value = response.headers.get(name);
@@ -103,19 +112,18 @@ async function capture(
   return { recording, location: response.headers.get("location") };
 }
 
-async function record(name: string, url: string, accept = JSON_ACCEPT) {
-  const { recording, location } = await capture(url, accept);
-  await save(name, recording);
-  return { recording, location };
-}
+// Every recording is captured before any is written, so a failed request
+// leaves the committed set whole rather than half rewritten.
+const recordings = new Map<string, Recording>();
 
-async function save(name: string, recording: Recording): Promise<void> {
-  const text = `${JSON.stringify(recording, null, 2)}\n`;
-  if (CREDENTIAL.test(text)) {
-    throw new Error(`${name}: the recording looks like it holds a credential.`);
-  }
-  await Bun.write(join(FIXTURE_DIR, `${name}.json`), text);
-  console.log(`${name}.json: HTTP ${recording.response.status}`);
+async function record(
+  name: string,
+  url: string,
+  { accept = JSON_ACCEPT, expected = 200 } = {},
+) {
+  const { recording, location } = await capture(url, accept, expected);
+  recordings.set(name, recording);
+  return { recording, location };
 }
 
 const { recording: latest } = await record(
@@ -128,11 +136,13 @@ await record(
   "release-by-tag",
   `${API}${REPO}/releases/tags/${release.tag_name}`,
 );
-await record("release-missing", `${API}${REPO}/releases/tags/${MISSING_TAG}`);
+await record("release-missing", `${API}${REPO}/releases/tags/${MISSING_TAG}`, {
+  expected: 404,
+});
 await record(
   "version-policy",
   `${API}${REPO}/contents/version-policy.json?ref=main`,
-  "application/vnd.github.raw+json",
+  { accept: "application/vnd.github.raw+json" },
 );
 
 // The checksums asset: GitHub's redirect to its file storage, then the file
@@ -141,17 +151,28 @@ const checksums = release.assets.find(
   (asset) => asset.name === "checksums.txt",
 );
 if (!checksums) throw new Error(`${release.tag_name} has no checksums.txt.`);
-const { recording: redirect, location } = await record(
+const { location } = await record(
   "checksums-redirect",
   `${API}${REPO}/releases/assets/${checksums.id}`,
-  "application/octet-stream",
+  { accept: "application/octet-stream", expected: 302 },
 );
-if (redirect.response.status !== 302 || !location) {
-  throw new Error(`The asset request answered ${redirect.response.status}.`);
-}
+if (!location) throw new Error("The asset redirect has no Location.");
 const { recording: file } = await capture(
   location,
   "application/octet-stream",
+  200,
   location.split("?")[0],
 );
-await save("checksums-file", file);
+recordings.set("checksums-file", file);
+
+const files = [...recordings].map(([name, recording]) => {
+  const text = `${JSON.stringify(recording, null, 2)}\n`;
+  if (CREDENTIAL.test(text)) {
+    throw new Error(`${name}: the recording looks like it holds a credential.`);
+  }
+  return { name, text, status: recording.response.status };
+});
+for (const { name, text, status } of files) {
+  await Bun.write(join(FIXTURE_DIR, `${name}.json`), text);
+  console.log(`${name}.json: HTTP ${status}`);
+}
