@@ -262,3 +262,31 @@ fn a_failed_write_exits_nonzero() {
         "{stderr}"
     );
 }
+
+/// JS `trim` keeps U+0085, which Rust's `trim` strips.
+#[test]
+fn login_saves_credentials_trimmed_as_typescript_trims_them() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args([
+            "auth",
+            "login",
+            "--non-interactive",
+            "--no-keychain",
+            "--url",
+            "https://jenkins.example",
+            "--user",
+            " alice\u{85}",
+            "--token",
+            "token\u{85}",
+        ])
+        .assert()
+        .success();
+    let saved: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(home.path().join("config").join("jenkins-cli-config.json")).unwrap(),
+    )
+    .unwrap();
+    let profile = &saved["profiles"]["default"];
+    assert_eq!(profile["jenkinsUser"], "alice\u{85}");
+    assert_eq!(profile["jenkinsApiToken"], "token\u{85}");
+}

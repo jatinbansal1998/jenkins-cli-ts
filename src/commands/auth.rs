@@ -607,7 +607,7 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
     };
     let security_url = format!(
         "{normalized_url}/user/{}/security/",
-        encode_uri_component(user.trim())
+        encode_uri_component(js_trim(&user))
     );
     offer_to_open(
         non_interactive,
@@ -1034,9 +1034,9 @@ fn write_login_profile(ctx: &Context, input: &LoginProfile) -> Result<(), CliErr
         .unwrap_or_else(JenkinsConfig::empty);
     let existing = current.profiles.get(&input.profile_name);
     let next = ProfileConfig {
-        jenkins_url: input.jenkins_url.trim().to_string(),
-        jenkins_user: input.jenkins_user.trim().to_string(),
-        jenkins_api_token: Secret::from(input.jenkins_api_token.trim()),
+        jenkins_url: js_trim(&input.jenkins_url).to_string(),
+        jenkins_user: js_trim(&input.jenkins_user).to_string(),
+        jenkins_api_token: Secret::from(js_trim(&input.jenkins_api_token)),
         branch_param: input
             .branch_param
             .clone()
