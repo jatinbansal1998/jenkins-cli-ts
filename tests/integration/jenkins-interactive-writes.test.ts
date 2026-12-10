@@ -18,6 +18,7 @@ import {
   startedBuild,
   until,
 } from "./jenkins-rest";
+import { runInteractiveCliToExit } from "./jenkins-pty";
 
 const down = "\u001b[B";
 const esc = "\u001b";
@@ -101,6 +102,40 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
         );
       });
     }, 120_000);
+
+    test.skipIf(process.platform !== "linux")(
+      "a failed build watched from the list menu sets list's exit code",
+      async () => {
+        await withCliHome(async (home) => {
+          await runCli(home, ["list", "--refresh", "--json"]);
+          const before = await lastBuildNumber("cli-branch");
+          const { exitCode, output } = await runInteractiveCliToExit(
+            home,
+            ["list", "--no-banner"],
+            [
+              { text: "Job name or description", input: "cli-branch\r" },
+              // Build is the first action.
+              { text: "Action for cli-branch", input: "\r" },
+              { text: "Build parameters", input: "\r" },
+              { text: "Branch name", input: "feature/exit-code\r" },
+              { text: "EXTRA — Additional rerun parameter", input: "\r" },
+              { text: "Start build with these parameters?", input: "\r" },
+              { text: "Watch build status until completion?", input: "\r" },
+              // Esc leaves the post-build menu, then the list menu, then
+              // the job picker, which ends the command.
+              { text: "Next action for cli-branch", input: esc },
+              { text: "Action for cli-branch", input: esc },
+              { text: "Job name or description", input: esc },
+            ],
+          );
+          expect(output).toContain("FAILURE");
+          expect(await lastBuildNumber("cli-branch")).toBeGreaterThan(before);
+          // FAILURE's exit code, as `build --watch` exits with it.
+          expect(exitCode, output).toBe(1);
+        });
+      },
+      120_000,
+    );
 
     test("c during a build watch cancels the build", async () => {
       await withCliHome(async (home) => {
