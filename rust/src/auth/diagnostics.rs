@@ -427,6 +427,11 @@ pub async fn probe_jenkins_identity(
         Ok(http) => http,
         Err(_) => return ProbeResult::bare(ProbeKind::NetworkError),
     };
+    // One deadline for headers and body, as TS kept its abort timer running
+    // through `response.text()`: a controller that sends 200 and then stalls
+    // must still end as a timeout.
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_millis(AUTH_PROBE_TIMEOUT_MS);
     let sent = http
         .send(&SendRequest {
             method: Method::GET,
@@ -487,9 +492,10 @@ pub async fn probe_jenkins_identity(
         }
     }
 
-    let body = match response.text().await {
-        Ok(body) => body,
-        Err(_) => return ProbeResult::bare(ProbeKind::NetworkError),
+    let body = match tokio::time::timeout_at(deadline, response.text()).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => return ProbeResult::bare(ProbeKind::NetworkError),
+        Err(_) => return ProbeResult::bare(ProbeKind::Timeout),
     };
     if is_html(common.content_type.as_deref(), &body) {
         return ProbeResult {
