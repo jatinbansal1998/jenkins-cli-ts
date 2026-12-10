@@ -1316,9 +1316,10 @@ fn emit_chunk(jsonl: bool, event: &ChunkEvent) {
 /// belongs to exactly one node, so partial-line assembly is keyed per node;
 /// grep context is shared because within a stage every step is its own node
 /// and context must span adjacent steps. Surviving lines are batched into one
-/// chunk per incoming chunk, whose offsets cover the source bytes of those
-/// lines; they are exact for JSONL, which gets only filters that keep every
-/// line.
+/// chunk per incoming chunk, whose offsets span the source bytes of those
+/// lines: from where the first one starts to where the last one ends, so a
+/// line finished after another node's chunk spans that chunk too. JSONL gets
+/// only filters that keep every line.
 #[derive(Clone)]
 struct LineFilter {
     plain: bool,
@@ -1326,8 +1327,9 @@ struct LineFilter {
     no_timestamps: bool,
     grep: Option<Regex>,
     context: usize,
-    /// Per node: the line still being written, and the chunk it ended.
-    partials: IndexMap<String, (String, ChunkEvent)>,
+    /// Per node: the line still being written, the offset it starts at,
+    /// and the chunk it ended.
+    partials: IndexMap<String, (String, u64, ChunkEvent)>,
     before: VecDeque<String>,
     after: usize,
     pending: Vec<String>,
@@ -1344,12 +1346,10 @@ impl LineFilter {
             .as_ref()
             .map(|identity| identity.node_id.clone())
             .unwrap_or_default();
-        let mut text = self
-            .partials
-            .shift_remove(&key)
-            .map(|(line, _)| line)
-            .unwrap_or_default();
-        let offset = event.offset.saturating_sub(text.len() as u64);
+        let (mut text, offset) = match self.partials.shift_remove(&key) {
+            Some((line, start, _)) => (line, start),
+            None => (String::new(), event.offset),
+        };
         text.push_str(&event.text);
         let lines = split_log_lines(&text);
         let last = lines.len().saturating_sub(1);
@@ -1361,7 +1361,14 @@ impl LineFilter {
                 self.process_line(&line);
             } else {
                 partial_bytes = line.len() as u64;
-                self.partials.insert(key.clone(), (line, event.clone()));
+                // Only a line after a break starts in this chunk.
+                let start = if index == 0 {
+                    offset
+                } else {
+                    event.next_offset.saturating_sub(partial_bytes)
+                };
+                self.partials
+                    .insert(key.clone(), (line, start, event.clone()));
             }
         }
         let next_offset = event.next_offset.saturating_sub(partial_bytes);
@@ -1374,17 +1381,17 @@ impl LineFilter {
 
     /// Each node's unfinished line, as the end of that node's output.
     fn flush(&mut self) -> Vec<ChunkEvent> {
-        let partials: Vec<(String, ChunkEvent)> = self
+        let partials: Vec<(String, u64, ChunkEvent)> = self
             .partials
             .drain(..)
             .map(|(_, partial)| partial)
             .collect();
         partials
             .into_iter()
-            .filter_map(|(line, event)| {
+            .filter_map(|(line, start, event)| {
                 self.process_line(&line);
                 self.take_pending(ChunkEvent {
-                    offset: event.next_offset.saturating_sub(line.len() as u64),
+                    offset: start,
                     ..event
                 })
             })
@@ -1589,6 +1596,35 @@ mod tests {
             .unwrap();
         assert_eq!(kept.text, "half\n");
         assert_eq!((kept.offset, kept.next_offset), (end - 3, end + 2));
+    }
+
+    /// Pipeline offsets count bytes across every node, so a line one node
+    /// finishes after another node's chunk starts where its first part did.
+    #[test]
+    fn a_line_finished_after_another_nodes_chunk_starts_at_its_first_part() {
+        let mut filter = LineFilter {
+            strip_notes: true,
+            grep: None,
+            ..filter("", 0)
+        };
+        let node_event = |node: &str, text: &str, offset: u64| ChunkEvent {
+            offset,
+            next_offset: offset + text.len() as u64,
+            identity: Some(PipelineLogIdentity {
+                stage_id: "6".to_string(),
+                stage_name: "Build".to_string(),
+                node_id: node.to_string(),
+                node_name: format!("step {node}"),
+                path: "Build".to_string(),
+            }),
+            ..event(text)
+        };
+        assert_eq!(filter.chunk(node_event("7", "hal", 0)), None);
+        let other = filter.chunk(node_event("8", "other\n", 3)).unwrap();
+        assert_eq!((other.offset, other.next_offset), (3, 9));
+        let joined = filter.chunk(node_event("7", "f\n", 9)).unwrap();
+        assert_eq!(joined.text, "half\n");
+        assert_eq!((joined.offset, joined.next_offset), (0, 11));
     }
 
     #[test]
