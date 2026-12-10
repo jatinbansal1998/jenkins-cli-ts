@@ -1,5 +1,6 @@
-// Reads the jenkins-cli keychain item directly through Security.framework,
-// without allowing UI, and prints the OSStatus. Never prints the secret.
+// Reads one keychain item (service and account from the arguments) directly
+// through Security.framework, without allowing UI, and prints the OSStatus.
+// Never prints the secret.
 import Foundation
 import Security
 
@@ -10,9 +11,15 @@ import Security
 // GitHub's macOS runners report it.
 SecKeychainSetUserInteractionAllowed(false)
 
+let arguments = CommandLine.arguments
+guard arguments.count == 3 else {
+    FileHandle.standardError.write("usage: security-framework-read <service> <account>\n".data(using: .utf8)!)
+    exit(2)
+}
 let query: [String: Any] = [
     kSecClass as String: kSecClassGenericPassword,
-    kSecAttrService as String: "jenkins-cli",
+    kSecAttrService as String: arguments[1],
+    kSecAttrAccount as String: arguments[2],
     kSecMatchLimit as String: kSecMatchLimitOne,
     kSecReturnData as String: true,
     kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail,

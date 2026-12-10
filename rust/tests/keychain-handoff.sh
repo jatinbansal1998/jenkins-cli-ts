@@ -43,15 +43,25 @@ bounded 10 cargo test --manifest-path "$script_dir/../Cargo.toml" --test keychai
 
 # The macOS negative control: the item's ACL trusts /usr/bin/security only,
 # so a direct Security.framework read from another binary must be refused.
-# With user interaction off, macOS reports the refused ACL check as
-# errSecInteractionNotAllowed (-25308) or, as on GitHub's macOS runners,
-# errSecAuthFailed (-25293). 0 would mean the read needs no approval, and
-# -25300 (not found) would mean the query missed the item. That is why the Rust build reads
-# through /usr/bin/security instead of the keyring crate.
+# That is why the Rust build reads through /usr/bin/security instead of the
+# keyring crate. With user interaction off, macOS reports the refused ACL
+# check as errSecInteractionNotAllowed (-25308) or, as on GitHub's macOS
+# runners, errSecAuthFailed (-25293). The positive control reads an item that
+# allows every app (-A) from the same keychain with the same binary and must
+# get 0, so the refusal can only come from the 1.1.1 item's ACL, not from a
+# locked keychain or another auth failure.
 # Compiled first, so a slow compile and a stalled query fail as separate steps.
 if [ "$(uname -s)" = "Darwin" ]; then
   bounded 5 swiftc -o "$work/security-framework-read" "$script_dir/fixtures/security-framework-read.swift"
-  status="$(bounded 1 "$work/security-framework-read")"
+  # Attributes only: without -g or -w, find-generic-password prints no secret.
+  account="$(security find-generic-password -s jenkins-cli | sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p')"
+  [ -n "$account" ] || { echo "no jenkins-cli keychain item to read" >&2; exit 1; }
+  # A throwaway value, so it may sit in argv.
+  security add-generic-password -U -A -s jenkins-cli-control -a control -w "control-$RANDOM"
+  control="$(bounded 1 "$work/security-framework-read" jenkins-cli-control control)"
+  echo "Positive control (open ACL) status: $control"
+  [ "$control" = "0" ] || { echo "expected 0: the test cannot read even an open item" >&2; exit 1; }
+  status="$(bounded 1 "$work/security-framework-read" jenkins-cli "$account")"
   echo "Direct Security.framework read status: $status"
   case "$status" in
     -25308 | -25293) ;;

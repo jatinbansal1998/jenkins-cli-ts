@@ -260,13 +260,19 @@ mod bounded {
         // Drained on their own threads: a child blocked on a full pipe never exits.
         let stdout = child.stdout.take().map(drain);
         let stderr = child.stderr.take().map(drain);
-        // Callers keep the input to one short line, well under the pipe
-        // buffer, so this write cannot block. Dropping stdin sends EOF.
-        let written = match (input, child.stdin.take()) {
-            (Some(input), Some(mut stdin)) => stdin.write_all(input.as_bytes()),
-            _ => Ok(()),
-        };
         let deadline = Instant::now() + limit;
+        // Written on its own thread too: a child that never reads its input
+        // blocks a write larger than the pipe buffer (which XNU can shrink to
+        // 512 bytes under memory pressure), and the deadline must still fire.
+        // Killing the child breaks the pipe, which ends the write. Dropping
+        // stdin sends EOF.
+        let writer = match (input, child.stdin.take()) {
+            (Some(input), Some(mut stdin)) => {
+                let input = input.to_owned();
+                Some(thread::spawn(move || stdin.write_all(input.as_bytes())))
+            }
+            _ => None,
+        };
         let status = loop {
             if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
                 break status;
@@ -281,7 +287,12 @@ mod bounded {
             }
             thread::sleep(Duration::from_millis(10));
         };
-        written.map_err(|error| error.to_string())?;
+        if let Some(writer) = writer {
+            writer
+                .join()
+                .map_err(|_| "The input writer panicked.".to_string())?
+                .map_err(|error| error.to_string())?;
+        }
         Ok(Output {
             status,
             stdout: collect(stdout),
@@ -312,6 +323,14 @@ mod bounded {
             let output = run("cat", &[], Some("line\n"), Duration::from_secs(10)).unwrap();
             assert!(output.status.success());
             assert_eq!(output.stdout, b"line\n");
+        }
+
+        #[test]
+        fn kills_a_child_that_never_reads_its_input() {
+            let input = "x".repeat(1 << 20);
+            let error =
+                run("sleep", &["30"], Some(&input), Duration::from_millis(200)).unwrap_err();
+            assert!(error.contains("did not answer within"), "{error}");
         }
 
         #[test]
