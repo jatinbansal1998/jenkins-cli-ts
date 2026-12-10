@@ -14,6 +14,7 @@ import {
   buildState,
   finishedResult,
   jenkinsJson,
+  post,
   postUrl,
   startedBuild,
   until,
@@ -38,6 +39,26 @@ async function stopBuild(buildUrl: string): Promise<void> {
     await postUrl(`${buildUrl}stop`);
   }
   await finishedResult(buildUrl);
+}
+
+/**
+ * Cleanup for a scenario whose CLI may have died mid-watch: cancels the job's
+ * queue items, then stops every build newer than `after`, so a failure here
+ * cannot leave a build that later scenarios queue behind.
+ */
+async function stopBuildsAfter(job: string, after: number): Promise<void> {
+  const queue = await jenkinsJson<{
+    items: Array<{ id: number; task: { name?: string } }>;
+  }>(`${jenkinsUrl}/queue/api/json?tree=items[id,task[name]]`);
+  for (const item of queue.items.filter((queued) => queued.task.name === job)) {
+    await post(`/queue/cancelItem?id=${item.id}`);
+  }
+  const { builds } = await jenkinsJson<{
+    builds: Array<{ number: number; url: string }>;
+  }>(`${jenkinsUrl}/job/${job}/api/json?tree=builds[number,url]{0,10}`);
+  for (const build of builds.filter((run) => run.number > after)) {
+    await stopBuild(build.url);
+  }
 }
 
 async function pendingInputIds(buildUrl: string): Promise<string[]> {
@@ -147,31 +168,35 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
         await withCliHome(async (home) => {
           const jobUrl = `${jenkinsUrl}/job/cli-slow/`;
           const before = await lastBuildNumber("cli-slow");
-          const { exitCode, output } = await runInteractiveCliToExit(
-            home,
-            ["build", "--job-url", jobUrl, "--no-banner"],
-            [
-              // Run with default parameters is the third build mode.
-              { text: "Build mode", input: `${down.repeat(2)}\r` },
-              { text: "Watch build status until completion?", input: "\r" },
-              // The watch shows RUNNING only once it follows the build, so c
-              // stops the build rather than a queue item that is leaving.
-              { text: "| RUNNING |", partial: true, input: "c" },
-              {
-                text: `Next action for ${jenkinsUrl}/job/cli-slow`,
-                input: esc,
-              },
-              { text: "Trigger another build?", input: esc },
-            ],
-          );
-          expect(output).toContain("Cancellation requested for build: ");
-          const job = await jenkinsJson<{
-            lastBuild: { number: number; url: string };
-          }>(`${jobUrl}api/json?tree=lastBuild[number,url]`);
-          expect(job.lastBuild.number).toBeGreaterThan(before);
-          expect(await finishedResult(job.lastBuild.url)).toBe("ABORTED");
-          // A build the user cancelled is not a failure (TS #58).
-          expect(exitCode, output).toBe(0);
+          try {
+            const { exitCode, output } = await runInteractiveCliToExit(
+              home,
+              ["build", "--job-url", jobUrl, "--no-banner"],
+              [
+                // Run with default parameters is the third build mode.
+                { text: "Build mode", input: `${down.repeat(2)}\r` },
+                { text: "Watch build status until completion?", input: "\r" },
+                // The watch shows RUNNING only once it follows the build, so c
+                // stops the build rather than a queue item that is leaving.
+                { text: "| RUNNING |", partial: true, input: "c" },
+                {
+                  text: `Next action for ${jenkinsUrl}/job/cli-slow`,
+                  input: esc,
+                },
+                { text: "Trigger another build?", input: esc },
+              ],
+            );
+            expect(output).toContain("Cancellation requested for build: ");
+            const job = await jenkinsJson<{
+              lastBuild: { number: number; url: string };
+            }>(`${jobUrl}api/json?tree=lastBuild[number,url]`);
+            expect(job.lastBuild.number).toBeGreaterThan(before);
+            expect(await finishedResult(job.lastBuild.url)).toBe("ABORTED");
+            // A build the user cancelled is not a failure (TS #58).
+            expect(exitCode, output).toBe(0);
+          } finally {
+            await stopBuildsAfter("cli-slow", before);
+          }
         });
       },
       120_000,
