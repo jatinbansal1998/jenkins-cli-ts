@@ -1,16 +1,24 @@
 //! `list`, also the default command. Ported from `src/commands/list.ts`.
-//! The interactive action menu is PR 2c.
 
-use super::{non_interactive, not_ported, open_session, parse_limit};
+use super::{
+    command_args, history, logs, menu_action_not_ported, non_interactive, open_session, params,
+    parse_limit, status,
+};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ListOptions;
 use crate::context::Context;
 use crate::error::CliError;
+use crate::flows::build_pre::JobPick;
+use crate::flows::job_picker::pick_job;
+use crate::flows::{ActionEffect, MenuAction, menu_action_result, run_list_flow};
 use crate::jenkins::models::JenkinsJob;
 use crate::jenkins::urls::canonical_job_url;
-use crate::jobs::fuzzy::{MIN_SCORE, job_display_label, rank_jobs, sort_jobs_by_display_name};
+use crate::jobs::fuzzy::{
+    MIN_SCORE, job_display_label, job_display_name, rank_jobs, sort_jobs_by_display_name,
+};
 use crate::jobs::load_jobs;
 use crate::output::{emit_json_success, print_line, print_ok};
+use crate::session::Session;
 
 pub async fn run(
     ctx: &Context,
@@ -19,9 +27,6 @@ pub async fn run(
 ) -> Result<(), CliError> {
     let limit = parse_limit(options.limit)?;
     let session = open_session(ctx, global, "list")?;
-    if !global.json && !non_interactive(global) {
-        return Err(not_ported("the interactive list menu"));
-    }
     let jobs = load_jobs(
         &session.client,
         &session.job_cache_env(),
@@ -39,6 +44,9 @@ pub async fn run(
         })
         .collect();
     let search = options.search.as_deref().map(str::trim).unwrap_or_default();
+    if !global.json && !non_interactive(global) {
+        return run_menu(ctx, &session, global, &jobs, search).await;
+    }
     let mut matches = filtered_jobs(&jobs, search);
     if let Some(limit) = limit {
         matches.truncate(limit);
@@ -62,6 +70,72 @@ pub async fn run(
         print_line(&format!("{}  {}", job_display_label(job), job.url));
     }
     Ok(())
+}
+
+/// Pick a job, act on it, repeat. `search` seeds only the first picker.
+async fn run_menu(
+    ctx: &Context,
+    session: &Session,
+    global: &GlobalArgs,
+    jobs: &[JenkinsJob],
+    search: &str,
+) -> Result<(), CliError> {
+    let mut initial_query = (!search.is_empty()).then(|| search.to_string());
+    run_list_flow(
+        async || {
+            let pick = pick_job(
+                &session.cache_dir,
+                &session.env.jenkins_url,
+                jobs,
+                initial_query.as_deref(),
+            )?;
+            Ok(match pick {
+                JobPick::Selected(job) => {
+                    initial_query = None;
+                    Some(job)
+                }
+                JobPick::Cancelled(_) => None,
+            })
+        },
+        job_display_name,
+        async |action, job: &JenkinsJob| {
+            let result = run_action(ctx, session, global, action, job).await;
+            menu_action_result(ctx, result)
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+async fn run_action(
+    ctx: &Context,
+    session: &Session,
+    global: &GlobalArgs,
+    action: MenuAction,
+    job: &JenkinsJob,
+) -> Result<ActionEffect, CliError> {
+    let job_url = vec![format!("--job-url={}", job.url)];
+    // Parameters and status print once and return to the menu, as in TS.
+    let quiet_global = GlobalArgs {
+        non_interactive: true,
+        ..global.clone()
+    };
+    match action {
+        MenuAction::ViewParams => {
+            params::run_with(session, &quiet_global, &command_args(&job_url)).await?;
+        }
+        MenuAction::Status => {
+            status::run_with(ctx, session, &quiet_global, &command_args(&job_url)).await?;
+        }
+        MenuAction::History => {
+            history::run_with(ctx, session, global, &command_args(&job_url)).await?;
+        }
+        MenuAction::Logs => {
+            logs::run_with(ctx, session, global, &command_args(&job_url)).await?;
+        }
+        _ => return Err(menu_action_not_ported(&session.env, action)),
+    }
+    Ok(ActionEffect::Ok)
 }
 
 fn filtered_jobs(jobs: &[JenkinsJob], search: &str) -> Vec<JenkinsJob> {

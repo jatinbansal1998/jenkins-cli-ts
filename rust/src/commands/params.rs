@@ -9,10 +9,20 @@ use crate::error::CliError;
 use crate::format::format_table;
 use crate::jenkins::models::JobParameterDefinition;
 use crate::output::{emit_json_success, print_line, print_ok};
+use crate::session::Session;
 use crate::targets::resolve_job_target;
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ParamsArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "params")?;
+    run_with(&session, global, args).await
+}
+
+/// `run` on an open session, as the interactive menus call it.
+pub async fn run_with(
+    session: &Session,
+    global: &GlobalArgs,
+    args: &ParamsArgs,
+) -> Result<(), CliError> {
     let job = job_query(&args.job)?;
     if job.as_deref().is_some_and(|job| !job.is_empty())
         && args
@@ -27,7 +37,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ParamsArgs) -> Resul
         ));
     }
     let target = resolve_job_target(
-        &session,
+        session,
         job.as_deref(),
         args.job.job_url.as_deref(),
         non_interactive(global) || global.json,

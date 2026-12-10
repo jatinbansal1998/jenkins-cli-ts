@@ -26,18 +26,48 @@ pub mod watch_output;
 pub mod watch_utils;
 
 use crate::cli::args::{GlobalArgs, JobArgs};
+use crate::config::resolve::{EnvConfig, assert_protected_mutation_allowed};
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
+use crate::flows::MenuAction;
 use crate::session::{Session, is_interactive};
 
-/// The error for a path whose TS behavior needs a prompt. Prompts arrive
-/// with PR 2c; until then the non-interactive behavior is all that runs.
+/// The error for a path that runs a command PR 2b ports.
 pub fn not_ported(feature: &str) -> CliError {
     CliError::new(
         ErrorCode::UnexpectedError,
         format!("'{feature}' is not ported to Rust yet."),
         vec!["Pass --non-interactive with the needed flags.".to_string()],
     )
+}
+
+/// A menu action that runs a command PR 2b ports (build, rerun, cancel,
+/// wait, input). The write commands refuse a protected profile before
+/// anything else, so that check runs here as it will there; then the
+/// not-ported error. Remove when PR 2b lands (noted 2026-12-10).
+pub fn menu_action_not_ported(env: &EnvConfig, action: MenuAction) -> CliError {
+    let command = match action {
+        MenuAction::Watch => return not_ported("watch (it runs `wait`)"),
+        MenuAction::PendingInputs => return not_ported("pending inputs (it runs `input`)"),
+        MenuAction::Build => "build",
+        MenuAction::Cancel => "cancel",
+        MenuAction::Rerun | MenuAction::RerunLast => "rerun",
+        other => return not_ported(other.value()),
+    };
+    match assert_protected_mutation_allowed(env) {
+        Err(error) => error,
+        Ok(()) => not_ported(command),
+    }
+}
+
+/// A command's arguments parsed from `argv`, so a menu that runs another
+/// command gets the same clap defaults as typing it would.
+pub fn command_args<T: clap::Args + clap::FromArgMatches>(argv: &[String]) -> T {
+    let command = T::augment_args(clap::Command::new("menu").no_binary_name(true));
+    command
+        .try_get_matches_from(argv)
+        .and_then(|matches| T::from_arg_matches(&matches))
+        .expect("menu arguments parse")
 }
 
 /// The raw flag, as the TS commands read it: `--non-interactive`, or

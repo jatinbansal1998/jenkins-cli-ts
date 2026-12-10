@@ -1,12 +1,11 @@
 //! `artifacts`: list a build's archived files and download them. Ported from
-//! `src/commands/artifacts.ts`. The multi-select picker and destination
-//! prompt are PR 2c.
+//! `src/commands/artifacts.ts`.
 
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
-use super::{job_query, non_interactive, not_ported, open_session};
+use super::{job_query, non_interactive, open_session};
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::ArtifactsArgs;
 use crate::context::Context;
@@ -14,6 +13,7 @@ use crate::error::{CliError, ErrorCode};
 use crate::format::format_table;
 use crate::jenkins::models::{ArtifactEntry, BuildPermalink};
 use crate::output::{emit_json_success, print_hint, print_line, print_ok};
+use crate::prompts::{self, PromptOption, Text, operation_cancelled};
 use crate::session::Session;
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 
@@ -90,7 +90,13 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ArtifactsArgs) -> Re
         if non_interactive {
             return Ok(());
         }
-        return Err(not_ported("the interactive artifact picker"));
+        let selected = prompt_for_artifacts(&artifacts)?;
+        if selected.is_empty() {
+            print_ok("No artifacts selected.");
+            return Ok(());
+        }
+        let dest = prompt_for_dest(args.dest.as_deref())?;
+        return download_artifacts(&session, &build_url, &selected, &dest, force).await;
     }
     let selected = if requested.is_empty() {
         artifacts.clone()
@@ -171,6 +177,38 @@ fn filter_artifacts(
         ));
     }
     Ok(selected)
+}
+
+/// Esc picks nothing, as in TS.
+fn prompt_for_artifacts(artifacts: &[ArtifactEntry]) -> Result<Vec<ArtifactEntry>, CliError> {
+    let options: Vec<PromptOption> = artifacts
+        .iter()
+        .map(|entry| PromptOption::new(&entry.relative_path, &entry.relative_path))
+        .collect();
+    let chosen =
+        prompts::multiselect("Select artifacts to download", &options, false)?.unwrap_or_default();
+    Ok(artifacts
+        .iter()
+        .filter(|entry| chosen.contains(&entry.relative_path))
+        .cloned()
+        .collect())
+}
+
+fn prompt_for_dest(dest: Option<&str>) -> Result<PathBuf, CliError> {
+    let fallback = normalize_dest(dest)?;
+    let fallback_text = fallback.display().to_string();
+    let Some(answer) = prompts::text(Text {
+        message: "Destination directory",
+        default: Some(&fallback_text),
+        ..Text::default()
+    })?
+    else {
+        return Err(operation_cancelled());
+    };
+    if answer.trim().is_empty() {
+        return Ok(fallback);
+    }
+    normalize_dest(Some(&answer))
 }
 
 /// `--dest` resolved against the working directory, like Node's

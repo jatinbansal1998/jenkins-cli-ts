@@ -706,17 +706,34 @@ pub fn to_param_record(params: Option<&[BuildParameter]>) -> IndexMap<String, St
     record
 }
 
+/// Parameters checked against the job's definitions, with booleans
+/// normalized; the names Jenkins did not report; the names whose values
+/// must not be shown.
+pub struct ValidatedBuildParameters {
+    pub params: IndexMap<String, String>,
+    pub unknown: Vec<String>,
+    pub sensitive_names: std::collections::BTreeSet<String>,
+}
+
 /// Checks `--param` values against the job's definitions: choices must be
 /// listed and booleans readable. A name Jenkins did not report is sent
-/// unchanged and returned in the second list.
+/// unchanged and listed in `unknown`.
 pub fn validate_build_parameters(
     definitions: &[JobParameterDefinition],
     input: &IndexMap<String, String>,
-) -> Result<(IndexMap<String, String>, Vec<String>), CliError> {
+) -> Result<ValidatedBuildParameters, CliError> {
     let mut params = IndexMap::new();
     let mut unknown = Vec::new();
+    let mut sensitive_names: std::collections::BTreeSet<String> = definitions
+        .iter()
+        .filter(|definition| definition.sensitive)
+        .map(|definition| definition.name.clone())
+        .collect();
     for (name, value) in input {
         let Some(definition) = definitions.iter().find(|d| &d.name == name) else {
+            if is_likely_sensitive_parameter_name(name) {
+                sensitive_names.insert(name.clone());
+            }
             unknown.push(name.clone());
             params.insert(name.clone(), value.clone());
             continue;
@@ -742,7 +759,11 @@ pub fn validate_build_parameters(
         }
         params.insert(name.clone(), value.clone());
     }
-    Ok((params, unknown))
+    Ok(ValidatedBuildParameters {
+        params,
+        unknown,
+        sensitive_names,
+    })
 }
 
 pub fn normalize_artifact(artifact: &ApiArtifact) -> Option<ArtifactEntry> {
@@ -1061,83 +1082,6 @@ static SENSITIVE_NAME: LazyLock<Regex> = LazyLock::new(|| {
 
 pub fn is_likely_sensitive_parameter_name(name: &str) -> bool {
     SENSITIVE_NAME.is_match(name)
-}
-
-/// Parameters checked against the job's definitions, with booleans
-/// normalized, and the names whose values must not be shown.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValidatedBuildParameters {
-    pub params: IndexMap<String, String>,
-    pub sensitive_names: std::collections::BTreeSet<String>,
-}
-
-/// Validates only known definitions; unknown keys pass through, as before
-/// definitions were read.
-pub fn validate_build_parameters(
-    definitions: &[JobParameterDefinition],
-    input: &IndexMap<String, String>,
-) -> Result<ValidatedBuildParameters, CliError> {
-    let mut sensitive_names: std::collections::BTreeSet<String> = definitions
-        .iter()
-        .filter(|definition| definition.sensitive)
-        .map(|definition| definition.name.clone())
-        .collect();
-    let mut params = IndexMap::new();
-    for (name, value) in input {
-        let Some(definition) = definitions.iter().find(|d| &d.name == name) else {
-            if is_likely_sensitive_parameter_name(name) {
-                sensitive_names.insert(name.clone());
-            }
-            params.insert(name.clone(), value.clone());
-            continue;
-        };
-        if definition.kind == ParameterType::Choice
-            && let Some(choices) = definition.choices.as_ref().filter(|c| !c.is_empty())
-            && !choices.contains(value)
-        {
-            return Err(CliError::usage(
-                format!("Invalid value for choice parameter \"{name}\"."),
-                vec![format!("Allowed values: {}.", choices.join(", "))],
-            ));
-        }
-        if definition.kind == ParameterType::Boolean {
-            let Some(parsed) = parse_boolean_parameter(value) else {
-                return Err(CliError::usage(
-                    format!("Invalid boolean value for parameter \"{name}\"."),
-                    vec!["Use true/false, yes/no, on/off, or 1/0.".to_string()],
-                ));
-            };
-            params.insert(name.clone(), parsed.to_string());
-            continue;
-        }
-        params.insert(name.clone(), value.clone());
-    }
-    Ok(ValidatedBuildParameters {
-        params,
-        sensitive_names,
-    })
-}
-
-/// A build's parameters as name to value; blank names are dropped.
-pub fn to_param_record(params: Option<&[BuildParameter]>) -> IndexMap<String, String> {
-    params
-        .unwrap_or_default()
-        .iter()
-        .filter(|param| !param.name.trim().is_empty())
-        .map(|param| (param.name.trim().to_string(), param.value.clone()))
-        .collect()
-}
-
-/// The branch in a parameter set, by the same rule as `extract_branch_param`.
-pub fn extract_branch_from_params(params: &IndexMap<String, String>) -> Option<String> {
-    let list: Vec<BuildParameter> = params
-        .iter()
-        .map(|(name, value)| BuildParameter {
-            name: name.clone(),
-            value: value.clone(),
-        })
-        .collect();
-    extract_branch_param(Some(&list))
 }
 
 /// Resolves `href` against `build_url` and keeps it only on the same origin

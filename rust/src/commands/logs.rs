@@ -1,6 +1,5 @@
 //! `logs`: print or follow a build's console, a Pipeline stage's node logs,
-//! or a JSONL stream of either. Ported from `src/commands/logs.ts`. The build
-//! picker, log-view menu and follow prompt are PR 2c.
+//! or a JSONL stream of either. Ported from `src/commands/logs.ts`.
 
 use std::collections::VecDeque;
 
@@ -9,13 +8,13 @@ use fancy_regex::Regex;
 use indexmap::IndexMap;
 
 use super::watch_utils::JenkinsOutage;
-use super::{job_query, non_interactive, not_ported};
+use super::{job_query, non_interactive};
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::LogsArgs;
 use crate::context::Context;
 use crate::error::{CliError, EXIT_INTERRUPTED, ErrorCode};
 use crate::interrupt::CancelSignal;
-use crate::jenkins::client::JenkinsClient;
+use crate::jenkins::client::{HistoryWindow, JenkinsClient};
 use crate::jenkins::models::{BuildStatus, ConsoleChunk};
 use crate::log_filters::{
     FilteredLog, count_complete_lines, filter_timestamped_log, is_since_duration,
@@ -29,11 +28,14 @@ use crate::pipeline_logs::{
     PipelineLogIdentity, PipelineLogResolver, PipelineLogSelection, PipelineLogSelector,
     PipelineLogSource, is_settled_pipeline_status,
 };
+use crate::prompts::{self, PromptOption, Text};
 use crate::session::{Session, is_interactive};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 use crate::util::parse_duration_ms;
 
 pub const DEFAULT_LOG_POLL_MS: u64 = 1_000;
+/// Builds offered by the interactive build picker.
+const INTERACTIVE_HISTORY_LIMIT: u64 = 10;
 /// X-More-Data stays true for as long as a build writes, so without a floor
 /// a busy log is re-read back to back. One read returns everything written so
 /// far, so catch-up is still a single request.
@@ -57,8 +59,19 @@ struct Effective {
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &LogsArgs) -> Result<u8, CliError> {
     let jsonl = flag(args.jsonl, args.no_jsonl) == Some(true);
     let session = Session::open(ctx, global, "logs", is_interactive(ctx, global, jsonl))?;
+    run_with(ctx, &session, global, args).await
+}
+
+/// `run` on an open session, as the interactive menus call it.
+pub async fn run_with(
+    ctx: &Context,
+    session: &Session,
+    global: &GlobalArgs,
+    args: &LogsArgs,
+) -> Result<u8, CliError> {
+    let jsonl = flag(args.jsonl, args.no_jsonl) == Some(true);
     let non_interactive = non_interactive(global) || jsonl;
-    let effective = validate_options(ctx, args, jsonl)?;
+    let mut effective = validate_options(ctx, args, jsonl)?;
     let poll_ms = match args.poll.as_deref().filter(|poll| !poll.trim().is_empty()) {
         Some(poll) => parse_duration_ms(poll, "--poll")?,
         None => DEFAULT_LOG_POLL_MS,
@@ -71,8 +84,12 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &LogsArgs) -> Result<
     }
 
     let interactive = !non_interactive && ctx.stdin_is_tty && ctx.stdout_is_tty;
-    let (build_url, job_label) =
-        resolve_log_target(&session, args, non_interactive, interactive, poll_ms).await?;
+    // A cancelled prompt ends the command quietly, as in TS.
+    let Some((build_url, job_label)) =
+        resolve_log_target(session, args, non_interactive, interactive, poll_ms).await?
+    else {
+        return Ok(0);
+    };
     let status = session.client.get_build_status(&build_url).await?;
     if interactive {
         let has_explicit_mode = effective.tail.is_some()
@@ -83,11 +100,17 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &LogsArgs) -> Result<
             || effective.plain
             || effective.no_timestamps
             || effective.grep.is_some();
-        if !has_explicit_mode {
-            return Err(not_ported("the interactive log view menu"));
+        if !has_explicit_mode && !choose_log_view(session, &build_url, &mut effective).await? {
+            return Ok(0);
         }
         if status.building && flag(args.follow, args.no_follow).is_none() {
-            return Err(not_ported("the follow prompt for a running build"));
+            match prompts::confirm(
+                "This build is running. Continue following new log output?",
+                true,
+            )? {
+                Some(follow) => effective.follow = follow,
+                None => return Ok(0),
+            }
         }
     }
 
@@ -291,14 +314,67 @@ fn validate_options(ctx: &Context, args: &LogsArgs, jsonl: bool) -> Result<Effec
     })
 }
 
-/// The build to read and how to name it in the "Reading logs" hint.
+/// Full log, last lines, the failed section or one stage; `false` when the
+/// user backed out.
+async fn choose_log_view(
+    session: &Session,
+    build_url: &str,
+    effective: &mut Effective,
+) -> Result<bool, CliError> {
+    let pipeline = session.client.get_pipeline_info(build_url, false).await?;
+    let stages = pipeline.and_then(|info| info.stages).unwrap_or_default();
+    let mut options = vec![
+        PromptOption::new("full", "Full logs"),
+        PromptOption::new("tail", "Last N lines"),
+    ];
+    if !stages.is_empty() {
+        options.push(PromptOption::new("failed", "Failed section"));
+        options.push(PromptOption::new("stage", "Pipeline stage"));
+    }
+    let Some(mode) = prompts::select("Choose log view", &options, None)? else {
+        return Ok(false);
+    };
+    match mode.as_str() {
+        "tail" => {
+            let Some(value) = prompts::text(Text {
+                message: "Number of existing lines",
+                default: Some("100"),
+                ..Text::default()
+            })?
+            else {
+                return Ok(false);
+            };
+            effective.tail = Some(parse_tail(value.trim().parse().unwrap_or(f64::NAN))?);
+        }
+        "failed" => effective.failed = true,
+        "stage" => {
+            let options: Vec<PromptOption> = stages
+                .iter()
+                .map(|stage| {
+                    let id = stage.id.clone().unwrap_or_default();
+                    let name = stage.name.clone().unwrap_or_else(|| format!("Stage {id}"));
+                    PromptOption::new(&id, format!("{name} (id {id})"))
+                })
+                .collect();
+            let Some(stage_id) = prompts::select("Select a Pipeline stage", &options, None)? else {
+                return Ok(false);
+            };
+            effective.stage_id = Some(stage_id);
+        }
+        _ => {}
+    }
+    Ok(true)
+}
+
+/// The build to read and how to name it in the "Reading logs" hint; `None`
+/// when the user backed out of the build picker.
 async fn resolve_log_target(
     session: &Session,
     args: &LogsArgs,
     non_interactive: bool,
     interactive: bool,
     poll_ms: u64,
-) -> Result<(String, String), CliError> {
+) -> Result<Option<(String, String)>, CliError> {
     let selector = SelectorArgs {
         job: job_query(&args.job)?,
         job_url: args.job.job_url.clone(),
@@ -314,25 +390,98 @@ async fn resolve_log_target(
             job_label,
             build_number,
             ..
-        } => Ok((build_url, format!("{job_label} #{build_number}"))),
+        } => Ok(Some((build_url, format!("{job_label} #{build_number}")))),
         ResolvedTarget::Queue { queue_url, .. } => {
             let build_url = wait_for_queued_build(&session.client, &queue_url, poll_ms).await?;
-            Ok((build_url.clone(), build_url))
+            Ok(Some((build_url.clone(), build_url)))
         }
         ResolvedTarget::Job(target) => {
-            if interactive {
-                return Err(not_ported("the interactive build picker for logs"));
-            }
-            match session.client.get_last_build(&target.job_url).await? {
-                Some(last) => Ok((last.build_url, target.job_label)),
-                None => Err(CliError::new(
+            let no_builds = || {
+                CliError::new(
                     ErrorCode::NoBuilds,
                     format!("No builds found for {}.", target.job_label),
                     vec!["Trigger a build first, then run logs again.".to_string()],
-                )),
+                )
+            };
+            if interactive {
+                return pick_build(session, &target.job_url, &target.job_label, no_builds).await;
+            }
+            match session.client.get_last_build(&target.job_url).await? {
+                Some(last) => Ok(Some((last.build_url, target.job_label))),
+                None => Err(no_builds()),
             }
         }
     }
+}
+
+/// The job's recent builds to choose from, latest first.
+async fn pick_build(
+    session: &Session,
+    job_url: &str,
+    job_label: &str,
+    no_builds: impl Fn() -> CliError,
+) -> Result<Option<(String, String)>, CliError> {
+    let page = session
+        .client
+        .list_build_history(
+            job_url,
+            HistoryWindow {
+                offset: 0,
+                limit: INTERACTIVE_HISTORY_LIMIT,
+            },
+        )
+        .await?;
+    if page.builds.is_empty() {
+        return Err(no_builds());
+    }
+    let options: Vec<PromptOption> = page
+        .builds
+        .iter()
+        .enumerate()
+        .map(|(index, build)| {
+            let prefix = if build.building {
+                "Running"
+            } else if index == 0 {
+                "Latest"
+            } else {
+                "Recent"
+            };
+            let result = if build.building {
+                "running".to_string()
+            } else {
+                build
+                    .result
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_string())
+            };
+            let number = build
+                .build_number
+                .map_or("?".to_string(), |number| number.to_string());
+            PromptOption::new(
+                build.build_url.clone().unwrap_or_default(),
+                format!("{prefix}: #{number} ({result})"),
+            )
+        })
+        .collect();
+    let message = format!("Select a build for {job_label}");
+    let Some(selected) = prompts::select(&message, &options, None)? else {
+        return Ok(None);
+    };
+    let Some(build) = page
+        .builds
+        .iter()
+        .find(|build| build.build_url.as_deref() == Some(selected.as_str()))
+    else {
+        return Err(CliError::new(
+            ErrorCode::BuildNotFound,
+            "Selected build is no longer available.",
+            vec![],
+        ));
+    };
+    let number = build
+        .build_number
+        .map_or("?".to_string(), |number| number.to_string());
+    Ok(Some((selected.clone(), format!("{job_label} #{number}"))))
 }
 
 /// Polls a queue item until Jenkins starts its build. Ctrl-C here exits like

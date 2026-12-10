@@ -1,12 +1,10 @@
 //! The `auth` command group. Ported from `src/commands/login.ts`,
-//! `auth-status.ts` and `auth-profile.ts`.
-//!
-//! Prompts arrive with PR 2c: `auth login` and `auth logout` without
-//! `--non-interactive` report that instead of prompting.
+//! `auth-status.ts`, `auth-profile.ts` and `browser.ts`.
+
+use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
-use super::not_ported;
 use crate::auth::diagnostics::{
     AuthDiagnostics, AuthOptions, CredentialResolution, ProbeKind, UnexpectedReason,
     diagnose_authentication, resolve_auth_credentials,
@@ -21,7 +19,9 @@ use crate::config::file::{
 };
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
+use crate::jenkins::urls::encode_uri_component;
 use crate::output::{emit_json_success, print_hint, print_line, print_ok};
+use crate::prompts::{self, Text, Validator, operation_cancelled};
 use crate::secret::Secret;
 use crate::util::{normalize_optional_string, normalize_url};
 
@@ -429,7 +429,13 @@ fn logout(
             print_line("OK: No profiles configured.");
             return Ok(());
         }
-        confirm_or_not_ported(non_interactive)?;
+        confirm_or_abort(
+            non_interactive,
+            &format!(
+                "Log out all {} profile(s)? This deletes every stored credential.",
+                listed.profiles.len()
+            ),
+        )?;
         let result = store.delete_all()?;
         print_line(&format!(
             "OK: Logged out {} profile(s).",
@@ -468,7 +474,10 @@ fn logout(
             )
         })?,
     };
-    confirm_or_not_ported(non_interactive)?;
+    confirm_or_abort(
+        non_interactive,
+        &format!("Log out profile \"{target}\"? This deletes its stored credentials."),
+    )?;
     let result = store.delete_strict(std::slice::from_ref(&target))?;
     print_line(&format!("OK: Logged out profile \"{target}\"."));
     if let Some(next) = result.next_default {
@@ -478,29 +487,40 @@ fn logout(
     Ok(())
 }
 
-/// Logout asks before deleting unless `--non-interactive`; the prompt is PR 2c.
-fn confirm_or_not_ported(non_interactive: bool) -> Result<(), CliError> {
-    if non_interactive {
+/// Logout asks before deleting unless `--non-interactive`; anything but Yes
+/// aborts.
+fn confirm_or_abort(non_interactive: bool, message: &str) -> Result<(), CliError> {
+    if non_interactive || prompts::confirm(message, false)? == Some(true) {
         Ok(())
     } else {
-        Err(not_ported("the auth logout confirmation prompt"))
+        Err(operation_cancelled())
     }
 }
 
 // --- login --------------------------------------------------------------------
 
 fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), CliError> {
-    if !non_interactive {
-        return Err(not_ported("interactive auth login"));
-    }
     let config_file = ctx.paths.config_file();
     let existing_config = read_config(&config_file)?.map(|loaded| loaded.config);
-    let profile_name = normalize_optional_string(args.profile.as_deref()).unwrap_or_else(|| {
-        existing_config
-            .as_ref()
-            .and_then(|config| config.default_profile.clone())
-            .unwrap_or_else(|| DEFAULT_PROFILE_NAME.to_string())
-    });
+    let profile_name = match normalize_optional_string(args.profile.as_deref()) {
+        Some(name) => name,
+        None => {
+            let fallback = existing_config
+                .as_ref()
+                .and_then(|config| config.default_profile.clone())
+                .unwrap_or_else(|| DEFAULT_PROFILE_NAME.to_string());
+            if non_interactive {
+                fallback
+            } else {
+                prompt_text(Text {
+                    message: "Profile name",
+                    placeholder: Some(&fallback),
+                    default: Some(&fallback),
+                    validate: Some(required(None)),
+                })?
+            }
+        }
+    };
     let existing_profile = existing_config
         .as_ref()
         .and_then(|config| config.profiles.get(&profile_name))
@@ -534,43 +554,105 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
             ],
         )
     };
-    let given_or_existing = |given: &Option<String>, existing: Option<&String>, name: &str| {
-        normalize_optional_string(given.as_deref())
-            .or_else(|| existing.and_then(|value| normalize_optional_string(Some(value))))
-            .ok_or_else(|| missing(name))
+    // A blank answer keeps the stored value, so the prompts accept one only
+    // when there is something to keep.
+    let existing_url = existing_profile
+        .as_ref()
+        .and_then(|profile| normalize_optional_string(Some(&profile.jenkins_url)));
+    let url = match normalize_optional_string(args.url.as_deref()) {
+        Some(url) => url,
+        None if non_interactive => existing_url.clone().ok_or_else(|| missing("url"))?,
+        None => {
+            let keep = existing_url.clone();
+            let answer = prompt_text(Text {
+                message: "Jenkins URL",
+                placeholder: Some("https://jenkins.example.com"),
+                default: existing_url.as_deref(),
+                validate: Some(Box::new(move |value: &str| {
+                    validate_login_url(value, keep.as_deref())
+                })),
+            })?;
+            normalize_optional_string(Some(&answer))
+                .or_else(|| existing_url.clone())
+                .unwrap_or_default()
+        }
     };
-    let url = given_or_existing(
-        &args.url,
-        existing_profile
-            .as_ref()
-            .map(|profile| &profile.jenkins_url),
-        "url",
-    )?;
+    // Checked before the remaining prompts so a bad URL is reported at once.
     let normalized_url = normalize_url(&url)?;
-    let user = given_or_existing(
-        &args.user,
-        existing_profile
-            .as_ref()
-            .map(|profile| &profile.jenkins_user),
-        "user",
+    offer_to_open(
+        non_interactive,
+        &normalized_url,
+        &format!(
+            "Open {normalized_url} in your browser? (useful for finding your Jenkins username)"
+        ),
     )?;
-    let api_token = normalize_optional_string(args.token.as_ref().map(Secret::expose))
-        .or_else(|| {
-            existing_profile.as_ref().and_then(|profile| {
-                normalize_optional_string(Some(profile.jenkins_api_token.expose()))
-            })
-        })
-        .ok_or_else(|| missing("token"))?;
-    let branch_param =
-        normalize_optional_string(args.branch_param.as_deref()).unwrap_or_else(|| {
-            branch_param_default(
-                ctx,
-                existing_profile
-                    .as_ref()
-                    .and_then(|profile| profile.branch_param.as_deref()),
-                existing_config.as_ref(),
-            )
-        });
+    let existing_user = existing_profile
+        .as_ref()
+        .and_then(|profile| normalize_optional_string(Some(&profile.jenkins_user)));
+    let user = match normalize_optional_string(args.user.as_deref()) {
+        Some(user) => user,
+        None if non_interactive => existing_user.clone().ok_or_else(|| missing("user"))?,
+        None => {
+            let answer = prompt_text(Text {
+                message: "Jenkins username",
+                placeholder: Some("e.g. your-username"),
+                default: existing_user.as_deref(),
+                validate: Some(required(existing_user.clone())),
+            })?;
+            normalize_optional_string(Some(&answer))
+                .or_else(|| existing_user.clone())
+                .unwrap_or_default()
+        }
+    };
+    let security_url = format!(
+        "{normalized_url}/user/{}/security/",
+        encode_uri_component(user.trim())
+    );
+    offer_to_open(
+        non_interactive,
+        &security_url,
+        &format!("Open {security_url} in your browser? (useful for creating an API token)"),
+    )?;
+    let existing_token = existing_profile
+        .as_ref()
+        .and_then(|profile| normalize_optional_string(Some(profile.jenkins_api_token.expose())));
+    let api_token = match normalize_optional_string(args.token.as_ref().map(Secret::expose)) {
+        Some(token) => token,
+        None if non_interactive => existing_token.clone().ok_or_else(|| missing("token"))?,
+        None => {
+            let message = if existing_token.is_some() {
+                "Jenkins API token (leave blank to keep current token)"
+            } else {
+                "Jenkins API token"
+            };
+            let answer = prompts::password(message, Some(required(existing_token.clone())))?
+                .ok_or_else(operation_cancelled)?;
+            normalize_optional_string(Some(&answer))
+                .or_else(|| existing_token.clone())
+                .unwrap_or_default()
+        }
+    };
+    let profile_branch_param = existing_profile
+        .as_ref()
+        .and_then(|profile| profile.branch_param.as_deref());
+    let branch_param = match normalize_optional_string(args.branch_param.as_deref()) {
+        Some(param) => param,
+        None => {
+            let default_param =
+                branch_param_default(ctx, profile_branch_param, existing_config.as_ref());
+            if non_interactive {
+                default_param
+            } else {
+                let answer = prompt_text(Text {
+                    message: &format!("Branch parameter name (default: {default_param})"),
+                    placeholder: Some(DEFAULT_BRANCH_PARAM),
+                    default: profile_branch_param,
+                    validate: None,
+                })?;
+                normalize_optional_string(Some(&answer)).unwrap_or(default_param)
+            }
+        }
+    };
     let profile_count = existing_config
         .as_ref()
         .map_or(0, |config| config.profiles.len());
@@ -578,12 +660,33 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
         Some(true)
     } else if existing_profile.is_some() {
         None
-    } else {
+    } else if non_interactive {
         Some(false)
+    } else {
+        let message = format!("Set \"{profile_name}\" as the default profile?");
+        let chosen = prompts::confirm(&message, false)?.ok_or_else(operation_cancelled)?;
+        // Declining still makes it the default when no default is set.
+        Some(
+            chosen
+                || existing_config
+                    .as_ref()
+                    .is_none_or(|config| config.default_profile.is_none()),
+        )
     };
     let was_protected = existing_profile
         .as_ref()
         .is_some_and(|profile| profile.protected);
+    let protected = match protected {
+        Some(protected) => Some(protected),
+        None if non_interactive => None,
+        None => Some(
+            prompts::confirm(
+                "Make this profile read-only? (blocks builds, cancels, reruns)",
+                was_protected,
+            )?
+            .ok_or_else(operation_cancelled)?,
+        ),
+    };
 
     // `--keychain` defaults to true, and `overrides_with` resets it to that
     // default when `--no-keychain` follows, so only the negative flag says.
@@ -668,6 +771,69 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
         ));
     }
     Ok(())
+}
+
+/// A text answer; Esc aborts the login.
+fn prompt_text(options: Text<'_>) -> Result<String, CliError> {
+    prompts::text(options)?.ok_or_else(operation_cancelled)
+}
+
+/// "Value required." unless the answer or the value it would keep is set.
+fn required(keep: Option<String>) -> Validator {
+    Box::new(move |value: &str| {
+        if value.trim().is_empty() && keep.is_none() {
+            Err("Value required.".to_string())
+        } else {
+            Ok(())
+        }
+    })
+}
+
+/// The URL error and its first hint, inline under the prompt.
+fn validate_login_url(value: &str, keep: Option<&str>) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return match keep {
+            Some(_) => Ok(()),
+            None => Err("Value required.".to_string()),
+        };
+    }
+    normalize_url(value.trim()).map(|_| ()).map_err(|error| {
+        std::iter::once(error.message.clone())
+            .chain(error.hints.first().cloned())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<String>>()
+            .join(" ")
+    })
+}
+
+/// Asks to open `url` in the browser; a failed launch is only a hint.
+fn offer_to_open(non_interactive: bool, url: &str, message: &str) -> Result<(), CliError> {
+    if non_interactive || !prompts::confirm(message, false)?.ok_or_else(operation_cancelled)? {
+        return Ok(());
+    }
+    if !open_in_browser(url) {
+        print_hint(&format!(
+            "Could not open the browser automatically. Visit {url} manually."
+        ));
+    }
+    Ok(())
+}
+
+fn open_in_browser(url: &str) -> bool {
+    let (program, args): (&str, Vec<&str>) = if cfg!(target_os = "macos") {
+        ("open", vec![url])
+    } else if cfg!(windows) {
+        ("cmd", vec!["/c", "start", "", url])
+    } else {
+        ("xdg-open", vec![url])
+    };
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// Quotes a value for copy-paste into a POSIX shell.
