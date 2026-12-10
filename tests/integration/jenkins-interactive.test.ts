@@ -153,7 +153,9 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
             // Last N lines is the second view.
             { text: "Choose log view", input: `${down}\r` },
             { text: "Number of existing lines", input: "3\r" },
-            { text: "Finished: SUCCESS", input: "" },
+            // Not the last line: the tail ends without a newline, and the
+            // macOS expect wrapper only matches text followed by one.
+            { text: "no-params-success", input: "" },
           ],
         );
         expect(session.output).toContain(`Latest: #${number} (SUCCESS)`);
