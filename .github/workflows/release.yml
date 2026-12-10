@@ -121,10 +121,15 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      - name: Test
+      - name: Install Linux keyring tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11
+
+      - name: Test with Linux Secret Service
         env:
           NO_COLOR: "1"
-        run: bun run test
+        run: bun scripts/run-with-linux-keyring.ts -- bun run test
 
       - name: Test the integration harness
         env:

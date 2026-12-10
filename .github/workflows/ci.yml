@@ -136,7 +136,20 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      - name: Install Linux keyring tooling
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11
+
+      - name: Test with Linux Secret Service
+        if: runner.os == 'Linux'
+        env:
+          NO_COLOR: "1"
+        run: bun scripts/run-with-linux-keyring.ts -- bun run test
+
       - name: Test
+        if: runner.os != 'Linux'
         env:
           NO_COLOR: "1"
         run: bun run test
