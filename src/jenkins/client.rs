@@ -109,14 +109,6 @@ impl JenkinsClient {
         }
     }
 
-    pub fn http(&self) -> &Http {
-        &self.http
-    }
-
-    pub fn base_url(&self) -> &str {
-        self.http.base_url()
-    }
-
     fn with_base(&self, path: &str) -> String {
         with_base(self.http.base_url(), path)
     }

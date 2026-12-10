@@ -203,10 +203,6 @@ impl Http {
         &self.base_url
     }
 
-    pub fn timeout_ms(&self) -> u128 {
-        self.timeout.as_millis()
-    }
-
     pub fn default_retries(&self) -> u32 {
         self.transport_retries
     }

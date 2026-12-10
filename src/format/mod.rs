@@ -74,39 +74,6 @@ pub fn locale_compare(left: &str, right: &str) -> Ordering {
         .then_with(|| left.cmp(right))
 }
 
-/// `localeCompare(..., { numeric: true })`: digit runs compare by value.
-pub fn locale_compare_numeric(left: &str, right: &str) -> Ordering {
-    let split = |text: &str| -> Vec<(bool, String)> {
-        let mut parts: Vec<(bool, String)> = Vec::new();
-        for c in text.chars() {
-            let digit = c.is_ascii_digit();
-            match parts.last_mut() {
-                Some((was_digit, part)) if *was_digit == digit => part.push(c),
-                _ => parts.push((digit, c.to_string())),
-            }
-        }
-        parts
-    };
-    let (left_parts, right_parts) = (split(left), split(right));
-    for (a, b) in left_parts.iter().zip(right_parts.iter()) {
-        let order = match (a.0, b.0) {
-            (true, true) => {
-                let trim = |s: &str| s.trim_start_matches('0').to_string();
-                let (x, y) = (trim(&a.1), trim(&b.1));
-                x.len().cmp(&y.len()).then_with(|| x.cmp(&y))
-            }
-            _ => locale_compare(&a.1, &b.1),
-        };
-        if order != Ordering::Equal {
-            return order;
-        }
-    }
-    left_parts
-        .len()
-        .cmp(&right_parts.len())
-        .then_with(|| locale_compare(left, right))
-}
-
 /// Bold when color is on, as `util.styleText("bold", ...)` did.
 pub fn bold(text: &str) -> String {
     if crate::output::color_enabled() {
@@ -223,12 +190,5 @@ mod tests {
                 "_tools", "2-deploy", "alpha", "Alpha", "api_v2", "api-v2", "beta", "Zeta"
             ]
         );
-    }
-
-    #[test]
-    fn numeric_compare_orders_digit_runs_by_value() {
-        let mut ids = vec!["10", "9", "2", "100"];
-        ids.sort_by(|a, b| locale_compare_numeric(a, b));
-        assert_eq!(ids, ["2", "9", "10", "100"]);
     }
 }

@@ -539,14 +539,8 @@ pub struct ApiPipelineDescribe {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ApiPipelineNodeLog {
-    #[serde(rename = "nodeId", default, deserialize_with = "lenient")]
-    pub node_id: Option<String>,
-    #[serde(rename = "nodeStatus", default, deserialize_with = "lenient")]
-    pub node_status: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub text: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub length: Option<i64>,
     #[serde(rename = "hasMore", default, deserialize_with = "lenient")]
     pub has_more: Option<bool>,
     #[serde(rename = "consoleUrl", default, deserialize_with = "lenient")]

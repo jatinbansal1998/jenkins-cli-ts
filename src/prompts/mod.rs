@@ -14,8 +14,8 @@ mod screen;
 
 use std::io;
 
-pub use autocomplete::{AutocompleteState, autocomplete, autocomplete_multiselect};
-pub use branch_picker::{BranchPickerState, branch_picker};
+pub use autocomplete::{autocomplete, autocomplete_multiselect};
+pub use branch_picker::branch_picker;
 pub use screen::RawMode;
 
 use crate::error::{CliError, ErrorCode};

@@ -349,7 +349,6 @@ async fn rerun_last_build_triggers_nothing_when_its_parameters_cannot_be_read() 
         },
         client: client(&server.uri(), "ci"),
         cache_dir: cache.path().to_path_buf(),
-        interactive: false,
     };
     let job_url = format!("{}/job/app/", server.uri());
 
