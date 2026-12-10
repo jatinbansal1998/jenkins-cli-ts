@@ -18,9 +18,8 @@ import {
 
 const down = "\u001b[B";
 const esc = "\u001b";
-const user = process.env.JENKINS_INTEGRATION_USER ?? "";
 const adminAuthorization = `Basic ${Buffer.from(
-  `${user}:${process.env.JENKINS_INTEGRATION_TOKEN}`,
+  `${process.env.JENKINS_INTEGRATION_USER}:${process.env.JENKINS_INTEGRATION_TOKEN}`,
 ).toString("base64")}`;
 
 async function jenkinsJson<T>(url: string): Promise<T> {
@@ -190,6 +189,10 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
     test("auth login prompts for each value; logout asks first", async () => {
       await withCliHome(async (home) => {
         const url = jenkinsUrl!.replace(/\/+$/, "");
+        // Login saves without calling Jenkins, so synthetic values do. A short
+        // user also keeps the security-page prompt under the 120-column
+        // terminal, where clack would wrap it.
+        const user = "cli-user";
         await observeInteractiveCli(
           home,
           ["auth", "login", "--no-keychain"],
@@ -207,7 +210,7 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
             },
             {
               text: "Jenkins API token",
-              input: `${process.env.JENKINS_INTEGRATION_TOKEN}\r`,
+              input: "synthetic-token\r",
             },
             { text: "Branch parameter name (default: BRANCH)", input: "\r" },
             {
