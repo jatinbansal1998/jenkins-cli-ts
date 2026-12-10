@@ -29,6 +29,9 @@ fn is_quiet() -> bool {
 /// Decided once at startup from `--no-color`, `FORCE_COLOR`, `NO_COLOR` and the TTY.
 pub fn set_color(enabled: bool) {
     COLOR.store(enabled, Ordering::Relaxed);
+    // Prompts style through `console`, which otherwise decides on its own.
+    console::set_colors_enabled(enabled);
+    console::set_colors_enabled_stderr(enabled);
 }
 
 pub fn color_enabled() -> bool {
