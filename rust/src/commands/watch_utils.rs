@@ -442,12 +442,19 @@ pub async fn request_cancellation_for_watch_target(
         client.stop_build(build_url).await?;
         return Ok(requested(build_url.to_string(), None));
     }
-    if let Some(queue_url) = queue_url.map(str::trim).filter(|url| !url.is_empty())
-        && client.cancel_queue_item(queue_url).await?
-    {
-        return Ok(WatchCancel::Queue {
-            message: format!("Cancelled queue item: {queue_url}"),
-        });
+    if let Some(queue_url) = queue_url.map(str::trim).filter(|url| !url.is_empty()) {
+        if client.cancel_queue_item(queue_url).await? {
+            return Ok(WatchCancel::Queue {
+                message: format!("Cancelled queue item: {queue_url}"),
+            });
+        }
+        // The job's running build may be someone else's, so it is no
+        // stand-in for the watched queue item.
+        return Err(CliError::new(
+            ErrorCode::NoActiveBuild,
+            format!("Queue item {queue_url} is no longer in the queue; nothing was cancelled."),
+            vec!["The watch continues. Press c again once the build has started.".to_string()],
+        ));
     }
     if let Some(job_url) = normalize_optional_job_url(job_url) {
         if let Some(last) = client.get_last_build(&job_url).await?
