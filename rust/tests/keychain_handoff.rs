@@ -3,7 +3,7 @@
 //! sets up that state with the released binary and runs this test; it is
 //! ignored otherwise because it needs that state.
 
-use jenkins_cli::auth::keychain::Keychain;
+use jenkins_cli::auth::keychain::{Keychain, account_for};
 use jenkins_cli::config::env::{EnvSnapshot, Platform};
 use jenkins_cli::config::file::{TokenStorage, read_config};
 use jenkins_cli::config::paths::Paths;
@@ -35,4 +35,27 @@ fn reads_the_token_jenkins_cli_1_1_1_stored() {
         token == expected,
         "the keychain returned a different token than 1.1.1 stored"
     );
+}
+
+#[test]
+#[ignore = "writes to the real OS keychain; run by tests/keychain-handoff.sh"]
+fn writes_a_token_it_reads_back() {
+    let env = EnvSnapshot::from_process();
+    let keychain = Keychain::from_env(&env);
+    assert!(keychain.is_available(), "the OS keychain is not available");
+    let account = account_for("handoff-roundtrip", "https://jenkins.handoff.invalid").unwrap();
+    // A quote and a backslash exercise the `security -i` quoting on macOS.
+    let token = format!(
+        "{}-\"rust\\write",
+        std::env::var("JENKINS_HANDOFF_TOKEN").expect("JENKINS_HANDOFF_TOKEN is set")
+    );
+    keychain.set_token(&account, &token).unwrap();
+    let read = keychain.get_token(&account).unwrap();
+    let removed = keychain.delete_token(&account);
+    assert!(
+        read.as_deref() == Some(token.as_str()),
+        "the keychain returned a different token than was written"
+    );
+    assert!(removed, "the written entry could not be deleted");
+    assert_eq!(keychain.get_token(&account).unwrap(), None);
 }

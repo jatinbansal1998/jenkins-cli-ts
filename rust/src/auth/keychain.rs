@@ -4,9 +4,11 @@
 //! - macOS: every call runs `/usr/bin/security`. Items 1.x created trust that
 //!   tool, so reading them through it never shows an access dialog; a Rust
 //!   binary calling Security.framework itself would (plan R2).
-//! - Linux: Secret Service through the `keyring` crate. Its search falls back
-//!   to `{service, username}` for items without a `target` attribute, which
-//!   is how `secret-tool` items from 1.x look.
+//! - Linux: Secret Service through the `keyring` crate. Released 1.x Linux
+//!   builds stored through the same crate (cross-keychain's native module);
+//!   builds without it fell back to `secret-tool`, whose items carry no
+//!   `target` attribute and which keyring's `{service, username}` search
+//!   still finds.
 //! - Windows: Credential Manager through `keyring`, target
 //!   `jenkins-cli:<account>` as 1.x's PowerShell backend wrote it.
 
@@ -65,6 +67,7 @@ impl Keychain {
         }
     }
 
+    #[cfg(test)]
     pub fn disabled() -> Keychain {
         Keychain {
             enabled: false,
@@ -96,10 +99,10 @@ impl Keychain {
 
     /// The stored token, or `None` when there is none.
     pub fn get_token(&self, account: &str) -> Result<Option<String>, KeychainError> {
+        // cross-keychain's null backend answers "no such token", so callers
+        // report a missing token rather than a read failure, as 1.x did.
         if !self.enabled {
-            return Err(KeychainError(
-                "The OS keychain is disabled (TS_KEYRING_BACKEND=null).".to_string(),
-            ));
+            return Ok(None);
         }
         os::get(account)
             .map_err(|detail| KeychainError(format!("Failed to read the token: {detail}")))
@@ -326,8 +329,18 @@ mod os {
         }
     }
 
+    /// 1.x builds without the native keyring module stored through
+    /// `secret-tool`, which keeps the trailing newline of its stdin; 1.x
+    /// stripped it on read, so this does too.
     pub fn get(account: &str) -> Result<Option<String>, String> {
-        read_first(&entries(account)?)
+        let token = read_first(&entries(account)?)?;
+        Ok(token.map(|token| {
+            token
+                .strip_suffix("\r\n")
+                .or_else(|| token.strip_suffix('\n'))
+                .unwrap_or(&token)
+                .to_string()
+        }))
     }
 
     pub fn set(account: &str, token: &str) -> Result<(), String> {
@@ -416,7 +429,7 @@ mod tests {
         let keychain = Keychain::from_env(&env);
         assert!(!keychain.is_available());
         assert_eq!(keychain.label(), "OS secure store");
-        assert!(keychain.get_token("v1.x").is_err());
+        assert_eq!(keychain.get_token("v1.x"), Ok(None));
         assert!(!keychain.delete_token("v1.x"));
     }
 

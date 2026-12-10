@@ -51,6 +51,11 @@ pub fn usage_error(error: &clap::Error, root: &clap::Command, args: &[String]) -
     )
 }
 
+/// yargs' strict-mode error for words no command or option accepts.
+pub fn unknown_arguments_error(unknown: &[String]) -> Option<CliError> {
+    unknown_message(unknown).map(|message| CliError::usage(message, vec![USAGE_HINT.to_string()]))
+}
+
 fn unknown_message(unknown: &[String]) -> Option<String> {
     match unknown {
         [] => None,

@@ -45,6 +45,9 @@ const cases = [
   ["json-unsupported", ["logs", "--json"]],
   ["json-unsupported-login", ["auth", "login", "--json"]],
   ["help-jsonl", ["help", "--jsonl"]],
+  ["help-extra-word", ["help", "status"]],
+  ["help-extra-words", ["help", "status", "list"]],
+  ["help-full-extra-word", ["help", "--full", "status"]],
 ];
 const result = [];
 for (const [name, args] of cases) {

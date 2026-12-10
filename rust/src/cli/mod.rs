@@ -84,6 +84,14 @@ async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Resu
     output::set_quiet(startup.quiet);
     output::set_color(ctx.env.color_enabled(startup.no_color, ctx.stdout_is_tty));
 
+    // The `help` command takes no positionals, so in strict mode yargs
+    // rejects `help status` instead of showing that command's help.
+    if is_help_command
+        && !startup.help
+        && let Some(error) = usage::unknown_arguments_error(&startup.positionals[1..])
+    {
+        return Err(error);
+    }
     // yargs answers --help and --version before it validates anything else.
     if startup.help || is_help_command {
         let path = help_path(&startup.positionals);

@@ -52,7 +52,12 @@ fn usage_errors_match_typescript() {
     let mut mismatches = Vec::new();
     for case in golden_cases()
         .iter()
-        .filter(|case| !is_help_or_version(case) || case.name == "help-jsonl")
+        // `help <word>` is a usage error, not help output, so it runs here too.
+        .filter(|case| {
+            !is_help_or_version(case)
+                || case.name == "help-jsonl"
+                || case.name.starts_with("help-extra-word")
+        })
     {
         let output = cli(&home).args(&case.args).output().unwrap();
         let actual = (
