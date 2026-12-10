@@ -1,6 +1,6 @@
-//! The `auth status` identity probe against a response a real controller
-//! cannot be made to send: a body that stalls after 200. A raw socket plays
-//! the controller.
+//! The `auth status` identity probe against responses a real controller cannot
+//! be made to send: a body that stalls after 200, and a body behind a UTF-8
+//! BOM (as a proxy may add). A raw socket plays the controller.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -60,4 +60,23 @@ async fn a_body_that_never_arrives_ends_as_a_timeout() {
         log.contains(&format!("RESPONSE GET {controller}/whoAmI/api/json -> 200")),
         "{log}"
     );
+}
+
+#[tokio::test]
+async fn an_identity_behind_a_utf8_bom_is_read() {
+    let body = "\u{feff}{\"authenticated\":true,\"anonymous\":false,\"name\":\"alice\"}";
+    let controller = serve_once(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes(),
+    );
+    let logs = tempfile::tempdir().unwrap();
+    let logger = Arc::new(Logger::new(logs.path().to_path_buf(), "test"));
+
+    let probe = probe_jenkins_identity(&controller, None, None, logger, vec![]).await;
+
+    assert_eq!(probe.kind, ProbeKind::Authenticated, "{probe:?}");
+    assert_eq!(probe.jenkins_user.as_deref(), Some("alice"));
 }

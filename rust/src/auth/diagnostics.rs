@@ -497,13 +497,16 @@ pub async fn probe_jenkins_identity(
         Ok(Err(_)) => return ProbeResult::bare(ProbeKind::NetworkError),
         Err(_) => return ProbeResult::bare(ProbeKind::Timeout),
     };
-    if is_html(common.content_type.as_deref(), &body) {
+    // TS `response.text()` decodes as UTF-8, which drops a leading BOM;
+    // reqwest keeps it, and serde_json rejects it.
+    let body = body.strip_prefix('\u{feff}').unwrap_or(&body);
+    if is_html(common.content_type.as_deref(), body) {
         return ProbeResult {
             unexpected_reason: Some(UnexpectedReason::Html),
             ..common
         };
     }
-    let Ok(identity) = serde_json::from_str::<serde_json::Value>(&body) else {
+    let Ok(identity) = serde_json::from_str::<serde_json::Value>(body) else {
         return ProbeResult {
             unexpected_reason: Some(UnexpectedReason::MalformedJson),
             ..common
