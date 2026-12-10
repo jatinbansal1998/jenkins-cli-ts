@@ -8,6 +8,7 @@
     "test-artifacts",
     "node_modules",
     "*.lock",
-    ".github/workflows/**"
+    ".github/workflows/**",
+    "rust"
   ]
 }

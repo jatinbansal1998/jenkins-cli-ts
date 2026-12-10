@@ -40,6 +40,8 @@ jobs:
               "") ;;
               # tests/error-codes.test.ts checks the README.
               README.md) readme=true ;;
+              # The Rust port's docs and fixtures are inputs to its tests.
+              rust/*) code=true ;;
               docs/* | assets/* | .github/ISSUE_TEMPLATE/* | *.md) ;;
               *) code=true ;;
             esac
@@ -379,3 +381,290 @@ jobs:
           name: jenkins-reports-${{ matrix.os }}${{ matrix.shard && format('-shard-{0}', matrix.shard) || '' }}
           path: test-artifacts
           if-no-files-found: ignore
+
+  # Rust port (in progress). The crate in rust/ ships nothing until the
+  # cutover PR; these jobs keep it building and tested on every platform.
+  rust-quality:
+    name: Rust lint
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
+        with:
+          toolchain: 1.100.1
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete
+
+      - name: Unused dependencies
+        run: cargo machete
+
+  rust-test:
+    name: Rust test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
+        with:
+          toolchain: 1.100.1
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      # rust-quality lints on Linux only; this covers each OS's keychain code.
+      - name: Clippy
+        run: cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings
+
+      - name: Test
+        env:
+          NO_COLOR: "1"
+        run: bun run test:rust
+
+  rust-cross-build:
+    name: Rust build (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # glibc 2.17 keeps the gnu builds running on old distributions.
+          - name: linux
+            os: ubuntu-latest
+            rust-targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+            build-targets: x86_64-unknown-linux-gnu.2.17 aarch64-unknown-linux-gnu.2.17 x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+            zigbuild: true
+          - name: macos
+            os: macos-latest
+            rust-targets: x86_64-apple-darwin,aarch64-apple-darwin
+            build-targets: x86_64-apple-darwin aarch64-apple-darwin
+          - name: windows
+            os: windows-latest
+            rust-targets: x86_64-pc-windows-msvc
+            build-targets: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
+        with:
+          toolchain: 1.100.1
+          targets: ${{ matrix.rust-targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: ${{ matrix.name }}
+
+      - uses: mlugg/setup-zig@v2
+        if: matrix.zigbuild
+
+      - uses: taiki-e/install-action@v2
+        if: matrix.zigbuild
+        with:
+          tool: cargo-zigbuild
+
+      - name: Build release binaries
+        shell: bash
+        env:
+          BUILD_TARGETS: ${{ matrix.build-targets }}
+          ZIGBUILD: ${{ matrix.zigbuild && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Rust release binaries (${{ matrix.name }})"
+            echo ""
+            echo "| Target | Size (bytes) |"
+            echo "| --- | ---: |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for build_target in $BUILD_TARGETS; do
+            if [ "$ZIGBUILD" = "true" ]; then
+              cargo zigbuild --manifest-path rust/Cargo.toml --release --locked --target "$build_target"
+            else
+              cargo build --manifest-path rust/Cargo.toml --release --locked --target "$build_target"
+            fi
+            # zigbuild's glibc suffix is not part of the output directory.
+            target="${build_target%.2.17}"
+            binary="rust/target/$target/release/jenkins-cli"
+            [ -f "$binary.exe" ] && binary="$binary.exe"
+            echo "| $target | $(wc -c < "$binary" | tr -d ' ') |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  jenkins-integration-rust:
+    name: Jenkins integration, Rust binary (shard ${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
+          bun install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
+        with:
+          toolchain: 1.100.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Install Linux keyring tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11 util-linux strace
+
+      - name: Build Rust release binary
+        run: cargo build --manifest-path rust/Cargo.toml --release --locked
+
+      # Most scenarios fail until their commands are ported; this records how
+      # many pass. Remove continue-on-error in the cutover PR (PR 3) of the
+      # Rust port. Added 2026-12-10.
+      - name: Run Jenkins integration shard against the Rust binary
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p test-artifacts
+          JENKINS_INTEGRATION_CLI_PATH="$PWD/rust/target/release/jenkins-cli" \
+            bun run test:integration:jenkins --shard "${{ matrix.shard }}" --keep-going 2>&1 |
+            tee test-artifacts/rust-integration.log
+
+      - name: Summarize pass and fail counts
+        if: always()
+        shell: bash
+        run: |
+          log=test-artifacts/rust-integration.log
+          pass="$(grep -cE '^\(pass\)' "$log" || true)"
+          fail="$(grep -cE '^\(fail\)' "$log" || true)"
+          {
+            echo "## Rust binary against Jenkins (shard ${{ matrix.shard }})"
+            echo ""
+            echo "- Passed: ${pass:-0}"
+            echo "- Failed: ${fail:-0}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Tokens saved by the released 1.x CLI must stay readable after the upgrade.
+  keychain-handoff:
+    name: Keychain handoff from 1.1.1 (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: jenkins-cli-linux-x64
+          - os: macos-latest
+            asset: jenkins-cli-darwin-arm64
+          - os: windows-latest
+            asset: jenkins-cli-windows-x64.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
+        with:
+          toolchain: 1.100.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Download jenkins-cli 1.1.1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/old-cli"
+          gh release download v1.1.1 --repo "$GITHUB_REPOSITORY" --pattern "${{ matrix.asset }}" --dir "$RUNNER_TEMP/old-cli"
+          chmod +x "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
+          "$RUNNER_TEMP/old-cli/${{ matrix.asset }}" --version
+
+      - name: Install Linux keyring tooling
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11
+
+      - name: Configure unlocked macOS test keychain
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TEST_KEYCHAIN="$RUNNER_TEMP/jenkins-cli-handoff.keychain-db"
+          security create-keychain -p "jenkins-cli-ci" "$TEST_KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$TEST_KEYCHAIN"
+          security unlock-keychain -p "jenkins-cli-ci" "$TEST_KEYCHAIN"
+          security list-keychains -d user -s "$TEST_KEYCHAIN"
+          security default-keychain -d user -s "$TEST_KEYCHAIN"
+
+      - name: Build the handoff test
+        run: cargo test --manifest-path rust/Cargo.toml --locked --test keychain_handoff --no-run
+
+      - name: Store with 1.1.1, read with the Rust build (Linux)
+        if: runner.os == 'Linux'
+        run: bun scripts/run-with-linux-keyring.ts -- bash rust/tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
+
+      - name: Store with 1.1.1, read with the Rust build
+        if: runner.os != 'Linux'
+        shell: bash
+        run: bash rust/tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"

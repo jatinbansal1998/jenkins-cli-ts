@@ -1,0 +1,54 @@
+[package]
+name = "jenkins-cli"
+# Never released from rust/: the cutover PR moves the crate to the repo root
+# and sets the real 2.0.0 version.
+version = "2.0.0-alpha.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "Jenkins CLI for builds, logs and job management (Rust port, in progress)"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "jenkins-cli"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4.6", features = ["derive"] }
+console = { version = "0.16", default-features = false, features = ["std", "unicode-width", "ansi-parsing"] }
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "signal"] }
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# macOS reads and writes the keychain through /usr/bin/security instead (see
+# auth/keychain.rs), so keyring is only linked where it is the backend.
+# Linux uses the zbus (pure Rust) Secret Service client, not the libdbus one
+# behind `sync-secret-service`: libdbus would need C headers on every build
+# host and a cross-compiled libdbus for musl and arm64.
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[dev-dependencies]
+assert_cmd = "2"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

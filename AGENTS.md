@@ -137,3 +137,18 @@ and results diverge from CI. `bunfig.toml` cannot set this; it is a flag only.
 - `util.styleText` strips styling when stdout is not a TTY, which it never is
   under the test runner. Call `forceColorForFile()` from
   `tests/helpers.force-color.ts`.
+
+## Rust port (in progress)
+
+The Rust rewrite lives in `rust/` (one crate, toolchain pinned by the root
+`rust-toolchain.toml`). Nothing in `rust/` ships until the cutover PR; the TS
+CLI in `src/` stays the released product until then.
+
+- Validate with `bun run lint:rust` (`cargo fmt --check` and
+  `cargo clippy --all-targets -- -D warnings`) and `bun run test:rust`, which
+  runs `cargo test` bounded like the Bun suites.
+- Output goes through `rust/src/output.rs` only; clippy rejects `println!`,
+  `eprintln!`, `io::stdout()` and `io::stderr()` anywhere else.
+- `rust/tests/fixtures/ts-golden/` holds output captured from the TS CLI by
+  `capture.sh`, which runs on Linux only. Help text and `help --json` must
+  match it exactly; recapture when a TS help string changes.

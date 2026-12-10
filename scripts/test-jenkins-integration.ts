@@ -26,6 +26,9 @@ const mutationMode = process.argv.includes("--mutation");
 const loadMode = process.argv.includes("--load");
 const networkOnly = process.argv.includes("--network");
 const buildErrorsOnly = process.argv.includes("--build-errors");
+// The Rust port's CI leg counts passing scenarios while most commands are
+// unported, so one failing file must not skip the files after it.
+const keepGoing = process.argv.includes("--keep-going");
 const prepareNativeManifestPath = readArgumentValue("--prepare-native");
 const shardArgument = readArgumentValue("--shard");
 // CI runs each shard as its own job against its own controller. Order inside a
@@ -261,12 +264,22 @@ if (prepareNativeManifestPath) {
         : undefined,
       JENKINS_INTEGRATION_LOAD: loadMode ? "1" : undefined,
     };
+    const failedTests: string[] = [];
     for (const integrationTest of integrationTests) {
-      await runChecked(["bun", "test", integrationTest], {
-        cwd: root,
-        inherit: true,
-        env: integrationEnv,
-      });
+      try {
+        await runChecked(["bun", "test", integrationTest], {
+          cwd: root,
+          inherit: true,
+          env: integrationEnv,
+        });
+      } catch (error) {
+        if (!keepGoing) throw error;
+        console.error(error instanceof Error ? error.message : String(error));
+        failedTests.push(integrationTest);
+      }
+    }
+    if (failedTests.length > 0) {
+      throw new Error(`Integration files failed: ${failedTests.join(", ")}`);
     }
     if (mutationMode) {
       await runChecked(
