@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  findJobCachePath,
   integrationCliExecutable,
   jenkinsUrl,
   parseJson,
@@ -75,6 +76,14 @@ async function runPiped(home: string, args: string[]) {
       HOME: home,
       XDG_CACHE_HOME: join(home, ".cache"),
       XDG_CONFIG_HOME: join(home, ".config"),
+      // As the harness's runCli sets them, so Windows keeps to `home` too.
+      ...(process.platform === "win32"
+        ? {
+            USERPROFILE: home,
+            LOCALAPPDATA: join(home, "AppData", "Local"),
+            APPDATA: join(home, "AppData", "Roaming"),
+          }
+        : {}),
       JENKINS_URL: jenkinsUrl,
       JENKINS_USER: process.env.JENKINS_INTEGRATION_USER,
       JENKINS_API_TOKEN: process.env.JENKINS_INTEGRATION_TOKEN,
@@ -251,15 +260,9 @@ stage('Test') {
     await withCliHome(async (home) => {
       await runCli(home, ["list", "--json"]);
       // What a cache filled before the controller had any jobs holds.
-      const [cachePath] = [
-        ...new Bun.Glob("**/jobs-*.json").scanSync({
-          cwd: join(home, ".cache"),
-          absolute: true,
-          dot: true,
-        }),
-      ];
-      const cache = JSON.parse(readFileSync(cachePath!, "utf8")) as object;
-      writeFileSync(cachePath!, JSON.stringify({ ...cache, jobs: [] }));
+      const cachePath = await findJobCachePath(home);
+      const cache = JSON.parse(readFileSync(cachePath, "utf8")) as object;
+      writeFileSync(cachePath, JSON.stringify({ ...cache, jobs: [] }));
       const status = parseJson<{ data: { job: string } }>(
         await runCli(home, ["status", "--job", "cli-no-params", "--json"]),
       );
