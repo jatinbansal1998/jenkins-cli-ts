@@ -1,19 +1,30 @@
 # Testing
 
-Run the normal local checks with Bun:
+The CLI is Rust; the real-Jenkins harness that tests it is TypeScript on Bun.
+Run the normal local checks:
 
 ```bash
 bun install
-bun run verify
+bun run lint:rust
+bun run test
 ```
 
-`verify` checks formatting, lint, types, unused code, the isolated test suite with
-coverage, and the native build. It stops on failure and does not rewrite tracked
-sources. To run individual checks, use the scripts in [package.json](../package.json).
+`lint:rust` runs `cargo fmt --check` and `cargo clippy` with warnings as
+errors. `test` runs `cargo test` under `scripts/run-bounded.ts`, which stops
+it after a time limit and caps its memory. The tests in `tests/*.rs` run the
+built binary or call the library; fake-Jenkins tests replay responses recorded
+from the disposable controller (`tests/fixtures/jenkins-recorded/`).
 
-Use `bun run test`, not bare `bun test`. The script passes `--isolate` to prevent
-module mocks leaking between files. Coverage is written to `coverage/lcov.info`;
-it does not measure code executing inside compiled CLI child processes.
+For the harness itself:
+
+```bash
+bun run format:check && bun run lint && bun run typecheck
+bun run test:harness
+```
+
+Use `bun run test:harness`, not bare `bun test`. The script passes `--isolate`
+to prevent module mocks leaking between files. To run individual checks, use
+the scripts in [package.json](../package.json).
 
 ## Disposable Jenkins
 
@@ -22,7 +33,9 @@ bun run test:integration:jenkins
 ```
 
 The runner provisions a secured Jenkins LTS controller and synthetic jobs on a
-random local port, exercises `dist/jenkins-cli`, and removes the controller.
+random local port, builds and exercises `target/release/jenkins-cli`, and
+removes the controller. Set `JENKINS_INTEGRATION_CLI_PATH` to test another
+binary, such as a downloaded release asset.
 Use only this disposable controller for integration tests. Override the image
 with `JENKINS_TEST_IMAGE` when testing a different Jenkins version.
 
@@ -88,9 +101,12 @@ network reports. Generated artifacts are gitignored.
 ## Mutation checks
 
 ```bash
-bun run test:mutation
 bun run test:mutation:jenkins
+bun run test:network:jenkins --mutation
 ```
 
-The first command injects protocol bugs into unit-test runs. The second uses
-temporary CLI copies and requires the real Jenkins scenarios to catch them.
+After the integration suites pass, each command injects protocol bugs, one at
+a time, into a temporary copy of the Rust client (`scripts/test-mutation.ts`),
+builds it, and requires the contract suite (or, with `--network`, the network
+suite) to catch each one. Debug builds go to `target/mutation/`, so later runs
+reuse compiled dependencies.

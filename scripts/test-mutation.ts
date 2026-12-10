@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Run by `scripts/test-jenkins-integration.ts --mutation` against its live
+// controller: each canary breaks one Jenkins-facing rule in the Rust client,
+// and the contract (or, with --network, the network) suite must catch it.
+
 type Mutation = {
   name: string;
   file: string;
@@ -15,88 +19,98 @@ const mutations: Mutation[] = network
   ? [
       {
         name: "retries a committed build POST",
-        file: "src/jenkins/client.ts",
+        file: "src/jenkins/client.rs",
         original:
-          'context: "trigger build",\n      body,\n      transportRetries: 0,',
+          'let response = self.http.post(&request, WriteKind::NonIdempotent).await?;\n        if !response.status().is_success() {\n            return Err(self.http.http_error(response, "trigger build").await);',
         replacement:
-          'context: "trigger build",\n      body,\n      transportRetries: 1,',
+          'let response = self.http.post(&request, WriteKind::Idempotent).await?;\n        if !response.status().is_success() {\n            return Err(self.http.http_error(response, "trigger build").await);',
       },
       {
         name: "retries a committed create POST",
-        file: "src/jenkins/client.ts",
-        original: "context,\n      transportRetries: 0,",
-        replacement: "context,\n      transportRetries: 1,",
+        file: "src/jenkins/client.rs",
+        original:
+          "let response = self.http.post(&request, WriteKind::NonIdempotent).await?;\n        if !response.status().is_success() {\n            return Err(self.http.http_error(response, context).await);\n        }\n        Ok(join_url(",
+        replacement:
+          "let response = self.http.post(&request, WriteKind::Idempotent).await?;\n        if !response.status().is_success() {\n            return Err(self.http.http_error(response, context).await);\n        }\n        Ok(join_url(",
       },
       {
         name: "does not retry a reset read",
-        file: "src/jenkins/client.ts",
+        file: "src/jenkins/http.rs",
         original:
-          'private async requestJson<T>(url: string, context: string): Promise<T> {\n    const response = await this.fetchWithTimeout(\n      url,\n      { method: "GET", headers: await this.authHeaders() },\n      this.transportRetries,',
+          "pub async fn get(&self, url: &str, context: &str) -> Result<Response, CliError> {\n        let headers = self.json_headers()?;\n        self.send(&SendRequest {\n            method: Method::GET,\n            url: url.to_string(),\n            headers,\n            body: None,\n            redirects: Redirects::Follow,\n            retries: self.transport_retries,",
         replacement:
-          'private async requestJson<T>(url: string, context: string): Promise<T> {\n    const response = await this.fetchWithTimeout(\n      url,\n      { method: "GET", headers: await this.authHeaders() },\n      0,',
+          "pub async fn get(&self, url: &str, context: &str) -> Result<Response, CliError> {\n        let headers = self.json_headers()?;\n        self.send(&SendRequest {\n            method: Method::GET,\n            url: url.to_string(),\n            headers,\n            body: None,\n            redirects: Redirects::Follow,\n            retries: 0,",
       },
       {
         name: "does not retry an idempotent cancellation",
-        file: "src/jenkins/client.ts",
-        original:
-          "const transportRetries = options.transportRetries ?? this.transportRetries;",
-        replacement: "const transportRetries = options.transportRetries ?? 0;",
+        file: "src/jenkins/http.rs",
+        original: "WriteKind::Idempotent => self.transport_retries,",
+        replacement: "WriteKind::Idempotent => 0,",
       },
     ]
   : [
       {
         name: "uses an invalid Jenkins authorization scheme",
-        file: "src/jenkins/client.ts",
-        original: "return `Basic ${encodeBasicCredentials(this.user, token)}`;",
+        file: "src/jenkins/http.rs",
+        original:
+          'Ok(format!("Basic {}", basic_credentials(&self.user, &token)))',
         replacement:
-          "return `Bearer ${encodeBasicCredentials(this.user, token)}`;",
+          'Ok(format!("Bearer {}", basic_credentials(&self.user, &token)))',
       },
       {
         name: "drops submitted build parameter values",
-        file: "src/jenkins/client.ts",
-        original: "filteredParams.set(normalizedKey, value);",
-        replacement: 'filteredParams.set(normalizedKey, "");',
+        file: "src/jenkins/client.rs",
+        original: "filtered.insert(key.to_string(), value.clone());",
+        replacement: "filtered.insert(key.to_string(), String::new());",
       },
       {
         name: "ignores the Jenkins queue Location header",
-        file: "src/jenkins/client.ts",
-        original: 'response.headers.get("location") ?? undefined',
-        replacement: 'response.headers.get("x-location") ?? undefined',
+        file: "src/jenkins/client.rs",
+        original: 'let queue_url = header_text(response.headers(), "location")',
+        replacement:
+          'let queue_url = header_text(response.headers(), "x-location")',
       },
       {
         name: "hides the latest build result",
-        file: "src/jenkins/client.ts",
-        original: "result: lastBuild.result ?? null,",
-        replacement: "result: null,",
+        file: "src/jenkins/client.rs",
+        original: "build_url,\n            result: last.result.flatten(),",
+        replacement: "build_url,\n            result: None,",
       },
       {
         name: "requests JSON instead of progressive build logs",
-        file: "src/jenkins/client.ts",
+        file: "src/jenkins/client.rs",
         original:
-          'getProgressiveLogChunk(\n      this.withJob(buildUrl, "logText/progressiveText")',
+          'self.get_progressive_log_chunk(\n            &join_url(build_url, "logText/progressiveText"),',
         replacement:
-          'getProgressiveLogChunk(\n      this.withJob(buildUrl, "api/json")',
+          'self.get_progressive_log_chunk(\n            &join_url(build_url, "api/json"),',
       },
       {
         name: "downloads artifacts without authentication",
-        file: "src/jenkins/client.ts",
+        file: "src/jenkins/client.rs",
         original:
-          '{ method: "GET", headers: { Authorization: await this.authHeader() } },\n      0,\n      context,',
+          'let context = format!("download artifact {relative_path}");\n        let headers = vec![("Authorization".to_string(), self.authorization()?)];',
         replacement:
-          '{ method: "GET", headers: {} },\n      0,\n      context,',
+          'let context = format!("download artifact {relative_path}");\n        let headers: Vec<(String, String)> = Vec::new();',
       },
       {
         name: "hides build results from history",
-        file: "src/jenkins/client.ts",
-        original: "result: build.result ?? null,",
-        replacement: "result: null,",
+        file: "src/jenkins/normalize.rs",
+        original:
+          "result: build.result.clone().flatten(),\n        building: build.building.unwrap_or(false),\n        timestamp_ms: build.timestamp,",
+        replacement:
+          "result: None,\n        building: build.building.unwrap_or(false),\n        timestamp_ms: build.timestamp,",
       },
     ];
 
-const integration = process.argv.includes("--integration");
-if (network && !integration)
-  throw new Error("--network requires --integration.");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// Outside the sandbox so dependencies compile once and later runs reuse
+// them; gitignored with the rest of target/.
+const targetDir = join(root, "target", "mutation");
+const cliPath = join(
+  targetDir,
+  "debug",
+  process.platform === "win32" ? "jenkins-cli.exe" : "jenkins-cli",
+);
 const sandboxParent = await mkdtemp(join(tmpdir(), "jenkins-cli-mutation-"));
 const sandbox = join(sandboxParent, "workspace");
 
@@ -111,15 +125,7 @@ try {
     process.platform === "win32" ? "junction" : "dir",
   );
 
-  console.log(
-    `Running ${mutations.length} ${integration ? "Jenkins integration" : "Jenkins client"} mutation canaries...`,
-  );
-  const baselineTypecheck = await run(["bun", "run", "typecheck"]);
-  if (!baselineTypecheck.ok) {
-    throw new Error(
-      `Mutation baseline does not typecheck:\n${baselineTypecheck.output}`,
-    );
-  }
+  console.log(`Running ${mutations.length} Jenkins mutation canaries...`);
   const baseline = await runSuite();
   if (!baseline.ok) {
     throw new Error(`Mutation baseline failed:\n${baseline.output}`);
@@ -141,16 +147,14 @@ try {
       source.replace(mutation.original, mutation.replacement),
     );
     try {
-      const typecheck = await run(["bun", "run", "typecheck"]);
-      if (!typecheck.ok) {
-        throw new Error(
-          `Mutation "${mutation.name}" is not type-safe:\n${typecheck.output}`,
-        );
-      }
       const result = await runSuite();
       if (result.ok) {
         survived.push(mutation.name);
         console.error(`SURVIVED: ${mutation.name}`);
+      } else if (result.buildFailed) {
+        throw new Error(
+          `Mutation "${mutation.name}" does not compile:\n${result.output}`,
+        );
       } else {
         console.log(`KILLED:   ${mutation.name}`);
         if (network) console.log(result.output);
@@ -179,53 +183,57 @@ function shouldCopy(source: string): boolean {
     return true;
   }
   const topLevel = path.split(/[\\/]/, 1)[0];
-  return ![
-    ".git",
-    ".stryker-tmp",
-    "dist",
-    "node_modules",
-    "test-artifacts",
-  ].includes(topLevel ?? "");
+  return ![".git", "dist", "node_modules", "target", "test-artifacts"].includes(
+    topLevel ?? "",
+  );
 }
 
-async function runSuite(): Promise<{ ok: boolean; output: string }> {
-  if (integration) {
-    const build = await run(["bun", "run", "build"]);
-    if (!build.ok) {
-      return build;
-    }
-    return await run([
+async function runSuite(): Promise<{
+  ok: boolean;
+  buildFailed: boolean;
+  output: string;
+}> {
+  // A debug build: release LTO would make every canary a multi-minute link.
+  const build = await run(
+    ["cargo", "build", "--locked", "--bin", "jenkins-cli"],
+    15 * 60_000,
+  );
+  if (!build.ok) {
+    return { ...build, buildFailed: true };
+  }
+  const suite = await run(
+    [
       "bun",
       "test",
       network
         ? "tests/integration/jenkins-network.test.ts"
         : "tests/integration/jenkins.contract.test.ts",
-    ]);
-  }
-  return await run(["bun", "test", "tests/client.test.ts"]);
+    ],
+    5 * 60_000,
+  );
+  return { ...suite, buildFailed: false };
 }
 
 async function run(
   command: string[],
+  timeoutMs: number,
 ): Promise<{ ok: boolean; output: string }> {
   const subprocess = Bun.spawn({
     cmd: command,
     cwd: sandbox,
     env: {
       ...process.env,
-      ...(integration ? { JENKINS_INTEGRATION_CLI_PATH: undefined } : {}),
+      CARGO_TARGET_DIR: targetDir,
+      JENKINS_INTEGRATION_CLI_PATH: cliPath,
     },
     stdout: "pipe",
     stderr: "pipe",
   });
   let timedOut = false;
-  const timeout = setTimeout(
-    () => {
-      timedOut = true;
-      subprocess.kill();
-    },
-    integration ? 120_000 : 30_000,
-  );
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    subprocess.kill();
+  }, timeoutMs);
   const [exitCode, stdout, stderr] = await Promise.all([
     subprocess.exited,
     new Response(subprocess.stdout).text(),

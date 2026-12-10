@@ -1,7 +1,7 @@
 ---
 name: release
 description: >
-  Cut a manual stable release for jenkins-cli: bump package version (unless the
+  Cut a manual stable release for jenkins-cli: bump the Cargo.toml version (unless the
   user specifies one), tag vX.Y.Z, push to trigger .github/workflows/release.yml,
   then write GitHub release notes in the project's release-notes style.
   Also use to audit or correct existing release notes.
@@ -22,10 +22,10 @@ manual — post-merge CI only tests; it does not bump versions or open PRs.
    (`v0.9.0-rc.1`) publishes as a prerelease and skips the tap sync. Only cut a
    prerelease when the user asks for one — the curl installer downloads from
    `releases/latest/download`, so prereleases are invisible to it by design.
-2. **Version:** patch-bump `package.json` version unless the user names the next
-   version (e.g. `0.9.0`). Tag is always `v` + that version (`v0.8.13`).
-   `scripts/build.ts` fails the build unless the tag matches `package.json`
-   exactly, so an `-rc.1` tag needs `"version": "0.9.0-rc.1"` in `package.json`.
+2. **Version:** patch-bump the `Cargo.toml` package version unless the user
+   names the next version (e.g. `0.9.0`). Tag is always `v` + that version
+   (`v0.8.13`). `scripts/build.ts` fails the release unless the tag matches
+   `Cargo.toml` exactly, so an `-rc.1` tag needs `version = "0.9.0-rc.1"`.
 3. **Changelog:** cover everything since the previous stable release. For later
    RCs, group changes by release, newest first, retaining earlier RC sections.
    Read `references/release-notes-format.md` for baselines and compare links.
@@ -55,13 +55,13 @@ git pull --ff-only origin main
 ```
 
 - Working tree must be clean (or only contain the version bump you are about to make).
-- `package.json` version and latest git tag should already match (or explain drift).
+- `Cargo.toml` version and latest git tag should already match (or explain drift).
 - Require `gh` authenticated for this repo.
 
 Inspect current state:
 
 ```bash
-jq -r .version package.json
+cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version'
 git tag --sort=-v:refname | head -20
 gh release list --limit 20
 ```
@@ -70,7 +70,7 @@ Identify:
 
 | Variable   | How                                                                        |
 | ---------- | -------------------------------------------------------------------------- |
-| `CURRENT`  | `package.json` version (no `v`)                                            |
+| `CURRENT`  | `Cargo.toml` version (no `v`), read with `cargo metadata`                  |
 | `PREV_TAG` | previous stable release tag; excludes RCs even when `CURRENT` is an RC     |
 | `NEXT`     | user-specified version, else patch bump of `CURRENT` (`0.8.12` → `0.8.13`) |
 | `NEXT_TAG` | `v$NEXT`                                                                   |
@@ -81,11 +81,14 @@ If `NEXT_TAG` already exists on the remote, stop and ask.
 
 ## Step 1 — Version bump commit
 
-Update only `package.json` `"version"` to `NEXT` (keep formatting; trailing newline).
+Update only the `[package]` `version` in `Cargo.toml` to `NEXT`, then let cargo
+record it in `Cargo.lock`:
 
 ```bash
-# after editing package.json
-git add package.json
+# after editing Cargo.toml
+cargo update -p jenkins-cli --offline
+git diff --stat   # expect Cargo.toml and Cargo.lock only
+git add Cargo.toml Cargo.lock
 git commit -m "chore: release v${NEXT}"
 ```
 
@@ -102,7 +105,8 @@ git push origin "v${NEXT}"
 Pushing `v*` triggers `.github/workflows/release.yml`, which:
 
 - runs tests
-- builds multi-platform binaries (`bun scripts/build.ts --release`)
+- builds the seven platform binaries with cargo, then packages tarballs, the
+  Homebrew formula and `checksums.txt` (`bun scripts/build.ts`)
 - creates/updates the release via `softprops/action-gh-release`, latest/stable for
   a plain tag and `prerelease: true` for a `-rc.N` tag
 - uploads artifacts and syncs the Homebrew tap when `HOMEBREW_TAP_TOKEN` is set
@@ -189,7 +193,7 @@ Tell the user:
 Only when the user asks to soak a build before shipping it:
 
 ```bash
-# package.json -> "version": "0.9.0-rc.1"
+# Cargo.toml -> version = "0.9.0-rc.1"; then cargo update -p jenkins-cli --offline
 git commit -am "chore: release v0.9.0-rc.1"
 git tag v0.9.0-rc.1 && git push origin main && git push origin v0.9.0-rc.1
 ```
@@ -212,7 +216,7 @@ prerelease flag, since the tap only syncs on a real tag build.
 
 - [ ] On `main`, clean, up to date
 - [ ] `NEXT` chosen (user or patch bump)
-- [ ] `package.json` bumped and committed
+- [ ] `Cargo.toml` and `Cargo.lock` bumped and committed
 - [ ] Tag `v${NEXT}` pushed
 - [ ] Release workflow green (including asset validation)
 - [ ] Custom release notes applied

@@ -1,0 +1,12 @@
+# Output goes through src/output.rs so --quiet and the EPIPE rule hold
+# everywhere. output.rs is the one module that allows these.
+disallowed-macros = [
+  { path = "std::println", reason = "use output::print_line" },
+  { path = "std::print", reason = "use output::write_stdout" },
+  { path = "std::eprintln", reason = "use output::print_error, print_warning or print_hint" },
+  { path = "std::eprint", reason = "use output::print_error, print_warning or print_hint" },
+]
+disallowed-methods = [
+  { path = "std::io::stdout", reason = "write through src/output.rs" },
+  { path = "std::io::stderr", reason = "write through src/output.rs" },
+]

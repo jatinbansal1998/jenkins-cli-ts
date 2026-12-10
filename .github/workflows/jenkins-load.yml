@@ -35,6 +35,10 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
       - name: Install socket tracing
         run: sudo apt-get update && sudo apt-get install -y strace
       - name: Run compiled CLI against a disposable Jenkins

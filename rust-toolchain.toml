@@ -1,6 +1,3 @@
-# At the repo root, not in rust/: rustup looks for this file from the current
-# directory upward, so `bun run test:rust` (run from the root) and cargo
-# inside rust/ both get the pinned toolchain.
 [toolchain]
 channel = "1.100.1"
 components = ["clippy", "rustfmt"]

@@ -23,7 +23,7 @@ if (Test-Path variable:PSNativeCommandUseErrorActionPreference) {
 }
 
 # Reads Credential Manager directly so the check holds for any CLI binary,
-# not only one built from this repo's TypeScript and its cross-keychain copy.
+# 1.x builds included.
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -119,17 +119,16 @@ foreach ($name in @(
 $env:NO_PROXY = "127.0.0.1,localhost"
 $env:no_proxy = $env:NO_PROXY
 
-$binaryText = [Text.Encoding]::Latin1.GetString(
-  [IO.File]::ReadAllBytes($CliExecutable)
-)
-foreach ($expectedIdentity in @($ExpectedVersion, $ExpectedTarget)) {
-  if (-not $binaryText.Contains($expectedIdentity)) {
-    throw "The Windows executable does not contain expected identity '$expectedIdentity'."
-  }
+$versionOutput = (& $CliExecutable --version | Out-String).Trim()
+if ($LASTEXITCODE -ne 0) {
+  throw "Version command exited with $LASTEXITCODE."
 }
-$binaryText = $null
+Write-Host $versionOutput
+$expectedVersionOutput = "$ExpectedVersion ($ExpectedTarget)"
+if ($versionOutput -cne $expectedVersionOutput) {
+  throw "Version output '$versionOutput' is not '$expectedVersionOutput'."
+}
 
-Invoke-AcceptanceCli "Version command" @("--version")
 Invoke-AcceptanceCli "Help command" @("--help")
 
 [IO.File]::WriteAllText(

@@ -10,6 +10,26 @@ lists everything since the previous stable release, including its prereleases.
 
 ## [Unreleased]
 
+### Changed
+
+- 2.0.0: the CLI is rewritten in Rust. Commands, flags, `--json` / `--jsonl`
+  shapes, exit codes, the config file and keychain entries are unchanged, and
+  release asset names stay the same, so `jenkins-cli update` and
+  `brew upgrade` move 1.x installs onto it. The Linux x64 binary is about
+  12 MB instead of about 100 MB. Help text, prompt styling and some parser edge cases differ
+  slightly, hence the major version.
+- `--version` names the release asset without the Bun prefix, for example
+  `2.0.0 (linux-x64-musl)` instead of `1.1.1 (bun-linux-x64-musl)`.
+- `update` finds releases by the repository's numeric ID instead of its
+  name, and installs a download only when it matches the release's
+  `checksums.txt`. The `install` script checks the same checksum.
+- On macOS the token is written to the keychain through `/usr/bin/security`
+  on stdin, so it no longer appears in the process list.
+- TLS trusts the OS certificate store, plus PEM bundles named by
+  `SSL_CERT_FILE` or `NODE_EXTRA_CA_CERTS`.
+- State-file locks are `<file>.flock` OS file locks instead of `<file>.lock`
+  directories.
+
 ## [1.1.0-rc.4] - 2026-10-19
 
 ### Added

@@ -4,6 +4,11 @@ Audit date: 2026-09-29, at v1.0.0-rc.1. Read-only code review plus a few
 measurements of the built binary. Performance gains are estimates from reading
 code unless marked "measured".
 
+The audit read the TypeScript 1.x CLI, which 2.0.0 replaced with Rust. File
+and line pointers name that code (read it at tag `v1.1.1`); check each item
+against the Rust code in `src/` before acting on it. Items that only applied to
+the TypeScript build were removed.
+
 How to read this file:
 
 - Every item has three parts. **Today** says what the code does now, with the
@@ -14,21 +19,6 @@ How to read this file:
 - Delete items once they ship; git history keeps them. If an item turns out
   to be wrong or not worth doing, move it to a "Rejected" section at the
   bottom with a one-line reason.
-
-## Measured baseline (Linux x64, `dist/jenkins-cli`)
-
-| Command                                 | Time  | RSS  |
-| --------------------------------------- | ----- | ---- |
-| `--version`                             | 0.09s | 48MB |
-| `--help`                                | 0.24s | 89MB |
-| `auth current` warm                     | 0.12s | 60MB |
-| `auth current` cold (hourly GitHub hit) | 0.60s | 60MB |
-| Unit suite, 1021 tests / 97 files       | 82s   |      |
-| Binary size                             | 89MB  |      |
-
-Startup is fast enough and not the problem. The cost users feel is in how many
-HTTP requests each command sends to Jenkins, and how often the local job-cache
-file is read and rewritten. Most of the perf list below is one of those two.
 
 ## Performance
 
@@ -84,22 +74,9 @@ file is read and rewritten. Most of the perf list below is one of those two.
 
 ### Startup and commands
 
-- [ ] **P7 (rest). The keychain backend is detected on every token read.** - Today: the token is read lazily (P7, shipped), but `cross-keychain`
-      still probes every backend on first use. - Why it matters: commands that reach Jenkins pay the detection cost each
-      run. - Do: pick the platform backend with
-      `useBackend("native-linux" | "native-macos" | "native-windows")` and
-      fall back to detection only if that fails.
-
 - [ ] **P14 (rest). `status` records recent jobs one at a time.** - Today: statuses are read 6 in flight (P14, shipped), but `status.ts:139`
       awaits `recordRecentJob` per target. - Why it matters: each selected job adds a cache read and write in
       series. - Do: record all picked jobs in one cache write.
-
-### Tests
-
-- [ ] **P16. The unit suite takes 82s for 1021 tests.** - Today: measured with `bun run test`. Not profiled yet. Suspects are
-      real sleeps, the compiled-CLI spawns in `compiled-cli.test.ts`, and the
-      integration harness tests. - Why it matters: slow local feedback and slow CI. - Do: run `bun test --isolate` per file with timing, list the top 10
-      slowest, and attack those.
 
 ### Already good, do not re-recommend
 
@@ -166,8 +143,6 @@ empty. There are no TODO or FIXME comments in source.
 - [ ] **F16.** `update` is a no-op on Windows (`update.ts:355`, "not yet
       perfectly supported").
 - [ ] **F17.** No Windows arm64 binary in `release.yml`.
-- [ ] **F18.** CI skips `compiled-cli.test.ts` on Windows (`ci.yml`), so the
-      Windows binary is never exercised end to end.
 
 ### Deliberately deferred (per #120, leave unless asked)
 
@@ -178,12 +153,9 @@ upload, bearer/OIDC/mTLS auth.
 
 ## Hygiene: CI, tests, docs, repo
 
-- [ ] **H1. No coverage threshold.** - Today: `bunfig.toml` has no `coverageThreshold`. `verify` generates
-      coverage but never fails on it. - Do: set a floor at the current number and raise it over time.
-
 - [ ] **H2. CodeQL does not gate PRs.** - Today: `codeql.yml` runs weekly and on manual dispatch only. - Do: add `pull_request` trigger.
 
-- [ ] **H3. No automated dependency updates.** - Today: no `.github/dependabot.yml` or Renovate config. - Do: add Dependabot for npm and GitHub Actions, weekly.
+- [ ] **H3. No automated dependency updates.** - Today: no `.github/dependabot.yml` or Renovate config. - Do: add Dependabot for Cargo, the Bun harness and GitHub Actions, weekly.
 
 - [ ] **H4. CI matrix is x64 only.** - Today: arm64 binaries are only built at release, never tested. - Do: add an arm64 runner to `ci.yml` for at least the compiled-CLI test.
 
@@ -197,9 +169,6 @@ upload, bearer/OIDC/mTLS auth.
 - [ ] **H9. JSON output shapes are undocumented.** - Today: discoverable only through `help --json`. No page for the
       config file fields or the env vars either. - Do: a `docs/json-output.md` and `docs/configuration.md`.
 
-- [ ] **H10. TUI state diagrams can drift from code.** - Today: `docs/tui-state-diagrams.md` is hand-maintained from
-      `src/flows/definition.ts` with no check. - Do: generate it from the definition in a script and diff in CI.
-
 - [ ] **H11. Expected user errors are logged as errors.** - Today: `auth current` with no config writes a "Missing JENKINS_URL"
       stack trace to `~/.config/jenkins-cli/error-*.log` on every run.
       Measured. - Why it matters: the error log fills with noise and a real crash is
@@ -210,4 +179,4 @@ upload, bearer/OIDC/mTLS auth.
 ## Suggested order
 
 1. F1 (completion).
-2. H11, H1 as cheap hygiene wins.
+2. H11 as a cheap hygiene win.

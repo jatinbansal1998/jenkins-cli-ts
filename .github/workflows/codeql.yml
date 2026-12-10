@@ -21,7 +21,7 @@ jobs:
         include:
         - language: actions
           build-mode: none
-        - language: javascript-typescript
+        - language: rust
           build-mode: none
     steps:
     - name: Checkout repository

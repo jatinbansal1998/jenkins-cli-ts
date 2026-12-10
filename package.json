@@ -1,51 +1,27 @@
 {
-  "name": "jenkins-cli",
-  "version": "1.1.1",
+  "name": "jenkins-cli-harness",
   "packageManager": "bun@1.4.5",
   "type": "module",
   "private": true,
-  "sideEffects": false,
-  "module": "src/index.ts",
-  "bin": {
-    "jenkins-cli": "dist/jenkins-cli"
-  },
   "scripts": {
-    "dev": "bun run src/index.ts",
-    "build": "bun scripts/build-local.ts",
-    "install:global": "bun run build && bun link",
-    "lint": "oxlint --deny-warnings --type-aware && bun scripts/lint-guards.ts",
+    "build": "cargo build --release --locked",
+    "test": "bun scripts/run-bounded.ts --minutes 15 --memory 4G -- cargo test --locked",
+    "test:harness": "bun scripts/run-bounded.ts --minutes 10 --memory 3G -- bun test --isolate",
+    "lint:rust": "cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings",
+    "lint": "oxlint --deny-warnings --type-aware",
     "lint:fix": "oxlint --fix --type-aware",
-    "knip": "knip",
     "typecheck": "bun check --no-script",
-    "verify": "bun run format:check && bun run lint && bun run typecheck && bun run knip && bun run test:coverage && bun run build",
+    "format": "oxfmt . --write",
     "format:check": "oxfmt . --check",
-    "check": "bun run lint:fix && bun run format && bun run lint && bun run typecheck && bun run knip",
-    "test": "bun scripts/run-bounded.ts --minutes 10 --memory 3G -- bun test --isolate",
-    "test:coverage": "bun scripts/run-bounded.ts --minutes 10 --memory 3G -- bun test --isolate --coverage-reporter=text --coverage-reporter=lcov",
-    "test:load:jenkins": "bun scripts/run-bounded.ts --minutes 25 --memory 3G -- bun scripts/test-jenkins-integration.ts --load",
-    "test:network:jenkins": "bun scripts/run-bounded.ts --minutes 20 --memory 3G -- bun scripts/test-jenkins-integration.ts --network",
     "test:integration:jenkins": "bun scripts/run-with-linux-keyring.ts -- bun scripts/run-bounded.ts --minutes 20 --memory 3G -- bun scripts/test-jenkins-integration.ts",
-    "test:mutation": "bun scripts/run-bounded.ts --minutes 10 --memory 3G -- bun scripts/test-mutation.ts",
-    "test:rust": "bun scripts/run-bounded.ts --minutes 15 --memory 4G -- cargo test --manifest-path rust/Cargo.toml",
-    "lint:rust": "cargo fmt --manifest-path rust/Cargo.toml --check && cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings",
-    "test:mutation:jenkins": "bun scripts/run-with-linux-keyring.ts -- bun scripts/run-bounded.ts --minutes 30 --memory 3G -- bun scripts/test-jenkins-integration.ts --mutation",
-    "format": "oxfmt . --write"
+    "test:mutation:jenkins": "bun scripts/run-with-linux-keyring.ts -- bun scripts/run-bounded.ts --minutes 40 --memory 4G -- bun scripts/test-jenkins-integration.ts --mutation",
+    "test:network:jenkins": "bun scripts/run-bounded.ts --minutes 20 --memory 3G -- bun scripts/test-jenkins-integration.ts --network",
+    "test:load:jenkins": "bun scripts/run-bounded.ts --minutes 25 --memory 3G -- bun scripts/test-jenkins-integration.ts --load"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",
-    "@types/proper-lockfile": "4.1.4",
-    "@types/yargs": "17.0.35",
-    "knip": "6.32.0",
     "oxfmt": "0.79.0",
     "oxlint": "1.73.0",
     "oxlint-tsgolint": "7.0.2001"
-  },
-  "dependencies": {
-    "@clack/core": "1.4.3",
-    "@clack/prompts": "1.7.0",
-    "cross-keychain": "1.1.0",
-    "proper-lockfile": "4.1.2",
-    "yargs": "18.0.0",
-    "yargs-parser": "22.0.0"
   }
 }

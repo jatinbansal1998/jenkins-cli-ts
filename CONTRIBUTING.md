@@ -3,43 +3,47 @@
 Thanks for helping improve Jenkins CLI. This page covers what a change needs
 before it can merge.
 
-## 1.0 release candidate
+## Stable contract
 
-The project is in release candidates for `1.0.0`. Exit codes and `--json` /
-`--jsonl` output shapes are frozen: scripts and agents depend on them. Do not
-rename, remove, or change the meaning of an exit code, error `code`, or JSON
-field. If a change truly needs to, open an issue first.
+Exit codes and `--json` / `--jsonl` output shapes are frozen: scripts and
+agents depend on them. Do not rename, remove, or change the meaning of an exit
+code, error `code`, or JSON field. If a change truly needs to, open an issue
+first.
 
 ## Setup
 
-Use the [Bun](https://bun.sh) version pinned in `package.json`. GitHub Actions
-uses the same version for checks and release builds. Follow the
-[Development](README.md#development) section of the README to install, run, and
-build. [Testing](docs/testing.md) lists the prerequisites for the integration
-suites.
+The CLI is a Rust crate; `rust-toolchain.toml` pins the toolchain, and rustup
+installs it on first use. The real-Jenkins test harness is TypeScript on
+[Bun](https://bun.sh), at the version pinned in `package.json`. Follow the
+[Development](README.md#development) section of the README to install, run,
+and build. [Testing](docs/testing.md) lists the prerequisites for the
+integration suites.
 
 ## Checks
 
 Both gates must pass locally before you open a pull request:
 
 ```bash
-bun run verify
+bun run lint:rust
+bun run test
 bun run test:integration:jenkins
 ```
 
-- `verify` runs formatting, lint, types, unused-code checks, the test suite with
-  coverage, and the build. Run `bun run format` to fix formatting.
-- `test:integration:jenkins` builds `dist/jenkins-cli` and runs it against a
+- `lint:rust` runs `cargo fmt --check` and `cargo clippy` with warnings as
+  errors; `test` runs `cargo test`, bounded. If you change the TypeScript
+  harness, also run `bun run format:check`, `bun run lint`,
+  `bun run typecheck` and `bun run test:harness`.
+- `test:integration:jenkins` builds `target/release/jenkins-cli` and runs it against a
   disposable Jenkins controller. A change to Jenkins-facing behaviour must add
   or update a scenario in one of the `tests/integration/jenkins*.test.ts`
   suites. Use only the
   synthetic jobs and credentials of the disposable controller, never a real
   one.
 
-## Test isolation
+## Harness tests
 
-Run tests with `bun run test`, and follow the Bun mock rules in
-[AGENTS.md](AGENTS.md#test-isolation-bun-specific).
+Run the harness tests with `bun run test:harness`, and follow the Bun mock
+rules in [AGENTS.md](AGENTS.md#harness-tests-bun).
 
 ## Branches and pull requests
 

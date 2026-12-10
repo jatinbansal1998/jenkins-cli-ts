@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { buildSecureStoreAccount } from "../src/secure-store";
 import { keychainAccount } from "./integration/jenkins/keychain-account";
 
 const sourceWorkflowPaths = [
@@ -54,15 +53,15 @@ describe("Windows Jenkins acceptance contract", () => {
     expect(acceptance).toContain('"$secureStoreAccount.jenkins-cli"');
   });
 
-  test("the harness derives the same keychain account as the CLI", () => {
-    for (const [profile, url] of [
-      ["windows-acceptance", "http://127.0.0.1:8080"],
-      ["  ", "https://Jenkins.Example.com:443/ci//"],
-      ["team", "https://jenkins.example.com/a b/"],
-    ] as const) {
-      expect(keychainAccount(profile, url)).toBe(
-        buildSecureStoreAccount(profile, url),
-      );
+  test("the harness derives the same keychain account as the 1.x CLI", async () => {
+    // Captured from the TypeScript CLI before it was deleted; tokens stored
+    // by 1.x stay readable only while every build derives these accounts.
+    const vectors = (await Bun.file(
+      "tests/fixtures/ts-golden/keychain-accounts.json",
+    ).json()) as { profile: string; url: string; account: string }[];
+    expect(vectors.length).toBeGreaterThan(0);
+    for (const { profile, url, account } of vectors) {
+      expect(keychainAccount(profile, url)).toBe(account);
     }
   });
 });

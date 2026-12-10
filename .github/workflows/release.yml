@@ -15,7 +15,129 @@ permissions:
   contents: write
 
 jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # glibc 2.17 keeps the gnu builds running on old distributions.
+          - name: linux
+            os: ubuntu-latest
+            rust-targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+            # <cargo target>=<release asset>; asset names never change (scripts/build.ts).
+            builds: >-
+              x86_64-unknown-linux-gnu.2.17=jenkins-cli-linux-x64
+              x86_64-unknown-linux-musl=jenkins-cli-linux-x64-musl
+              aarch64-unknown-linux-gnu.2.17=jenkins-cli-linux-arm64
+              aarch64-unknown-linux-musl=jenkins-cli-linux-arm64-musl
+            zigbuild: true
+          - name: macos
+            os: macos-latest
+            rust-targets: x86_64-apple-darwin,aarch64-apple-darwin
+            builds: >-
+              x86_64-apple-darwin=jenkins-cli-darwin-x64
+              aarch64-apple-darwin=jenkins-cli-darwin-arm64
+          - name: windows
+            os: windows-latest
+            rust-targets: x86_64-pc-windows-msvc
+            builds: >-
+              x86_64-pc-windows-msvc=jenkins-cli-windows-x64.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
+        with:
+          toolchain: 1.100.1
+          targets: ${{ matrix.rust-targets }}
+
+      - uses: mlugg/setup-zig@v2
+        if: matrix.zigbuild
+
+      - uses: taiki-e/install-action@v2
+        if: matrix.zigbuild
+        with:
+          tool: cargo-zigbuild
+
+      - name: Build release binaries
+        shell: bash
+        env:
+          BUILDS: ${{ matrix.builds }}
+          ZIGBUILD: ${{ matrix.zigbuild && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for build in $BUILDS; do
+            build_target="${build%%=*}"
+            asset="${build#*=}"
+            if [ "$ZIGBUILD" = "true" ]; then
+              cargo zigbuild --release --locked --target "$build_target"
+            else
+              cargo build --release --locked --target "$build_target"
+            fi
+            # zigbuild's glibc suffix is not part of the output directory.
+            target="${build_target%.2.17}"
+            binary="target/$target/release/jenkins-cli"
+            [ -f "$binary.exe" ] && binary="$binary.exe"
+            cp "$binary" "dist/$asset"
+          done
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-binaries-${{ matrix.name }}
+          path: dist
+          if-no-files-found: error
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        # --frozen-lockfile silently resolves from package.json without bun.lock.
+        shell: bash
+        run: |
+          test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
+          bun install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
+        with:
+          toolchain: 1.100.1
+
+      - name: Install Linux keyring tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11
+
+      - name: Test with Linux Secret Service
+        env:
+          NO_COLOR: "1"
+        run: bun scripts/run-with-linux-keyring.ts -- bun run test
+
+      - name: Test the integration harness
+        env:
+          NO_COLOR: "1"
+        run: bun run test:harness
+
   release:
+    needs: [build, test]
     runs-on: ubuntu-latest
     outputs:
       tag_name: ${{ steps.resolve_release_inputs.outputs.tag_name }}
@@ -49,51 +171,14 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
-      - name: Install dependencies
-        # --frozen-lockfile silently resolves from package.json without bun.lock.
-        shell: bash
-        run: |
-          test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
-          bun install --frozen-lockfile
-
-      - name: Install secure-store tooling (libsecret + keyring)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11 strace
-
-      - name: Run tests
-        shell: bash
-        env:
-          NO_COLOR: "1"
-        run: |
-          set -o pipefail
-          mkdir -p test-artifacts
-          bun scripts/run-with-linux-keyring.ts -- bun test --isolate --only-failures --reporter=junit --reporter-outfile test-artifacts/bun-junit.xml 2>&1 | tee test-artifacts/bun-test.log
-
-      - name: Summarize test output
-        if: always()
-        shell: bash
-        run: |
-          if [ -f test-artifacts/bun-test.log ]; then
-            {
-              echo "## Bun test output (failures only)"
-              echo ""
-              echo '```text'
-              sed -n '1,240p' test-artifacts/bun-test.log
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Upload test artifacts
-        if: always()
-        uses: actions/upload-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
-          name: bun-test-artifacts
-          path: test-artifacts
-          if-no-files-found: ignore
+          pattern: release-binaries-*
+          path: dist
+          merge-multiple: true
 
-      - name: Build & package release
-        run: bun scripts/build.ts --release
+      - name: Package release
+        run: bun scripts/build.ts
 
       - name: Create Release
         uses: softprops/action-gh-release@v3
@@ -248,17 +333,17 @@ jobs:
                 throw "The Linux release validation requires an x64 runner, got $env:RUNNER_ARCH."
               }
               $assetName = "jenkins-cli-linux-x64"
-              $expectedTarget = "bun-linux-x64"
+              $expectedTarget = "linux-x64"
             }
             "macOS" {
               switch ($env:RUNNER_ARCH) {
                 "X64" {
                   $assetName = "jenkins-cli-darwin-x64"
-                  $expectedTarget = "bun-darwin-x64"
+                  $expectedTarget = "darwin-x64"
                 }
                 "ARM64" {
                   $assetName = "jenkins-cli-darwin-arm64"
-                  $expectedTarget = "bun-darwin-arm64"
+                  $expectedTarget = "darwin-arm64"
                 }
                 default {
                   throw "No macOS release asset is published for runner architecture $env:RUNNER_ARCH."
@@ -270,7 +355,7 @@ jobs:
                 throw "The Windows release validation requires an x64 runner, got $env:RUNNER_ARCH."
               }
               $assetName = "jenkins-cli-windows-x64.exe"
-              $expectedTarget = "bun-windows-x64"
+              $expectedTarget = "windows-x64"
             }
             default {
               throw "Unsupported release validation runner OS: $env:RUNNER_OS."
@@ -332,18 +417,15 @@ jobs:
             }
             $validationCliPath = $cliPath
 
-            $versionOutput = (& $cliPath --version 2>&1 | Out-String).Trim()
+            $versionOutput = (& $cliPath --version | Out-String).Trim()
             if ($LASTEXITCODE -ne 0) {
               throw "$env:ASSET_NAME --version failed with exit code $LASTEXITCODE.`n$versionOutput"
             }
             Write-Host $versionOutput
 
-            $expectedVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
-            if (-not $versionOutput.Contains($expectedVersion)) {
-              throw "Version output did not contain package version $expectedVersion."
-            }
-            if (-not $versionOutput.Contains($env:EXPECTED_TARGET)) {
-              throw "Version output did not contain build target $env:EXPECTED_TARGET."
+            $expectedVersion = (bun -e 'console.log(Bun.TOML.parse(await Bun.file("Cargo.toml").text()).package.version)')
+            if ($versionOutput -cne "$expectedVersion ($env:EXPECTED_TARGET)") {
+              throw "Version output '$versionOutput' is not '$expectedVersion ($env:EXPECTED_TARGET)'."
             }
 
             & $cliPath --help | Out-Null
@@ -359,21 +441,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $expectedVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $binaryText = [Text.Encoding]::Latin1.GetString(
-            [IO.File]::ReadAllBytes($env:JENKINS_INTEGRATION_CLI_PATH)
-          )
-          foreach ($expectedIdentity in @($expectedVersion, $env:EXPECTED_TARGET)) {
-            if (-not $binaryText.Contains($expectedIdentity)) {
-              throw "Downloaded Windows CLI does not contain expected identity '$expectedIdentity'."
-            }
-          }
-          $binaryText = $null
-
-          jenkins-cli --version
-          if ($LASTEXITCODE -ne 0) {
-            throw "$env:ASSET_NAME --version failed with exit code $LASTEXITCODE."
-          }
+          $expectedVersion = (bun -e 'console.log(Bun.TOML.parse(await Bun.file("Cargo.toml").text()).package.version)')
+          # The acceptance action checks the --version output itself.
           jenkins-cli --help
           if ($LASTEXITCODE -ne 0) {
             throw "$env:ASSET_NAME --help failed with exit code $LASTEXITCODE."
@@ -393,5 +462,5 @@ jobs:
         with:
           cli-path: ${{ steps.windows_release_asset.outputs.cli_path }}
           expected-version: ${{ steps.windows_release_asset.outputs.expected_version }}
-          expected-target: bun-windows-x64
+          expected-target: windows-x64
           tool-cache: ${{ runner.temp }}/jenkins-cli-integration-tools

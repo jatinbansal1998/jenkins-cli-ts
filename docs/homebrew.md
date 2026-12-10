@@ -1,8 +1,8 @@
 # Homebrew Distribution
 
 This project ships Homebrew using platform-specific native binaries packaged as
-tarballs. The formula installs the prebuilt `jenkins-cli` binary directly and
-does not depend on Bun on the target machine.
+tarballs. The formula installs the prebuilt `jenkins-cli` binary directly; it
+has no runtime dependencies.
 
 ## User install
 
@@ -23,8 +23,10 @@ tap via `gh repo clone` in `.github/workflows/release.yml`.
 
 ## Release flow
 
-The release workflow (`.github/workflows/release.yml`) uploads native binaries,
-Homebrew tarballs, checksums, and the generated formula for each tagged release.
+The release workflow (`.github/workflows/release.yml`) builds the native
+binaries with cargo, packages them with `scripts/build.ts`, and uploads the
+binaries, Homebrew tarballs, checksums, and the generated formula for each
+tagged release.
 
 - `jenkins-cli-<platform>.tar.gz`
 - `checksums.txt`

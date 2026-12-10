@@ -23,7 +23,7 @@ malformed output
     ]) {
       const workflow = await Bun.file(path).text();
       expect(workflow).toContain(
-        "bun scripts/run-with-linux-keyring.ts -- bun test",
+        "bun scripts/run-with-linux-keyring.ts -- bun run test",
       );
       expect(workflow).not.toContain("gnome-keyring-daemon --unlock");
       expect(workflow).not.toContain("dbus-run-session -- bash");

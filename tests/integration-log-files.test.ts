@@ -1,13 +1,14 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveUserHome } from "../src/user-home";
 import { cliLogFiles } from "./integration/jenkins/harness";
 
+const home = mkdtempSync(join(tmpdir(), "jenkins-cli-log-files-"));
 afterEach(() => setSystemTime());
+afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 test("finds both sides of UTC midnight without reading unrelated files", () => {
-  const home = resolveUserHome();
   const directory = join(home, ".config", "jenkins-cli");
   mkdirSync(directory, { recursive: true });
   const logs = ["api-2026-01-01.log", "api-2026-01-02.log"];

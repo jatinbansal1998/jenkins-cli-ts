@@ -23,27 +23,38 @@
   so; list anything bigger in your summary instead of fixing it inline.
 - If you need a paragraph to justify a workaround, the code is wrong. Fix the code.
 
-Default to using Bun instead of Node.js.
+## Layout
 
-- `bun <file>` not `node` or `ts-node`
-- `bun test` not `jest` or `vitest`
-- `bun install` not `npm install` or `yarn`
-- `bun run <script>` not `npm run`
-- `bunx` not `npx`
-- Bun auto-loads `.env` — don't use dotenv
-- `Bun.serve()` for servers — not `express`
-- `bun:sqlite`, `Bun.redis`, `Bun.sql` — not `better-sqlite3`, `ioredis`, `pg`
-- `Bun.file` over `node:fs` readFile/writeFile
-- `Bun.$\`cmd\``instead of`execa`
+- The CLI is one Rust crate at the repo root: `Cargo.toml`, `src/`, and
+  `tests/*.rs` (tests that run the built binary or the lib). The toolchain is
+  pinned by `rust-toolchain.toml`.
+- The real-Jenkins harness stays TypeScript on Bun: `tests/integration/`,
+  `scripts/*.ts` and their tests in `tests/*.test.ts`. Cargo only treats
+  top-level `tests/*.rs` as test crates, so the two share `tests/`.
+- For harness code, use Bun, not Node: `bun <file>`, `bun test`,
+  `bun install`, `bun run <script>`, `bunx`, `Bun.file` and `Bun.$`.
+
+## Rust code
+
+- Output goes through `src/output.rs` only; clippy rejects `println!`,
+  `eprintln!`, `io::stdout()` and `io::stderr()` anywhere else.
+- `tests/fixtures/ts-golden/` holds output captured from the TypeScript 1.x
+  CLI (help text, `help --json`, exit codes, config files, keychain
+  accounts). The goldens are frozen: the capture script left with the TS
+  CLI. Change one only on purpose, and say so in the PR.
+- `tests/fixtures/jenkins-recorded/` holds responses recorded from the
+  disposable controller by `tests/integration/jenkins-recordings.test.ts`
+  (`JENKINS_RECORD_FIXTURES=1` rewrites them). Never hand-edit a recording.
 
 ## Jenkins API writes
 
 - Never transport-retry a non-idempotent POST. Triggering a build or creating
   an item commits on the server even when the response is lost in transit, so
   a retry double-commits (two builds) or misreports success as a duplicate-name
-  error. Pass `transportRetries: 0` to `sendPostWithCrumbRetry` for these.
-- Idempotent writes (cancel queue item, stop build) may keep the transport
-  retry. The crumb retry on 403 is always safe: a 403 means Jenkins rejected
+  error. Send these with `WriteKind::NonIdempotent` (`src/jenkins/http.rs`),
+  which never retries.
+- Idempotent writes (cancel queue item, stop build, config.xml) use
+  `WriteKind::Idempotent` and keep the transport retry. The crumb retry on 403 is always safe: a 403 means Jenkins rejected
   the request, so nothing was committed.
 - When a write's response does not name what it created (a replay, or a
   build trigger without a queue `Location`), find the result by baselines
@@ -56,27 +67,30 @@ Default to using Bun instead of Node.js.
 
 After making all changes, always ask to run:
 
-- `bun run format`
-- `bun run lint`
-- `bun run typecheck`
-- `bun test` (targeted or full)
-- `bun run build` if the change affects compilation
+- `bun run lint:rust` (`cargo fmt --check` and
+  `cargo clippy --all-targets -- -D warnings`)
+- `bun run test` (`cargo test`, bounded)
+- `bun run format`, `bun run lint`, `bun run typecheck` and
+  `bun run test:harness` when you touch the TypeScript harness
+- `bun run build` (`cargo build --release`) if the change affects the binary
 
 Report any failures — do not claim work is validated if these fail.
 
 ## Bounded test runs
 
-- Run tests through the package scripts (`bun run test`, `bun run test:mutation`,
-  `bun run test:integration:jenkins`, ...). They go through
+- Run tests through the package scripts (`bun run test`,
+  `bun run test:harness`, `bun run test:integration:jenkins`,
+  `bun run test:mutation:jenkins`, ...). They go through
   `scripts/run-bounded.ts`, which stops the run after a time limit and, on
   Linux with a systemd user session, caps its memory with swap off. A bare
-  `bun test` or `bun scripts/test-jenkins-integration.ts` has neither.
+  `cargo test`, `bun test` or `bun scripts/test-jenkins-integration.ts` has
+  neither.
 - Any loop that runs tests, mutation testing included, must wrap each run in
-  a timeout. Use `bun scripts/run-bounded.ts --minutes 2 --memory 3G -- bun test
-  --isolate tests/build.test.ts`, which works on every platform and also caps
-  memory, or GNU `timeout -k 10s 120s bun run test tests/build.test.ts`.
-  Bun's per-test timeout is not enough: a test stuck in a loop of resolved
-  promises never yields to the timer that enforces it.
+  a timeout. Use `bun scripts/run-bounded.ts --minutes 5 --memory 4G -- cargo
+  test --test cli_cases`, which works on every platform and also caps memory,
+  or GNU `timeout -k 10s 300s cargo test --test cli_cases`. A per-test timeout
+  is not enough: a test stuck in a loop never yields to the timer that
+  enforces it.
 - Nothing may be left running in the background. Let each run finish or kill
   it before starting the next. After killing an integration run, check
   `docker ps` for a leftover `jenkins-cli-integration-*` container.
@@ -101,7 +115,7 @@ both correctness and wall-clock time:
   against build numbers read inside the scenario itself.
 
 - Run `bun run test:integration:jenkins`; it must build and exercise
-  `dist/jenkins-cli` against the disposable `jenkins/jenkins:lts-jdk21`
+  `target/release/jenkins-cli` against the disposable `jenkins/jenkins:lts-jdk21`
   controller. Unit tests or a successful compile are not substitutes.
   `--shard <n>` runs one shard for a faster loop; run every shard before
   publishing.
@@ -112,43 +126,14 @@ both correctness and wall-clock time:
 - Report the local integration result and the exact GitHub Actions run when
   changes are published.
 
-## Test isolation (Bun-specific)
+## Harness tests (Bun)
 
-Run the suite with `bun run test`, which passes `--isolate` so every file gets a
-fresh global object and module registry. CI passes the same flag. A bare
-`bun test` shares one process across every file, so mocks leak between them
-and results diverge from CI. `bunfig.toml` cannot set this; it is a flag only.
+Run them with `bun run test:harness`, which passes `--isolate` so every file
+gets a fresh global object and module registry. A bare `bun test` shares one
+process across every file, so mocks leak between them.
 
-**Within a file, mocks and spies are still shared across tests.**
-
-- `mock.module` mutates the module object in place and `mock.restore()` does not
-  revert it, so avoid `mock.restore()` in `afterEach`; it wipes every other mock
-  and spy registered in the same file. Use `afterAll` if cleanup is needed.
+- `mock.module` mutates the module object in place and `mock.restore()` does
+  not revert it, so avoid `mock.restore()` in `afterEach`. Use `afterAll` if
+  cleanup is needed.
 - Recreate `spyOn` spies in `beforeEach`, not at module level, and call
   `mockRestore()` in `afterEach`.
-
-**Live namespace references become mocks after `mock.module` runs.**
-
-- Capture real functions with `.bind()` before calling `mock.module`, e.g.
-  `const realRm = realFsPromises.rm.bind(realFsPromises)`.
-
-**Tests that assert on ANSI escape codes must force color.**
-
-- `util.styleText` strips styling when stdout is not a TTY, which it never is
-  under the test runner. Call `forceColorForFile()` from
-  `tests/helpers.force-color.ts`.
-
-## Rust port (in progress)
-
-The Rust rewrite lives in `rust/` (one crate, toolchain pinned by the root
-`rust-toolchain.toml`). Nothing in `rust/` ships until the cutover PR; the TS
-CLI in `src/` stays the released product until then.
-
-- Validate with `bun run lint:rust` (`cargo fmt --check` and
-  `cargo clippy --all-targets -- -D warnings`) and `bun run test:rust`, which
-  runs `cargo test` bounded like the Bun suites.
-- Output goes through `rust/src/output.rs` only; clippy rejects `println!`,
-  `eprintln!`, `io::stdout()` and `io::stderr()` anywhere else.
-- `rust/tests/fixtures/ts-golden/` holds output captured from the TS CLI by
-  `capture.sh`, which runs on Linux only. Help text and `help --json` must
-  match it exactly; recapture when a TS help string changes.

@@ -5,12 +5,12 @@
 [![CodeQL](https://github.com/jatinbansal1998/jenkins-cli/actions/workflows/codeql.yml/badge.svg)](https://github.com/jatinbansal1998/jenkins-cli/actions/workflows/codeql.yml)
 [![stable](https://img.shields.io/github/v/release/jatinbansal1998/jenkins-cli?color=blue&label=stable)](https://github.com/jatinbansal1998/jenkins-cli/releases/latest)
 [![prerelease](https://img.shields.io/github/v/release/jatinbansal1998/jenkins-cli?include_prereleases&color=orange&label=prerelease)](https://github.com/jatinbansal1998/jenkins-cli/releases)
-[![built with Bun](https://img.shields.io/badge/built%20with-Bun-F9F1E5?logo=bun&logoColor=000)](https://bun.sh)
+[![built with Rust](https://img.shields.io/badge/built%20with-Rust-000000?logo=rust)](https://www.rust-lang.org)
 [![License: MIT](https://img.shields.io/github/license/jatinbansal1998/jenkins-cli?color=green)](LICENSE)
 
 Build jobs, stream logs, inspect results, and manage multiple Jenkins profiles
 from your terminal. Interactive job search and menus for daily use; JSON output
-for scripts and agents. Ships as a native executable. No Java or Bun required.
+for scripts and agents. Ships as a single native executable. No Java or other runtime required.
 
 ![Jenkins CLI demo](docs/media/jenkins-cli-demo.gif)
 
@@ -269,7 +269,7 @@ when it skips the interactive job menu (with `--non-interactive`, `--quiet`,
 `--build`, or `--build-url`).
 
 The full list of error codes and their exit codes is in
-[`src/error-codes.ts`](src/error-codes.ts).
+[`src/error.rs`](src/error.rs) (`ErrorCode::exit_code`).
 
 ## Diagnostics and privacy
 
@@ -283,23 +283,24 @@ checks contact GitHub.
 
 ## Development
 
-Use [Bun](https://bun.sh), or open the repository in its dev container:
+The CLI is written in Rust; rustup installs the toolchain pinned in
+`rust-toolchain.toml`. The real-Jenkins test harness runs on
+[Bun](https://bun.sh). Or open the repository in its dev container:
 
 ```bash
 bun install
-bun run dev
-bun run verify
+cargo run -- --help
+bun run lint:rust
+bun run test
 bun run test:integration:jenkins
 ```
 
-`verify` checks formatting, lint, types, unused code, test coverage, and the build.
-The integration suite separately exercises the compiled CLI against disposable
-Jenkins. See [Testing](docs/testing.md) for prerequisites and focused suites.
+`lint:rust` checks formatting and clippy lints, and `test` runs `cargo test`.
+The integration suite builds the release binary and exercises it against a
+disposable Jenkins. See [Testing](docs/testing.md) for prerequisites and
+focused suites.
 
 See [Contributing](CONTRIBUTING.md) before opening a pull request, and
 [Security](SECURITY.md) to report a vulnerability privately.
 
-- [Build flow](docs/flow/build-flow.md)
-- [Prompt system](docs/flow/prompt-system.md)
-- [Interactive state diagrams](docs/tui-state-diagrams.md)
 - [Homebrew publishing](docs/homebrew.md)

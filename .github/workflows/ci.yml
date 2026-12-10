@@ -12,7 +12,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.classify.outputs.code }}
-      readme: ${{ steps.classify.outputs.readme }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -29,29 +28,23 @@ jobs:
           set -euo pipefail
           if ! changed="$(git diff --name-only "$BASE_SHA" HEAD)"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
-            echo "readme=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           printf "%s\n" "$changed"
           code=false
-          readme=false
           while IFS= read -r file; do
             case "$file" in
               "") ;;
-              # tests/error-codes.test.ts checks the README.
-              README.md) readme=true ;;
-              # The Rust port's docs and fixtures are inputs to its tests.
-              rust/*) code=true ;;
               docs/* | assets/* | .github/ISSUE_TEMPLATE/* | *.md) ;;
               *) code=true ;;
             esac
           done <<< "$changed"
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "readme=$readme" >> "$GITHUB_OUTPUT"
 
   quality:
     name: Lint and typecheck
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -66,36 +59,62 @@ jobs:
           test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
           bun install --frozen-lockfile
 
-      - name: Lint
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
+        with:
+          toolchain: 1.100.1
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check Rust formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete
+
+      - name: Unused Rust dependencies
+        run: cargo machete
+
+      # The TypeScript left in the repo is the Jenkins integration harness.
+      - name: Lint harness
         run: bun run lint
 
-      - name: Check formatting
+      - name: Check harness formatting
         run: bun run format:check
+
+      - name: Typecheck harness
+        run: bun run typecheck
 
       # Offline: only relative links and anchors, so external sites cannot flake CI.
       - name: Check markdown links
         uses: lycheeverse/lychee-action@v2
         with:
-          args: --offline --include-fragments --no-progress --exclude-path node_modules './**/*.md'
-
-      - name: Typecheck
-        run: bun run typecheck
-
-      - name: Knip (unused code and dependencies)
-        run: bun run knip
+          args: --offline --include-fragments --no-progress --exclude-path node_modules --exclude-path target './**/*.md'
 
   test:
     name: Test (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.readme == 'true'
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: macos-latest
+            target: darwin-arm64
+          - os: windows-latest
+            target: windows-x64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: oven-sh/setup-bun@v2
 
@@ -106,152 +125,54 @@ jobs:
           test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
           bun install --frozen-lockfile
 
-      - name: Install secure-store tooling (libsecret + keyring)
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
+        with:
+          toolchain: 1.100.1
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # quality lints on Linux only; this covers each OS's keychain code.
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Install Linux keyring tooling
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11 strace
+          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11
 
-      - name: Configure unlocked test keychain
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          TEST_KEYCHAIN="$RUNNER_TEMP/jenkins-cli-ci.keychain-db"
-          security create-keychain -p "jenkins-cli-ci" "$TEST_KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$TEST_KEYCHAIN"
-          security unlock-keychain -p "jenkins-cli-ci" "$TEST_KEYCHAIN"
-          security list-keychains -d user -s "$TEST_KEYCHAIN"
-          security default-keychain -d user -s "$TEST_KEYCHAIN"
-          # Each isolated test HOME configures this as its default keychain.
-          echo "JENKINS_CLI_TEST_KEYCHAIN=$TEST_KEYCHAIN" >> "$GITHUB_ENV"
-
-      - name: Build and install CLI
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bun run build
-          mkdir -p "$RUNNER_TEMP/jenkins-cli-bin"
-          cp dist/jenkins-cli "$RUNNER_TEMP/jenkins-cli-bin/jenkins-cli"
-          chmod +x "$RUNNER_TEMP/jenkins-cli-bin/jenkins-cli"
-          echo "$RUNNER_TEMP/jenkins-cli-bin" >> "$GITHUB_PATH"
-
-      - name: Build and install CLI on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          bun run build
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\jenkins-cli-bin" | Out-Null
-          Copy-Item "dist\jenkins-cli.exe" "$env:RUNNER_TEMP\jenkins-cli-bin\jenkins-cli.exe"
-          "$env:RUNNER_TEMP\jenkins-cli-bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: Validate installed CLI version
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          EXPECTED_VERSION="$(bun -e 'console.log((await Bun.file("package.json").json()).version)')"
-          INSTALLED_VERSION="$(jenkins-cli --version)"
-          echo "$INSTALLED_VERSION"
-          grep -F "$EXPECTED_VERSION" <<< "$INSTALLED_VERSION"
-          case "$RUNNER_OS" in
-            Linux) EXPECTED_TARGET="bun-linux-" ;;
-            macOS) EXPECTED_TARGET="bun-darwin-" ;;
-            *) echo "Unsupported runner OS: $RUNNER_OS" >&2; exit 1 ;;
-          esac
-          grep -F "$EXPECTED_TARGET" <<< "$INSTALLED_VERSION"
-
-      - name: Validate installed CLI version on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $expectedVersion = bun -e 'console.log((await Bun.file("package.json").json()).version)'
-          $installedCli = (Get-Command jenkins-cli -ErrorAction Stop).Path
-          $binaryText = [Text.Encoding]::Latin1.GetString(
-            [IO.File]::ReadAllBytes($installedCli)
-          )
-          foreach ($expectedIdentity in @($expectedVersion, "bun-win32-x64")) {
-            if (-not $binaryText.Contains($expectedIdentity)) {
-              throw "Installed CLI does not contain expected identity '$expectedIdentity'."
-            }
-          }
-          $binaryText = $null
-
-          jenkins-cli --version
-          if ($LASTEXITCODE -ne 0) {
-            throw "Installed CLI --version failed with exit code $LASTEXITCODE."
-          }
-          jenkins-cli --help
-          if ($LASTEXITCODE -ne 0) {
-            throw "Installed CLI --help failed with exit code $LASTEXITCODE."
-          }
-
-      - name: Run tests (capture failures)
+      - name: Test with Linux Secret Service
         if: runner.os == 'Linux'
-        shell: bash
         env:
           NO_COLOR: "1"
-        run: |
-          set -o pipefail
-          mkdir -p test-artifacts
-          bun scripts/run-with-linux-keyring.ts -- bun test --isolate --only-failures --coverage-reporter=text --coverage-reporter=lcov --reporter=junit --reporter-outfile test-artifacts/bun-junit.xml 2>&1 | tee test-artifacts/bun-test.log
+        run: bun scripts/run-with-linux-keyring.ts -- bun run test
 
-      - name: Run tests with macOS Keychain (capture failures)
-        if: runner.os == 'macOS'
-        shell: bash
+      - name: Test
+        if: runner.os != 'Linux'
         env:
           NO_COLOR: "1"
-          REQUIRE_KEYCHAIN_INTEGRATION: "1"
-        run: |
-          set -o pipefail
-          mkdir -p test-artifacts
-          bun test --isolate --only-failures --reporter=junit --reporter-outfile test-artifacts/bun-junit.xml 2>&1 | tee test-artifacts/bun-test.log
+        run: bun run test
 
-      - name: Run tests with Windows Credential Manager (capture failures)
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Test the integration harness
         env:
           NO_COLOR: "1"
-          REQUIRE_KEYCHAIN_INTEGRATION: "1"
-        run: |
-          New-Item -ItemType Directory -Force -Path test-artifacts | Out-Null
+        run: bun run test:harness
 
-          bun test `
-            --isolate `
-            --only-failures `
-            --timeout 10000 `
-            --path-ignore-patterns="**/compiled-cli.test.ts" `
-            --reporter=junit `
-            --reporter-outfile test-artifacts\bun-junit.xml 2>&1 |
-            Tee-Object -FilePath test-artifacts\bun-test.log
-          exit $LASTEXITCODE
-
-      - name: Summarize test output
-        if: always()
+      - name: Validate the release binary's version
         shell: bash
+        env:
+          EXPECTED_TARGET: ${{ matrix.target }}
         run: |
-          if [ -f test-artifacts/bun-test.log ]; then
-            {
-              echo "## Bun test output (failures only)"
-              echo ""
-              echo '```text'
-              sed -n '1,240p' test-artifacts/bun-test.log
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Upload test artifacts
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: bun-test-artifacts-${{ matrix.os }}
-          path: |
-            test-artifacts
-            coverage
-          if-no-files-found: ignore
+          set -euo pipefail
+          cargo build --release --locked
+          expected_version="$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')"
+          binary=target/release/jenkins-cli
+          [ -f "$binary.exe" ] && binary="$binary.exe"
+          installed="$("$binary" --version)"
+          echo "$installed"
+          [ "$installed" = "$expected_version ($EXPECTED_TARGET)" ]
+          "$binary" --help > /dev/null
 
   jenkins-integration:
     name: Jenkins integration (${{ matrix.os }}${{ matrix.shard && format(' shard {0}', matrix.shard) || '' }})
@@ -278,11 +199,18 @@ jobs:
             test-script: test:integration:jenkins
           - os: windows-latest
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # The mutation leg rebuilds the CLI once per canary.
+    timeout-minutes: ${{ matrix.test-script == 'test:mutation:jenkins' && 60 || 40 }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: oven-sh/setup-bun@v2
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
+        with:
+          toolchain: 1.100.1
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Set up Java for native Jenkins
         if: runner.os == 'macOS' || runner.os == 'Windows'
@@ -340,12 +268,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          bun run build
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE." }
           $cliDirectory = Join-Path $env:RUNNER_TEMP "jenkins-cli-source-acceptance"
           New-Item -ItemType Directory -Force -Path $cliDirectory | Out-Null
           $cliPath = Join-Path $cliDirectory "jenkins-cli.exe"
-          Copy-Item -LiteralPath "dist\jenkins-cli.exe" -Destination $cliPath
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          Copy-Item -LiteralPath "target\release\jenkins-cli.exe" -Destination $cliPath
+          $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
           $cliDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "WINDOWS_JENKINS_CLI_PATH=$cliPath" >> $env:GITHUB_ENV
           "WINDOWS_EXPECTED_VERSION=$version" >> $env:GITHUB_ENV
@@ -371,7 +300,7 @@ jobs:
         with:
           cli-path: ${{ steps.windows_cli.outputs.cli_path }}
           expected-version: ${{ steps.windows_cli.outputs.expected_version }}
-          expected-target: bun-win32-x64
+          expected-target: windows-x64
           tool-cache: ${{ runner.temp }}/jenkins-cli-integration-tools
 
       - name: Upload Jenkins fault and connection reports
@@ -382,81 +311,8 @@ jobs:
           path: test-artifacts
           if-no-files-found: ignore
 
-  # Rust port (in progress). The crate in rust/ ships nothing until the
-  # cutover PR; these jobs keep it building and tested on every platform.
-  rust-quality:
-    name: Rust lint
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: rust
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
-        with:
-          toolchain: 1.100.1
-          components: clippy, rustfmt
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-
-      - name: Check formatting
-        run: cargo fmt --check
-
-      - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-machete
-
-      - name: Unused dependencies
-        run: cargo machete
-
-  rust-test:
-    name: Rust test (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@v2
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
-        with:
-          toolchain: 1.100.1
-          components: clippy
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-
-      # rust-quality lints on Linux only; this covers each OS's keychain code.
-      - name: Clippy
-        run: cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings
-
-      - name: Test
-        env:
-          NO_COLOR: "1"
-        run: bun run test:rust
-
-  rust-cross-build:
-    name: Rust build (${{ matrix.name }})
+  cross-build:
+    name: Release build (${{ matrix.name }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     strategy:
@@ -491,7 +347,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust
           key: ${{ matrix.name }}
 
       - uses: mlugg/setup-zig@v2
@@ -510,89 +365,23 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "## Rust release binaries (${{ matrix.name }})"
+            echo "## Release binaries (${{ matrix.name }})"
             echo ""
             echo "| Target | Size (bytes) |"
             echo "| --- | ---: |"
           } >> "$GITHUB_STEP_SUMMARY"
           for build_target in $BUILD_TARGETS; do
             if [ "$ZIGBUILD" = "true" ]; then
-              cargo zigbuild --manifest-path rust/Cargo.toml --release --locked --target "$build_target"
+              cargo zigbuild --release --locked --target "$build_target"
             else
-              cargo build --manifest-path rust/Cargo.toml --release --locked --target "$build_target"
+              cargo build --release --locked --target "$build_target"
             fi
             # zigbuild's glibc suffix is not part of the output directory.
             target="${build_target%.2.17}"
-            binary="rust/target/$target/release/jenkins-cli"
+            binary="target/$target/release/jenkins-cli"
             [ -f "$binary.exe" ] && binary="$binary.exe"
             echo "| $target | $(wc -c < "$binary" | tr -d ' ') |" >> "$GITHUB_STEP_SUMMARY"
           done
-
-  jenkins-integration-rust:
-    name: Jenkins integration, Rust binary (shard ${{ matrix.shard }})
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@v2
-
-      - name: Install dependencies
-        shell: bash
-        run: |
-          test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
-          bun install --frozen-lockfile
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
-        with:
-          toolchain: 1.100.1
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-
-      - name: Install Linux keyring tooling
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11 util-linux strace
-
-      - name: Build Rust release binary
-        run: cargo build --manifest-path rust/Cargo.toml --release --locked
-
-      # Most scenarios fail until their commands are ported; this records how
-      # many pass. Remove continue-on-error in the cutover PR (PR 3) of the
-      # Rust port. Added 2026-12-10.
-      - name: Run Jenkins integration shard against the Rust binary
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -o pipefail
-          mkdir -p test-artifacts
-          JENKINS_INTEGRATION_CLI_PATH="$PWD/rust/target/release/jenkins-cli" \
-            bun run test:integration:jenkins --shard "${{ matrix.shard }}" --keep-going 2>&1 |
-            tee test-artifacts/rust-integration.log
-
-      - name: Summarize pass and fail counts
-        if: always()
-        shell: bash
-        run: |
-          log=test-artifacts/rust-integration.log
-          pass="$(grep -cE '^\(pass\)' "$log" || true)"
-          fail="$(grep -cE '^\(fail\)' "$log" || true)"
-          {
-            echo "## Rust binary against Jenkins (shard ${{ matrix.shard }})"
-            echo ""
-            echo "- Passed: ${pass:-0}"
-            echo "- Failed: ${fail:-0}"
-          } >> "$GITHUB_STEP_SUMMARY"
 
   # Tokens saved by the released 1.x CLI must stay readable after the upgrade.
   keychain-handoff:
@@ -625,8 +414,6 @@ jobs:
           toolchain: 1.100.1
 
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
 
       - name: Download jenkins-cli 1.1.1
         shell: bash
@@ -658,13 +445,13 @@ jobs:
           security default-keychain -d user -s "$TEST_KEYCHAIN"
 
       - name: Build the handoff test
-        run: cargo test --manifest-path rust/Cargo.toml --locked --test keychain_handoff --no-run
+        run: cargo test --locked --test keychain_handoff --no-run
 
       - name: Store with 1.1.1, read with the Rust build (Linux)
         if: runner.os == 'Linux'
-        run: bun scripts/run-with-linux-keyring.ts -- bash rust/tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
+        run: bun scripts/run-with-linux-keyring.ts -- bash tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
 
       - name: Store with 1.1.1, read with the Rust build
         if: runner.os != 'Linux'
         shell: bash
-        run: bash rust/tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
+        run: bash tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
