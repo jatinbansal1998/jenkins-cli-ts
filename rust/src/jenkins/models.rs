@@ -619,6 +619,19 @@ pub enum ParameterType {
     Unknown,
 }
 
+impl ParameterType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ParameterType::String => "string",
+            ParameterType::Text => "text",
+            ParameterType::Boolean => "boolean",
+            ParameterType::Choice => "choice",
+            ParameterType::Password => "password",
+            ParameterType::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum ParameterDefault {

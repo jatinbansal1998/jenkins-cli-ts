@@ -16,5 +16,6 @@ pub mod output;
 pub mod process;
 pub mod secret;
 pub mod session;
+pub mod targets;
 pub mod update;
 pub mod util;

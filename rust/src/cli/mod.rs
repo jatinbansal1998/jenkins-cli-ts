@@ -168,16 +168,43 @@ async fn dispatch(
             vec![],
         ));
     }
-    run_command(&cli, &command_name, ctx).await
+    run_command(&cli, &command_name, args, ctx).await
 }
 
 /// Runs the parsed command. Commands not yet ported keep the stub error,
 /// removed command by command (plan: PR 2b onwards).
-async fn run_command(cli: &Cli, command_name: &str, ctx: &Context) -> Result<(), CliError> {
+async fn run_command(
+    cli: &Cli,
+    command_name: &str,
+    args: &[String],
+    ctx: &Context,
+) -> Result<(), CliError> {
     match &cli.command {
         Some(Command::Auth { command }) => {
             crate::commands::auth::run(ctx, &cli.global, command).await
         }
+        None => crate::commands::list::run(ctx, &cli.global, &cli.list).await,
+        Some(Command::List(list)) => {
+            crate::commands::list::run(ctx, &cli.global, &list.options).await
+        }
+        Some(Command::Status(status)) => {
+            crate::commands::status::run(ctx, &cli.global, status).await
+        }
+        Some(Command::History(history)) => {
+            crate::commands::history::run(ctx, &cli.global, history).await
+        }
+        Some(Command::Params(params)) => {
+            crate::commands::params::run(ctx, &cli.global, params).await
+        }
+        Some(Command::Config(config)) => {
+            let apply_count = args
+                .iter()
+                .filter(|arg| *arg == "--apply" || arg.starts_with("--apply="))
+                .count();
+            crate::commands::config::run(ctx, &cli.global, config, apply_count).await
+        }
+        Some(Command::Queue(queue)) => crate::commands::queue::run(ctx, &cli.global, queue).await,
+        Some(Command::Nodes(nodes)) => crate::commands::nodes::run(ctx, &cli.global, nodes).await,
         Some(Command::RefreshJobCache) => crate::commands::refresh_job_cache::run(ctx).await,
         Some(Command::Update(update_args)) => {
             run_update_command(ctx, update_args, cli.global.json).await
