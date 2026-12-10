@@ -1,0 +1,175 @@
+//! Startup, parsing and error reporting, ported from `src/index.ts`.
+
+pub mod args;
+pub mod commands;
+pub mod help;
+pub mod layout;
+pub mod startup;
+pub mod usage;
+
+use chrono::Utc;
+use clap::{CommandFactory, FromArgMatches};
+
+use crate::config::file::read_config;
+use crate::config::resolve::debug_default;
+use crate::context::Context;
+use crate::error::{CliError, ErrorCode};
+use crate::output::{self, JsonErrorBody, JsonLogEvent};
+use commands::Cli;
+use help::{HelpContext, command_path_supports_json, help_catalog, render_full_help, render_help};
+use startup::StartupFlags;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The release asset name for this build (`linux-x64-musl`, `darwin-arm64`),
+/// so `--version` says which binary is installed.
+pub fn build_target() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    let libc = if cfg!(target_env = "musl") {
+        "-musl"
+    } else {
+        ""
+    };
+    format!("{os}-{arch}{libc}")
+}
+
+/// Runs one invocation and returns its exit code. `args` excludes the
+/// program name.
+pub async fn run(args: &[String], ctx: &Context) -> u8 {
+    let startup = StartupFlags::scan(args);
+    match execute(args, &startup, ctx).await {
+        Ok(()) => 0,
+        Err(error) => {
+            report_error(&error, &startup, ctx);
+            error.exit_code()
+        }
+    }
+}
+
+async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Result<(), CliError> {
+    if startup.quiet && (startup.json || startup.jsonl) {
+        return Err(CliError::usage(
+            "--quiet cannot be combined with --json or --jsonl.",
+            vec!["Drop --quiet; structured output already keeps stdout parseable.".to_string()],
+        ));
+    }
+    let help_ctx = help_context(ctx);
+    let is_help_command = startup
+        .positionals
+        .first()
+        .is_some_and(|first| first == "help");
+    if is_help_command && startup.jsonl {
+        return Err(CliError::usage(
+            "'help' does not support --jsonl output.",
+            vec![],
+        ));
+    }
+    if is_help_command && startup.json {
+        output::write_stdout_always(&output::json_success_line("help", &help_catalog(&help_ctx)));
+        return Ok(());
+    }
+    if is_help_command && startup.full {
+        output::write_stdout_always(&format!("{}\n", render_full_help(&help_ctx)));
+        return Ok(());
+    }
+    // Help was explicitly asked for, so --quiet only silences what follows.
+    output::set_quiet(startup.quiet);
+    output::set_color(ctx.env.color_enabled(startup.no_color, ctx.stdout_is_tty));
+
+    // yargs answers --help and --version before it validates anything else.
+    if startup.help || is_help_command {
+        let path = help_path(&startup.positionals);
+        output::write_stdout_always(&format!("{}\n", render_help(&path, &help_ctx)));
+        return Ok(());
+    }
+    if startup.version {
+        output::write_stdout_always(&format!("{VERSION} ({})\n", build_target()));
+        return Ok(());
+    }
+
+    let root = Cli::command();
+    let argv = std::iter::once("jenkins-cli".to_string()).chain(args.iter().cloned());
+    let cli = root
+        .clone()
+        .try_get_matches_from(argv)
+        .and_then(|matches| Cli::from_arg_matches(&matches))
+        .map_err(|error| usage::usage_error(&error, &root, args))?;
+
+    let debug = match cli.global.debug() {
+        Some(debug) => debug,
+        None => debug_default(&ctx.env, || read_config(&ctx.paths.config_file()))?,
+    };
+    ctx.logger.set_debug(debug);
+
+    // No command runs `list`, as the yargs default command did.
+    let path = cli
+        .command
+        .as_ref()
+        .map(|command| command.path())
+        .unwrap_or_else(|| vec!["list"]);
+    let command_name = path.join(" ");
+    if cli.global.json && !command_path_supports_json(&path) {
+        return Err(CliError::usage(
+            format!("'{command_name}' does not support --json output."),
+            vec![],
+        ));
+    }
+    // Removed command by command as each is ported (plan: PR 2 onwards).
+    Err(CliError::new(
+        ErrorCode::UnexpectedError,
+        format!("'{command_name}' is not ported to Rust yet."),
+        vec![],
+    ))
+}
+
+/// The command whose help to show: the leading positionals that name a
+/// command, as yargs resolves them; an unknown word falls back to the root.
+fn help_path(positionals: &[String]) -> Vec<&str> {
+    let root = Cli::command();
+    let mut current = &root;
+    let mut path = Vec::new();
+    for word in positionals {
+        match current.find_subcommand(word) {
+            Some(sub) => {
+                current = sub;
+                path.push(word.as_str());
+            }
+            None => break,
+        }
+    }
+    path
+}
+
+fn help_context(ctx: &Context) -> HelpContext {
+    HelpContext {
+        script_name: "jenkins-cli".to_string(),
+        version: VERSION.to_string(),
+        config_dir: ctx.paths.config_dir.display().to_string(),
+        cache_dir: ctx.paths.cache_dir.display().to_string(),
+        // yargs wraps at the terminal width, at most 80, and at 80 off a terminal.
+        width: ctx.terminal_columns.map_or(80, |columns| columns.min(80)) as i64,
+    }
+}
+
+/// The error format follows the raw `--json`/`--jsonl` flags, so even an
+/// argument the parser rejected is reported in the format the caller reads.
+fn report_error(error: &CliError, startup: &StartupFlags, ctx: &Context) {
+    ctx.logger.log_cli_error(error, Utc::now());
+    if startup.json {
+        output::emit_json_error(error);
+    } else if startup.jsonl {
+        output::emit_json_log_event(&JsonLogEvent::Error {
+            error: JsonErrorBody::from_error(error),
+        });
+    } else {
+        output::print_cli_error(error);
+    }
+}

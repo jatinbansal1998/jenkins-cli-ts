@@ -1,0 +1,47 @@
+[
+  {
+    "profile": "default",
+    "url": "https://jenkins.example.com",
+    "account": "v1.vPEMMXcaUy1Y2tLySwCscruOppdWfYQAoKefbTetkzw"
+  },
+  {
+    "profile": "work",
+    "url": "https://jenkins.example.com/",
+    "account": "v1.Gy7G-2SPQsWIIM7vfB67tMRiMpCkDYnxJ_19Q0gcTlE"
+  },
+  {
+    "profile": "",
+    "url": "https://jenkins.example.com/jenkins/",
+    "account": "v1.LZgjd4J8-n8tVID4CeZhJR6kOAF0vJJa4Pr2XZ3aqO4"
+  },
+  {
+    "profile": "  spaced  ",
+    "url": "http://localhost:8080",
+    "account": "v1.zUbiK2e1Wc_pHEQjyvl7hDr3Avd7-KhP8f-P7C_006U"
+  },
+  {
+    "profile": "prod \"quoted\" \\ back",
+    "url": "https://ci.example.com/a/b?x=1",
+    "account": "v1.bFJfLcKXb9sUKG5Y8bT5a2UVOW9bATDhgHBm_BPjcq8"
+  },
+  {
+    "profile": "ünïcödé-プロファイル",
+    "url": "https://JENKINS.Example.COM:443/path//",
+    "account": "v1.OY1ua0DcDeRPYFOvp2VQO4ktqW5CZjPBZb6AEJ0WjSc"
+  },
+  {
+    "profile": "emoji 🚀",
+    "url": "https://jenkins.example.com:8443/ci",
+    "account": "v1.HmWyG9y7JsDNa6LYptPXF1RspV-rC4nwVwiI7KoXHMc"
+  },
+  {
+    "profile": "tab\tand\nnewline",
+    "url": "https://user@jenkins.example.com/",
+    "account": "v1.zvO1kHdbiwV-6c3FibYE_vWdTGBoDN8lRYG4AKJUai4"
+  },
+  {
+    "profile": "ctl\u0001\u001f",
+    "url": "https://bücher.example/jenkins",
+    "account": "v1.NlybR5JgkBBrIGNZCZNuP_j6VkooMWD50t9J6Fgg1Kk"
+  }
+]

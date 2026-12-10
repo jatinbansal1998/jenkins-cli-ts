@@ -1,0 +1,11 @@
+{
+  "JENKINS_URL": "https://jenkins.example.com/",
+  "accountName": "legacy-user",
+  "apiToken": "legacy-token",
+  "jenkinsBranchParam": "GIT_BRANCH",
+  "JENKINS_USE_CRUMB": false,
+  "folderDepth": 4.7,
+  "timeoutMs": 30000,
+  "retries": 0,
+  "JENKINS_DEBUG": "1"
+}

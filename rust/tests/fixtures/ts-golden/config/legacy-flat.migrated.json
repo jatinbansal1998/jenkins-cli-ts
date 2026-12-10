@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "profiles": {
+    "default": {
+      "jenkinsUrl": "https://jenkins.example.com/",
+      "jenkinsUser": "legacy-user",
+      "jenkinsApiToken": "legacy-token",
+      "branchParam": "GIT_BRANCH",
+      "useCrumb": false,
+      "folderDepth": 4,
+      "timeoutMs": 30000,
+      "retries": 0
+    }
+  },
+  "defaultProfile": "default",
+  "debug": true
+}
