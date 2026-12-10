@@ -88,7 +88,7 @@ const mutations: Mutation[] = network
         name: "downloads artifacts without authentication",
         file: "src/jenkins/client.rs",
         original:
-          'let context = format!("download artifact {relative_path}");\n        let headers = vec![("Authorization".to_string(), self.authorization()?)];',
+          'let context = format!("download artifact {relative_path}");\n        let headers = vec![("Authorization".to_string(), self.http.authorization()?)];',
         replacement:
           'let context = format!("download artifact {relative_path}");\n        let headers: Vec<(String, String)> = Vec::new();',
       },
