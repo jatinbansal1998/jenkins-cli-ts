@@ -6,6 +6,8 @@ pub mod cli;
 pub mod config;
 pub mod context;
 pub mod error;
+pub mod format;
+pub mod jenkins;
 pub mod logger;
 pub mod notify;
 pub mod output;

@@ -52,6 +52,9 @@ pub struct EnvSnapshot {
     pub ts_keyring_backend: Option<String>,
     pub dbus_session_bus_address: Option<String>,
     pub xdg_runtime_dir: Option<String>,
+    /// Extra CA bundles trusted on top of the OS store (plan R4).
+    pub ssl_cert_file: Option<String>,
+    pub node_extra_ca_certs: Option<String>,
     /// The OS account's home directory, independent of `$HOME`.
     pub native_home: Option<PathBuf>,
 }
@@ -80,6 +83,8 @@ impl EnvSnapshot {
             ts_keyring_backend: var("TS_KEYRING_BACKEND"),
             dbus_session_bus_address: var("DBUS_SESSION_BUS_ADDRESS"),
             xdg_runtime_dir: var("XDG_RUNTIME_DIR"),
+            ssl_cert_file: var("SSL_CERT_FILE"),
+            node_extra_ca_certs: var("NODE_EXTRA_CA_CERTS"),
             native_home: std::env::home_dir(),
         }
     }
