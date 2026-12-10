@@ -18,19 +18,30 @@ bounded() {
 # Under RUNNER_TEMP on CI: Git Bash's /tmp is a POSIX path the native
 # Windows binaries cannot open.
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/jenkins-cli-handoff.XXXXXX")"
-trap 'rm -rf "$work"' EXIT
-
 export JENKINS_CLI_CONFIG_DIR="$work/config"
 export JENKINS_HANDOFF_PROFILE="handoff"
+# Removes what this run put in the real keychain, so a local run leaves
+# nothing behind. Installed after the exports above, so logout only ever sees
+# this run's throwaway config and profile.
+cleanup() {
+  bounded 1 "$old_cli" auth logout --profile "$JENKINS_HANDOFF_PROFILE" --non-interactive >/dev/null 2>&1 || true
+  if [ "$(uname -s)" = "Darwin" ]; then
+    security delete-generic-password -s jenkins-cli-control -a control >/dev/null 2>&1 || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
 # A throwaway value for a controller that does not exist; login stores it
 # without contacting Jenkins.
 JENKINS_HANDOFF_TOKEN="handoff-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 export JENKINS_HANDOFF_TOKEN
 
 # 1.1.1 takes the token only as a flag. It is random and dies with this run.
+handoff_url="https://jenkins.handoff.invalid"
 bounded 1 "$old_cli" auth login \
   --profile "$JENKINS_HANDOFF_PROFILE" \
-  --url "https://jenkins.handoff.invalid" \
+  --url "$handoff_url" \
   --user handoff \
   --token "$JENKINS_HANDOFF_TOKEN" \
   --keychain \
@@ -53,9 +64,10 @@ bounded 10 cargo test --manifest-path "$script_dir/../Cargo.toml" --test keychai
 # Compiled first, so a slow compile and a stalled query fail as separate steps.
 if [ "$(uname -s)" = "Darwin" ]; then
   bounded 5 swiftc -o "$work/security-framework-read" "$script_dir/fixtures/security-framework-read.swift"
-  # Attributes only: without -g or -w, find-generic-password prints no secret.
-  account="$(security find-generic-password -s jenkins-cli | sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p')"
-  [ -n "$account" ] || { echo "no jenkins-cli keychain item to read" >&2; exit 1; }
+  # The 1.x account name, v1. + base64url(sha256(JSON [profile, url])), so the
+  # read targets this run's item and never another jenkins-cli token.
+  account="v1.$(printf '["%s","%s"]' "$JENKINS_HANDOFF_PROFILE" "$handoff_url" |
+    openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
   # A throwaway value, so it may sit in argv.
   security add-generic-password -U -A -s jenkins-cli-control -a control -w "control-$RANDOM"
   control="$(bounded 1 "$work/security-framework-read" jenkins-cli-control control)"
