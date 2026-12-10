@@ -141,35 +141,73 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
       120_000,
     );
 
-    test("c during a build watch cancels the build", async () => {
+    test.skipIf(process.platform !== "linux")(
+      "c during a build watch cancels the build and exits 0",
+      async () => {
+        await withCliHome(async (home) => {
+          const jobUrl = `${jenkinsUrl}/job/cli-slow/`;
+          const before = await lastBuildNumber("cli-slow");
+          const { exitCode, output } = await runInteractiveCliToExit(
+            home,
+            ["build", "--job-url", jobUrl, "--no-banner"],
+            [
+              // Run with default parameters is the third build mode.
+              { text: "Build mode", input: `${down.repeat(2)}\r` },
+              { text: "Watch build status until completion?", input: "\r" },
+              // The watch shows RUNNING only once it follows the build, so c
+              // stops the build rather than a queue item that is leaving.
+              { text: "| RUNNING |", partial: true, input: "c" },
+              {
+                text: `Next action for ${jenkinsUrl}/job/cli-slow`,
+                input: esc,
+              },
+              { text: "Trigger another build?", input: esc },
+            ],
+          );
+          expect(output).toContain("Cancellation requested for build: ");
+          const job = await jenkinsJson<{
+            lastBuild: { number: number; url: string };
+          }>(`${jobUrl}api/json?tree=lastBuild[number,url]`);
+          expect(job.lastBuild.number).toBeGreaterThan(before);
+          expect(await finishedResult(job.lastBuild.url)).toBe("ABORTED");
+          // A build the user cancelled is not a failure (TS #58).
+          expect(exitCode, output).toBe(0);
+        });
+      },
+      120_000,
+    );
+
+    test("Rerun same inputs keeps a password parameter out of the tip", async () => {
       await withCliHome(async (home) => {
-        const jobUrl = `${jenkinsUrl}/job/cli-slow/`;
-        const before = await lastBuildNumber("cli-slow");
+        const secret = "pty-secret-value";
         const session = await observeInteractiveCli(
           home,
-          ["build", "--job-url", jobUrl, "--no-banner"],
+          ["build", "--job-url", `${jenkinsUrl}/job/cli-smoke/`, "--no-banner"],
           [
-            // Run with default parameters is the third build mode.
-            { text: "Build mode", input: `${down.repeat(2)}\r` },
-            { text: "Watch build status until completion?", input: "\r" },
-            { text: controlsHint, input: "c" },
-            { text: `Next action for ${jenkinsUrl}/job/cli-slow`, input: "" },
+            { text: "Build parameters", input: "\r" },
+            {
+              text: "MESSAGE — Message written by the test build",
+              input: "\r",
+            },
+            { text: "NOTES — Multiline notes", input: "\r" },
+            { text: "ENABLED — Boolean normalization fixture", input: "\r" },
+            { text: "MODE — Choice validation fixture", input: "\r" },
+            { text: "SECRET — Sensitive fixture", input: `${secret}\r` },
+            { text: "Start build with these parameters?", input: "\r" },
+            { text: "Watch build status until completion?", input: "n" },
+            // Rerun same inputs is the second action.
+            {
+              text: `Next action for ${jenkinsUrl}/job/cli-smoke`,
+              input: `${down}\r`,
+            },
+            { text: `Next action for ${jenkinsUrl}/job/cli-smoke`, input: "" },
           ],
         );
-        // The key may reach Jenkins before or after the build left the queue.
-        expect(session.output).toMatch(
-          /Cancellation requested for build: |Cancelled queue item: /,
-        );
-        const job = await jenkinsJson<{
-          inQueue: boolean;
-          lastBuild: { number: number; url: string } | null;
-        }>(`${jobUrl}api/json?tree=inQueue,lastBuild[number,url]`);
-        expect(job.inQueue).toBe(false);
-        const started = job.lastBuild && job.lastBuild.number > before;
-        const result = started
-          ? await finishedResult(job.lastBuild!.url)
-          : "ABORTED";
-        expect(result).toBe("ABORTED");
+        // The first tip and the rerun's both redact it.
+        expect(
+          session.output.split("--param 'SECRET=<redacted>'"),
+        ).toHaveLength(3);
+        expect(session.output).not.toContain(secret);
       });
     }, 120_000);
 
