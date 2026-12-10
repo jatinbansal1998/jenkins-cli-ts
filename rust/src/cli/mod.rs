@@ -15,7 +15,11 @@ use crate::config::resolve::debug_default;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::output::{self, JsonErrorBody, JsonLogEvent};
-use commands::Cli;
+use crate::update::command::{UpdateOptions, run_update, run_update_check_json};
+use crate::update::github::{GITHUB_API_BASE, GitHub};
+use crate::update::state::read_update_state;
+use crate::update::{auto, policy};
+use commands::{Cli, Command, UpdateArgs};
 use help::{HelpContext, command_path_supports_json, help_catalog, render_full_help, render_help};
 use startup::StartupFlags;
 use usage::ArgScan;
@@ -56,6 +60,13 @@ pub async fn run(args: &[String], ctx: &Context) -> u8 {
 }
 
 async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Result<(), CliError> {
+    // The detached policy worker must bypass the startup gate below, or it
+    // would spawn another worker and could be blocked by the very policy it
+    // refreshes.
+    if args.first().map(String::as_str) == Some(policy::REFRESH_COMMAND) {
+        policy::refresh(ctx, VERSION).await;
+        return Ok(());
+    }
     if startup.quiet && (startup.json || startup.jsonl) {
         return Err(CliError::usage(
             "--quiet cannot be combined with --json or --jsonl.",
@@ -85,6 +96,30 @@ async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Resu
     output::set_quiet(startup.quiet);
     output::set_color(ctx.env.color_enabled(startup.no_color, ctx.stdout_is_tty));
 
+    let update_state = read_update_state(&ctx.paths.config_dir);
+    policy::kick_off_refresh(args, startup, &update_state);
+    policy::enforce(ctx, VERSION, args, startup, &update_state).await?;
+    // The check runs beside the command, and the process waits for both, as
+    // the TS CLI's pending promise kept it alive.
+    let auto_update = async {
+        if !auto::should_skip(args, startup) {
+            auto::run(ctx, VERSION, &update_state).await;
+        }
+    };
+    let (result, ()) = tokio::join!(
+        dispatch(args, startup, ctx, &help_ctx, is_help_command),
+        auto_update
+    );
+    result
+}
+
+async fn dispatch(
+    args: &[String],
+    startup: &StartupFlags,
+    ctx: &Context,
+    help_ctx: &HelpContext,
+    is_help_command: bool,
+) -> Result<(), CliError> {
     // The `help` command takes no positionals, so in strict mode yargs
     // rejects `help status` instead of showing that command's help.
     if is_help_command
@@ -97,7 +132,7 @@ async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Resu
     // and reads a trailing `help` word as --help.
     if startup.help || startup.trailing_help || is_help_command {
         let path = help_path(&startup.positionals);
-        output::write_stdout_always(&format!("{}\n", render_help(&path, &help_ctx)));
+        output::write_stdout_always(&format!("{}\n", render_help(&path, help_ctx)));
         return Ok(());
     }
     if startup.version {
@@ -133,12 +168,31 @@ async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Resu
             vec![],
         ));
     }
+    if let Some(Command::Update(update_args)) = &cli.command {
+        return run_update_command(ctx, update_args, cli.global.json).await;
+    }
     // Removed command by command as each is ported (plan: PR 2 onwards).
     Err(CliError::new(
         ErrorCode::UnexpectedError,
         format!("'{command_name}' is not ported to Rust yet."),
         vec![],
     ))
+}
+
+async fn run_update_command(ctx: &Context, args: &UpdateArgs, json: bool) -> Result<(), CliError> {
+    let github = GitHub::new(GITHUB_API_BASE, VERSION, None, &ctx.logger)?;
+    let options = UpdateOptions {
+        tag: args.tag.clone(),
+        check: args.check,
+        channel: args.channel.clone(),
+    };
+    let config_dir = &ctx.paths.config_dir;
+    if json {
+        let data = run_update_check_json(&github, config_dir, VERSION, &options).await?;
+        output::emit_json_success("update", &data);
+        return Ok(());
+    }
+    run_update(&github, config_dir, VERSION, &options).await
 }
 
 /// The command whose help to show: the leading positionals that name a

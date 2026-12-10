@@ -1,0 +1,30 @@
+//! Background workers: this binary re-run with other arguments, detached so
+//! it outlives the command that started it and never holds its terminal.
+
+use std::process::{Command, Stdio};
+
+/// Starts `<this binary> <args>` in the background and returns at once.
+/// Errors only if the process could not be started.
+pub fn spawn_detached(args: &[&str]) -> std::io::Result<()> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Its own process group, so Ctrl-C in the terminal doesn't kill it.
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+    }
+    // Dropping the handle neither waits for nor kills the child.
+    command.spawn().map(drop)
+}
