@@ -167,22 +167,25 @@ pub async fn resolve_job_targets(
         vec![resolve_job_match(query, &jobs)?]
     } else {
         // An unclear query opens the picker over every job, searching for it.
-        let candidates = if query.is_empty() {
-            jobs
+        // Only a query that matched skips the picker: a one-job cache must
+        // not turn a typo into that job.
+        let matched = if query.is_empty() {
+            None
         } else {
             match resolve_job_match(query, &jobs) {
-                Ok(job) => vec![job],
+                Ok(job) => Some(job),
                 Err(error)
                     if matches!(error.code, ErrorCode::JobAmbiguous | ErrorCode::JobNotFound) =>
                 {
-                    jobs
+                    None
                 }
                 Err(error) => return Err(error),
             }
         };
-        if candidates.len() == 1 && !query.is_empty() && !multiple {
-            candidates
+        if let (Some(job), false) = (&matched, multiple) {
+            vec![job.clone()]
         } else {
+            let candidates = matched.map_or(jobs, |job| vec![job]);
             match pick_jobs(
                 &session.cache_dir,
                 &session.env.jenkins_url,

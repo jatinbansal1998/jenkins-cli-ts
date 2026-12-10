@@ -83,13 +83,15 @@ export async function resolveJobTargets(options: {
       jobs: [await resolveJobMatch({ query, jobs })],
     };
   } else if (query) {
-    const candidates = await resolveInitialCandidates(query, jobs);
-    if (candidates.length === 1 && options.mode === "single") {
-      selection = { kind: "selected", jobs: candidates };
+    const matched = await resolveQueryMatch(query, jobs);
+    // Only a query that matched skips the picker: a one-job cache must not
+    // turn a typo into that job.
+    if (matched && options.mode === "single") {
+      selection = { kind: "selected", jobs: [matched] };
     } else {
       selection = await (options.pickJobs ?? pickJobs)({
         env: options.env,
-        jobs: candidates,
+        jobs: matched ? [matched] : jobs,
         mode: options.mode,
         initialQuery: query,
       });
@@ -107,19 +109,20 @@ export async function resolveJobTargets(options: {
   return selection.jobs.map(toResolvedJobTarget);
 }
 
-async function resolveInitialCandidates(
+/** The job `query` names, or undefined when it is ambiguous or unknown. */
+async function resolveQueryMatch(
   query: string,
   jobs: JenkinsJob[],
-): Promise<JenkinsJob[]> {
+): Promise<JenkinsJob | undefined> {
   try {
-    return [await resolveJobMatch({ query, jobs })];
+    return await resolveJobMatch({ query, jobs });
   } catch (error) {
     if (
       error instanceof CliError &&
       (error.message.startsWith("Job name is ambiguous") ||
         error.message.startsWith("No jobs match "))
     ) {
-      return jobs;
+      return undefined;
     }
     throw error;
   }

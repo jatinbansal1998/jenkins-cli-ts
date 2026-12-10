@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  findJobCachePath,
   jenkinsUrl,
   observeInteractiveCli,
   parseJson,
@@ -327,6 +328,36 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
         expect(config.profiles.prod?.protected).toBe(true);
       });
     }, 120_000);
+
+    test("a mistyped --job with one cached job opens the picker instead of using it", async () => {
+      await withCliHome(async (home) => {
+        await runCli(home, ["list", "--refresh", "--json"]);
+        const cachePath = await findJobCachePath(home);
+        const cache = JSON.parse(await Bun.file(cachePath).text()) as {
+          jobs: { name: string }[];
+        };
+        await Bun.write(
+          cachePath,
+          JSON.stringify({
+            ...cache,
+            jobs: cache.jobs.filter((job) => job.name === "cli-branch"),
+          }),
+        );
+        const session = await observeInteractiveCli(
+          home,
+          ["params", "--job", "zzzz", "--no-banner"],
+          [
+            // The picker opens on the typo; correct it to the cached job.
+            {
+              text: "Job name or description",
+              input: `${"\u007f".repeat(4)}cli-branch\r`,
+            },
+            { text: "Additional rerun parameter", input: "" },
+          ],
+        );
+        expect(session.output).toContain("Branch selected by the CLI");
+      });
+    }, 60_000);
 
     // Last: it queues a build that can never start, and cancels it after.
     test("queue shows a queued item's URL and returns to the list", async () => {
