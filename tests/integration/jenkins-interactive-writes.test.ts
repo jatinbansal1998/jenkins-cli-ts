@@ -123,7 +123,11 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
               { text: "Watch build status until completion?", input: "\r" },
               // Esc leaves the post-build menu, then the list menu, then
               // the job picker, which ends the command.
-              { text: "Next action for cli-branch", input: esc },
+              // Opened from the list, the build flow labels the job by URL.
+              {
+                text: `Next action for ${jenkinsUrl}/job/cli-branch`,
+                input: esc,
+              },
               { text: "Action for cli-branch", input: esc },
               { text: "Job name or description", input: esc },
             ],
@@ -190,6 +194,38 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
             ],
           );
           expect(session.output).toContain("Wait stopped.");
+          expect((await buildState(buildUrl)).building).toBe(true);
+        } finally {
+          await stopBuild(buildUrl);
+        }
+      });
+    }, 120_000);
+
+    test("c with the watched queue item gone leaves the job's running build alone", async () => {
+      await withCliHome(async (home) => {
+        const buildUrl = await startedBuild("cli-slow");
+        try {
+          // A queue item Jenkins never had: the wait keeps reporting it
+          // queued, since the running build predates the wait.
+          const session = await observeInteractiveCli(
+            home,
+            [
+              "wait",
+              "--job-url",
+              `${jenkinsUrl}/job/cli-slow/`,
+              "--queue-url",
+              `${jenkinsUrl}/queue/item/987654321/`,
+              "--no-banner",
+            ],
+            [
+              { text: controlsHint, input: "c" },
+              {
+                text: "HINT: The watch continues. Press c again once the build has started.",
+                input: "",
+              },
+            ],
+          );
+          expect(session.output).toContain("nothing was cancelled");
           expect((await buildState(buildUrl)).building).toBe(true);
         } finally {
           await stopBuild(buildUrl);
