@@ -44,6 +44,7 @@ const INTEGRATION_SHARDS = [
   [
     "tests/integration/jenkins-pipelines.test.ts",
     "tests/integration/jenkins-build-errors.test.ts",
+    "tests/integration/jenkins-interactive.test.ts",
   ],
 ];
 const NETWORK_TESTS = "tests/integration/jenkins-network.test.ts";

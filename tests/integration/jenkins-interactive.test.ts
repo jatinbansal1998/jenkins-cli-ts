@@ -1,0 +1,294 @@
+/**
+ * Interactive menus and prompts driven through a pseudo-terminal: the job
+ * picker's action menu, history, logs, artifacts, queue and auth. Builds are
+ * triggered over the REST API, not with the CLI, so every scenario reads only
+ * state it created itself.
+ */
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  jenkinsUrl,
+  observeInteractiveCli,
+  parseJson,
+  runCli,
+  withCliHome,
+} from "./jenkins/harness";
+
+const down = "\u001b[B";
+const esc = "\u001b";
+const user = process.env.JENKINS_INTEGRATION_USER ?? "";
+const adminAuthorization = `Basic ${Buffer.from(
+  `${user}:${process.env.JENKINS_INTEGRATION_TOKEN}`,
+).toString("base64")}`;
+
+async function jenkinsJson<T>(url: string): Promise<T> {
+  const response = await fetch(url, {
+    headers: { Authorization: adminAuthorization },
+  });
+  expect(response.status, url).toBe(200);
+  return (await response.json()) as T;
+}
+
+async function post(path: string): Promise<Response> {
+  const response = await fetch(`${jenkinsUrl}${path}`, {
+    method: "POST",
+    headers: { Authorization: adminAuthorization },
+    redirect: "manual",
+  });
+  await response.body?.cancel();
+  return response;
+}
+
+/** Polls Jenkins until `read` returns a value; Jenkins state is the signal. */
+async function until<T>(read: () => Promise<T | undefined>): Promise<T> {
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    const value = await read();
+    if (value !== undefined) return value;
+    await Bun.sleep(250);
+  }
+  throw new Error("Jenkins did not reach the expected state within 60s.");
+}
+
+/** Triggers `job` and waits for that build to finish; returns its number. */
+async function finishedBuild(job: string, query = ""): Promise<number> {
+  const endpoint = query ? `buildWithParameters${query}` : "build";
+  const trigger = await post(`/job/${job}/${endpoint}`);
+  expect(trigger.status).toBe(201);
+  const queueUrl = trigger.headers.get("location")!;
+  const buildUrl = await until(async () => {
+    const item = await jenkinsJson<{ executable?: { url: string } }>(
+      `${queueUrl}api/json`,
+    );
+    return item.executable?.url;
+  });
+  return await until(async () => {
+    const build = await jenkinsJson<{ building: boolean; number: number }>(
+      `${buildUrl}api/json?tree=building,number`,
+    );
+    return build.building ? undefined : build.number;
+  });
+}
+
+describe.skipIf(!jenkinsUrl || process.platform === "win32")(
+  "interactive menus on real Jenkins",
+  () => {
+    test("list menu shows a job's parameters and stays on the job", async () => {
+      await withCliHome(async (home) => {
+        await runCli(home, ["list", "--refresh", "--json"]);
+        const session = await observeInteractiveCli(
+          home,
+          ["list", "--no-banner"],
+          [
+            { text: "Job name or description", input: "cli-branch\r" },
+            // View parameters is the fourth action.
+            { text: "Action for cli-branch", input: `${down.repeat(3)}\r` },
+            { text: "Additional rerun parameter", input: "" },
+            { text: "Action for cli-branch", input: "" },
+          ],
+        );
+        expect(session.output).toContain("Branch selected by the CLI");
+      });
+    }, 60_000);
+
+    test("history shows a build's URL, then rebuilds it", async () => {
+      await withCliHome(async (home) => {
+        const number = await finishedBuild("cli-no-params");
+        const [latest] = parseJson<{ data: { number: number; url: string }[] }>(
+          await runCli(home, [
+            "history",
+            "--job",
+            "cli-no-params",
+            "--limit",
+            "1",
+            "--json",
+          ]),
+        ).data;
+        expect(latest?.number).toBe(number);
+
+        const session = await observeInteractiveCli(
+          home,
+          ["history", "--job", "cli-no-params", "--no-banner"],
+          [
+            { text: "Select a build or action", input: "\r" },
+            // Show URL is the fifth action.
+            {
+              text: `Build #${number} for cli-no-params`,
+              input: `${down.repeat(4)}\r`,
+            },
+            { text: `OK: Build URL: ${latest!.url}`, input: "" },
+            // The menu returns; Rebuild is the first action.
+            { text: `Build #${number} for cli-no-params`, input: "\r" },
+            { text: "Next action for cli-no-params", input: esc },
+          ],
+        );
+        expect(session.output).toContain(
+          `OK: Rebuilding cli-no-params from #${number}.`,
+        );
+        // The rebuild is a new build; let it finish so the controller idles.
+        await until(async () => {
+          const job = await jenkinsJson<{
+            lastBuild?: { number: number; building: boolean };
+          }>(
+            `${jenkinsUrl}/job/cli-no-params/api/json?tree=lastBuild[number,building]`,
+          );
+          return job.lastBuild &&
+            job.lastBuild.number > number &&
+            !job.lastBuild.building
+            ? true
+            : undefined;
+        });
+      });
+    }, 120_000);
+
+    test("logs picks a build and shows its last lines", async () => {
+      await withCliHome(async (home) => {
+        const number = await finishedBuild("cli-no-params");
+        const session = await observeInteractiveCli(
+          home,
+          ["logs", "--job", "cli-no-params", "--no-banner"],
+          [
+            { text: "Select a build for cli-no-params", input: "\r" },
+            // Last N lines is the second view.
+            { text: "Choose log view", input: `${down}\r` },
+            { text: "Number of existing lines", input: "3\r" },
+            { text: "Finished: SUCCESS", input: "" },
+          ],
+        );
+        expect(session.output).toContain(`Latest: #${number} (SUCCESS)`);
+        expect(session.output).toContain("no-params-success");
+        expect(session.output).not.toContain("Started by");
+      });
+    }, 120_000);
+
+    test("artifacts downloads the picked file to the destination", async () => {
+      const dest = mkdtempSync(join(tmpdir(), "jenkins-cli-artifacts-"));
+      try {
+        await withCliHome(async (home) => {
+          await finishedBuild("cli-exact", "?MESSAGE=interactive-pick");
+          await observeInteractiveCli(
+            home,
+            ["artifacts", "--job", "cli-exact", "--dest", dest, "--no-banner"],
+            [
+              { text: "Select artifacts to download", input: " \r" },
+              // The destination prompt starts at --dest.
+              { text: "Destination directory", input: "\r" },
+              { text: `OK: Downloaded 1 artifact to ${dest}.`, input: "" },
+            ],
+          );
+          expect(readFileSync(join(dest, "exact-artifact.txt"), "utf8")).toBe(
+            "exact-artifact:interactive-pick\n",
+          );
+        });
+      } finally {
+        rmSync(dest, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+    test("auth login prompts for each value; logout asks first", async () => {
+      await withCliHome(async (home) => {
+        const url = jenkinsUrl!.replace(/\/+$/, "");
+        await observeInteractiveCli(
+          home,
+          ["auth", "login", "--no-keychain"],
+          [
+            { text: "Profile name", input: "\r" },
+            { text: "Jenkins URL", input: `${url}\r` },
+            {
+              text: `Open ${url} in your browser? (useful for finding your Jenkins username)`,
+              input: "\r",
+            },
+            { text: "Jenkins username", input: `${user}\r` },
+            {
+              text: `Open ${url}/user/${encodeURIComponent(user)}/security/ in your browser? (useful for creating an API token)`,
+              input: "\r",
+            },
+            {
+              text: "Jenkins API token",
+              input: `${process.env.JENKINS_INTEGRATION_TOKEN}\r`,
+            },
+            { text: "Branch parameter name (default: BRANCH)", input: "\r" },
+            {
+              text: "Make this profile read-only? (blocks builds, cancels, reruns)",
+              input: "\r",
+            },
+            {
+              text: "Credentials are ready. Use --profile 'default' to target this profile.",
+              input: "",
+            },
+          ],
+        );
+        const profiles = () =>
+          runCli(home, ["auth", "list", "--json"]).then(
+            (result) =>
+              parseJson<{ data: { profiles: { name: string }[] } }>(result).data
+                .profiles,
+          );
+        expect((await profiles()).map((profile) => profile.name)).toEqual([
+          "default",
+        ]);
+
+        const logoutPrompt =
+          'Log out profile "default"? This deletes its stored credentials.';
+        // Enter takes the default answer, No, which aborts.
+        await observeInteractiveCli(
+          home,
+          ["auth", "logout"],
+          [
+            { text: logoutPrompt, input: "\r" },
+            { text: "ERROR: Operation cancelled.", input: "" },
+          ],
+        );
+        expect(await profiles()).toHaveLength(1);
+
+        await observeInteractiveCli(
+          home,
+          ["auth", "logout"],
+          [
+            { text: logoutPrompt, input: "y" },
+            { text: 'OK: Logged out profile "default".', input: "" },
+          ],
+        );
+        expect(await profiles()).toEqual([]);
+      });
+    }, 120_000);
+
+    // Last: it queues a build that can never start, and cancels it after.
+    test("queue shows a queued item's URL and returns to the list", async () => {
+      const trigger = await post("/job/cli-always-queued/build");
+      expect(trigger.status).toBe(201);
+      const id = trigger.headers.get("location")!.match(/item\/(\d+)/)![1]!;
+      try {
+        await withCliHome(async (home) => {
+          const [item] = parseJson<{ data: { id: number; url: string }[] }>(
+            await runCli(home, [
+              "queue",
+              "--job",
+              "cli-always-queued",
+              "--json",
+            ]),
+          ).data;
+          expect(String(item?.id)).toBe(id);
+          await observeInteractiveCli(
+            home,
+            ["queue", "--job", "cli-always-queued", "--no-banner"],
+            [
+              { text: "Select a queued item", input: "\r" },
+              // Open URL is the second action.
+              {
+                text: `Queue item #${id} (cli-always-queued)`,
+                input: `${down}\r`,
+              },
+              { text: `OK: Queue item URL: ${item!.url}`, input: "" },
+              { text: "Select a queued item", input: esc },
+            ],
+          );
+        });
+      } finally {
+        await post(`/queue/cancelItem?id=${id}`);
+      }
+    }, 60_000);
+  },
+);
