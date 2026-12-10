@@ -149,7 +149,8 @@ fn help_flag_prints_the_rendered_help() {
 }
 
 /// TS parsed these and failed only for lack of credentials (exit 3), so the
-/// Rust parser must accept them too and reach the command.
+/// Rust parser must accept them too and reach the command, which fails the
+/// same way.
 #[test]
 fn spellings_typescript_accepts_reach_the_command() {
     let home = TempDir::new().unwrap();
@@ -165,7 +166,7 @@ fn spellings_typescript_accepts_reach_the_command() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        if output.status.code() != Some(1) || !text.contains("is not ported to Rust yet.") {
+        if output.status.code() != Some(case.exit) || !text.contains("Missing JENKINS_URL.") {
             mismatches.push(format!("{} {:?}: {text}", case.name, case.args));
         }
     }
