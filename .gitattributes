@@ -1,3 +1,5 @@
-# Golden files captured from the TS CLI are compared byte for byte; a CRLF
-# checkout on Windows runners would make them differ from what the CLI writes.
+# Text the Rust CLI embeds (include_str!) or compares byte for byte against TS
+# output must stay LF: a CRLF checkout on Windows runners changes help wrapping
+# and breaks the golden comparisons.
+rust/src/**/*.txt text eol=lf
 rust/tests/fixtures/** text eol=lf
