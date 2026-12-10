@@ -16,7 +16,8 @@ use super::version::Channel;
 use crate::error::{CliError, ErrorCode};
 use crate::logger::{Logger, iso};
 
-/// `gh api repos/jatinbansal1998/jenkins-cli-ts -q .id`, read on 2026-12-10.
+/// `gh api repos/jatinbansal1998/jenkins-cli -q .id` (unchanged by the rename
+/// from jenkins-cli-ts), read on 2026-12-10.
 pub const GITHUB_REPO_ID: u64 = 1146710815;
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 /// For people only (user agent, help): never used to find releases.
@@ -47,13 +48,23 @@ impl Release {
     }
 }
 
-/// `version-policy.json` at the repo root. Only a string `minVersion`
-/// counts; anything else means "no policy", as in TS.
+/// `version-policy.json` at the repo root. Each field counts only when it is
+/// a string, as in TS: a non-string `minVersion` means "no policy", and a
+/// non-string `message` drops only the message.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VersionPolicyFile {
+    #[serde(default, deserialize_with = "string_or_none")]
     pub min_version: Option<String>,
+    #[serde(default, deserialize_with = "string_or_none")]
     pub message: Option<String>,
+}
+
+fn string_or_none<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().map(str::to_string))
 }
 
 pub struct GitHub<'a> {

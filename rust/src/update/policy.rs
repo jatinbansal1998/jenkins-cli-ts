@@ -209,6 +209,15 @@ mod tests {
         assert_eq!(policy(Some("1.1"), None), None);
         assert_eq!(policy(Some(""), None), None);
         assert_eq!(policy(None, Some("x")), None);
+        let parsed = |json: &str| parse_policy(serde_json::from_str(json).unwrap());
+        assert_eq!(
+            parsed(r#"{"minVersion":"2.0.0","message":42}"#),
+            Some(MinimumVersionPolicy {
+                min_version: "v2.0.0".to_string(),
+                message: None,
+            })
+        );
+        assert_eq!(parsed(r#"{"minVersion":2,"message":"x"}"#), None);
     }
 
     fn state(min: Option<&str>, message: Option<&str>) -> UpdateState {
