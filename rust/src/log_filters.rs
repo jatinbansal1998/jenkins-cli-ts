@@ -76,6 +76,14 @@ pub fn parse_js_date(input: &str) -> Option<i64> {
     if let Ok(time) = DateTime::parse_from_rfc3339(input) {
         return Some(time.timestamp_millis());
     }
+    // RFC 3339 requires seconds; `Date.parse` also takes `12:00Z` and `12:00+05:30`.
+    let zoned = match input.strip_suffix(['Z', 'z']) {
+        Some(rest) => format!("{rest}+00:00"),
+        None => input.to_string(),
+    };
+    if let Ok(time) = DateTime::parse_from_str(&zoned, "%Y-%m-%dT%H:%M%:z") {
+        return Some(time.timestamp_millis());
+    }
     for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M"] {
         if let Ok(naive) = NaiveDateTime::parse_from_str(input, format) {
             return Local
@@ -297,5 +305,19 @@ mod tests {
             filter_timestamped_log("no stamps\n", 0).unwrap_err().code,
             ErrorCode::TimestampMetadataUnavailable
         );
+    }
+
+    #[test]
+    fn dates_parse_as_javascript_date_parse_does() {
+        // Expected values from `Date.parse` in Bun 1.4.5.
+        for (input, expected) in [
+            ("2026-08-01T12:00:00Z", 1_785_585_600_000),
+            ("2026-08-01T12:00Z", 1_785_585_600_000),
+            ("2026-08-01T12:00z", 1_785_585_600_000),
+            ("2026-08-01T12:00+05:30", 1_785_565_800_000),
+            ("2026-08-01", 1_785_542_400_000),
+        ] {
+            assert_eq!(parse_js_date(input), Some(expected), "{input}");
+        }
     }
 }

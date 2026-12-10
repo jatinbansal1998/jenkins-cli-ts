@@ -5,8 +5,8 @@
 use std::collections::VecDeque;
 
 use chrono::Utc;
+use fancy_regex::Regex;
 use indexmap::IndexMap;
-use regex::Regex;
 
 use super::watch_utils::JenkinsOutage;
 use super::{job_query, non_interactive, not_ported};
@@ -177,7 +177,8 @@ fn validate_options(ctx: &Context, args: &LogsArgs, jsonl: bool) -> Result<Effec
             vec!["Use a duration like 30m or an ISO-8601 timestamp.".to_string()],
         ));
     }
-    // Rust `regex` syntax, not JavaScript's: no look-around or back-references.
+    // fancy-regex, not `regex`: JavaScript patterns may use look-around and
+    // back-references, which `regex` rejects.
     let grep = match args.grep.as_deref() {
         Some(pattern) => Some(Regex::new(pattern).map_err(|error| {
             CliError::usage(
@@ -1105,7 +1106,12 @@ impl LineFilter {
             self.pending.push(transformed);
             return;
         };
-        if grep.is_match(strip_line_ending(&transformed)) {
+        // An error means the backtracking limit was hit; JS would keep going
+        // (or hang), so the line counts as a non-match rather than failing.
+        if grep
+            .is_match(strip_line_ending(&transformed))
+            .unwrap_or(false)
+        {
             self.pending.extend(self.before.drain(..));
             self.pending.push(transformed);
             self.after = self.context;
@@ -1161,6 +1167,15 @@ mod tests {
         let second = filter.chunk(event("R x\nc\nd\n")).unwrap();
         assert_eq!(second.text, "b\nERR x\nc\n");
         assert_eq!(filter.flush(), None);
+    }
+
+    #[test]
+    fn grep_accepts_javascript_look_around_and_back_references() {
+        let mut filter = filter(r"ERROR(?!.*two)|(\w)\1x", 0);
+        let kept = filter
+            .chunk(event("ERROR one\nERROR two\naax\nabx\n"))
+            .unwrap();
+        assert_eq!(kept.text, "ERROR one\naax\n");
     }
 
     #[test]
