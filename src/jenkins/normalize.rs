@@ -165,6 +165,10 @@ pub fn extract_build_parameters(
             Some(BuildParameter {
                 name: param.name.clone()?,
                 value: serialize_unknown_value(param.value.as_ref()),
+                hidden: param
+                    .class
+                    .as_deref()
+                    .is_some_and(|class| class.ends_with("PasswordParameterValue")),
             })
         })
         .collect();
@@ -694,10 +698,16 @@ pub fn extract_branch_from_params(params: &IndexMap<String, String>) -> Option<S
         .map(|(_, value)| value.clone())
 }
 
-/// A build's recorded parameters by name, the later of a repeated name winning.
+/// A build's recorded parameters by name, the later of a repeated name
+/// winning. Hidden values are left out so a rerun gets the job's default
+/// rather than an empty secret.
 pub fn to_param_record(params: Option<&[BuildParameter]>) -> IndexMap<String, String> {
     let mut record = IndexMap::new();
-    for param in params.unwrap_or_default() {
+    for param in params
+        .unwrap_or_default()
+        .iter()
+        .filter(|param| !param.hidden)
+    {
         let key = param.name.trim();
         if !key.is_empty() {
             record.insert(key.to_string(), param.value.clone());
@@ -834,10 +844,19 @@ pub fn find_failed_pipeline_node(node: &ApiPipelineNode) -> Option<&ApiPipelineN
 }
 
 pub fn is_failure_status(status: Option<&str>) -> bool {
-    matches!(
-        status.unwrap_or("").trim().to_uppercase().as_str(),
-        "FAILED" | "FAILURE" | "UNSTABLE" | "ABORTED"
-    )
+    failure_rank(status).is_some()
+}
+
+/// Worst first: an error, then test failures (UNSTABLE), then an abort, so
+/// the stage named as failed is the one most likely to explain the result.
+/// `None` for a status that is not a failure.
+pub fn failure_rank(status: Option<&str>) -> Option<u8> {
+    match status.unwrap_or("").trim().to_uppercase().as_str() {
+        "FAILED" | "FAILURE" => Some(0),
+        "UNSTABLE" => Some(1),
+        "ABORTED" => Some(2),
+        _ => None,
+    }
 }
 
 pub fn status_to_reason(status: Option<&str>) -> Option<String> {

@@ -69,7 +69,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ReplayArgs) -> Resul
     let print_script = flag(args.print_script, args.no_print_script) == Some(true);
     let follow = flag(args.follow, args.no_follow) == Some(true);
     validate_options(args, &selector, print_script, follow, global.json)?;
-    let non_interactive = non_interactive(global) || global.json;
+    let non_interactive = non_interactive(ctx, global) || global.json;
     if print_script || args.print_loaded.is_some() {
         let target = resolve_replay_target(&session, &selector, non_interactive).await?;
         let scripts = session.client.get_replay_scripts(&target.build_url).await?;
@@ -118,7 +118,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ReplayArgs) -> Resul
     }
     print_replay_result(&replay);
     if follow {
-        return follow_replay(&session, &replay).await;
+        return follow_replay(ctx, &session, &replay).await;
     }
     Ok(0)
 }
@@ -465,7 +465,7 @@ fn not_found_to_follow(source: &ReplayTarget) -> CliError {
     )
 }
 
-async fn follow_replay(session: &Session, replay: &Replay) -> Result<u8, CliError> {
+async fn follow_replay(ctx: &Context, session: &Session, replay: &Replay) -> Result<u8, CliError> {
     let started = replay.started.as_ref();
     let build_url = match started.and_then(|s| s.build_url.clone()) {
         Some(build_url) => build_url,
@@ -476,7 +476,7 @@ async fn follow_replay(session: &Session, replay: &Replay) -> Result<u8, CliErro
             None => return Err(not_found_to_follow(&replay.source)),
         },
     };
-    let code = follow_build(session, &build_url).await?;
+    let code = follow_build(ctx, session, &build_url).await?;
     let status = session.client.get_build_status(&build_url).await?;
     if status.building {
         // Following stopped early; logs already chose the exit code.

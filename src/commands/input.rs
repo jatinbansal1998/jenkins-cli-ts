@@ -126,7 +126,7 @@ async fn run_list(
 ) -> Result<(), CliError> {
     let session = open_session(ctx, global, "input list")?;
     let selector = selector(args)?;
-    let non_interactive = non_interactive(global) || global.json;
+    let non_interactive = non_interactive(ctx, global) || global.json;
     let target = resolve_input_build(&session, &selector, non_interactive).await?;
     let actions = session
         .client
@@ -156,7 +156,7 @@ async fn run_mutation(
     let session = open_session(ctx, global, &command)?;
     let selector = selector(&args.target)?;
     assert_protected_mutation_allowed(&session.env)?;
-    let non_interactive = non_interactive(global) || global.json;
+    let non_interactive = non_interactive(ctx, global) || global.json;
     let yes = args.yes;
     if non_interactive && !yes {
         let verb = verb(operation);

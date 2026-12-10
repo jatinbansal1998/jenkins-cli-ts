@@ -23,7 +23,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, _args: &JsonArg) -> Result<
         print_ok("no running builds");
         return Ok(());
     }
-    if non_interactive(global) {
+    if non_interactive(ctx, global) {
         for build in &builds {
             print_line(&format!(
                 "{}: {}",

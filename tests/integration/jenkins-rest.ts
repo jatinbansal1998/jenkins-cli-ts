@@ -17,6 +17,36 @@ export async function jenkinsJson<T>(url: string): Promise<T> {
   return (await response.json()) as T;
 }
 
+export async function jenkinsText(url: string): Promise<string> {
+  const response = await fetch(url, {
+    headers: { Authorization: adminAuthorization },
+  });
+  expect(response.status, url).toBe(200);
+  return await response.text();
+}
+
+/** Creates a top-level item from its config.xml. */
+export async function createItem(name: string, configXml: string) {
+  const response = await fetch(
+    `${jenkinsUrl}/createItem?name=${encodeURIComponent(name)}`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: adminAuthorization,
+        "Content-Type": "application/xml",
+      },
+      body: configXml,
+    },
+  );
+  await response.body?.cancel();
+  expect(response.status, `create ${name}`).toBe(200);
+}
+
+export async function deleteItem(name: string) {
+  const response = await post(`/job/${encodeURIComponent(name)}/doDelete`);
+  expect(response.status, `delete ${name}`).toBe(302);
+}
+
 export async function post(path: string): Promise<Response> {
   return await postUrl(`${jenkinsUrl}${path}`);
 }

@@ -379,4 +379,45 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     );
     expect((await post(`/job/${job}/doDelete`)).status).toBe(302);
   }, 90_000);
+
+  test("what wait --job-url reads: last build, an empty queue, the build", async () => {
+    // The trees are the CLI's: get_last_build, list_queue_items and the
+    // first get_build_status of a build (build_details_fields) in
+    // src/jenkins/client.rs.
+    const job = "cli-recording-wait";
+    expect(
+      (
+        await post(
+          `/createItem?name=${job}`,
+          "<project><builders/></project>",
+          "application/xml",
+        )
+      ).status,
+    ).toBe(200);
+    const buildUrl = await startBuild(`/job/${job}/build?delay=0sec`);
+    await finished(buildUrl);
+    await recordOrVerify(
+      "wait-last-build",
+      await capture(
+        "GET",
+        `/job/${job}/api/json?tree=lastBuild[number,building,result]`,
+      ),
+    );
+    const queuePath =
+      "/queue/api/json?tree=items[id,url,why,inQueueSince,blocked,buildable,stuck,cancelled,task[name,url]]";
+    await until(async () => {
+      const queue = await json<{ items: unknown[] }>(
+        `${jenkinsUrl}${queuePath}`,
+      );
+      return queue.items.length === 0 ? true : undefined;
+    });
+    await recordOrVerify("queue-empty", await capture("GET", queuePath));
+    const fields =
+      "number,result,building,timestamp,duration,estimatedDuration,actions[parameters[_class,name,value],_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls,causes[shortDescription,userId,userName]],queueId";
+    await recordOrVerify(
+      "build-status",
+      await capture("GET", `/job/${job}/1/api/json?tree=${fields}`),
+    );
+    expect((await post(`/job/${job}/doDelete`)).status).toBe(302);
+  }, 90_000);
 });

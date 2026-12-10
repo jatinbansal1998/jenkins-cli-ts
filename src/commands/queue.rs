@@ -27,7 +27,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &QueueArgs) -> Result
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
-    if !global.json && !non_interactive(global) {
+    if !global.json && !non_interactive(ctx, global) {
         return run_menu(ctx, &session, global, &filter).await;
     }
     let items = load_queue_items(&session, &filter).await?;

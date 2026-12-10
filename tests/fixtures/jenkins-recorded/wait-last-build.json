@@ -1,0 +1,19 @@
+{
+  "recordedOn": "2026-12-10",
+  "source": {
+    "controller": "jenkins/jenkins:lts-jdk21 started by scripts/test-jenkins-integration.ts",
+    "jenkinsVersion": "2.568.1",
+    "request": {
+      "method": "GET",
+      "path": "/job/cli-recording-wait/api/json?tree=lastBuild[number,building,result]"
+    }
+  },
+  "scrubbing": "Recorded by tests/integration/jenkins-recordings.test.ts; see its header comment.",
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json;charset=utf-8"
+    },
+    "body": "{\"_class\":\"hudson.model.FreeStyleProject\",\"lastBuild\":{\"_class\":\"hudson.model.FreeStyleBuild\",\"building\":false,\"number\":1,\"result\":\"SUCCESS\"}}"
+  }
+}

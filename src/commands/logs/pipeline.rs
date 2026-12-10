@@ -9,6 +9,7 @@ use futures_util::stream::{self, StreamExt};
 use crate::error::{CliError, ErrorCode};
 use crate::jenkins::client::{JENKINS_READ_LIMIT, JenkinsClient};
 use crate::jenkins::models::{ApiPipelineNode, PipelineStage};
+use crate::jenkins::normalize::{failure_rank, is_failure_status};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipelineLogIdentity {
@@ -150,16 +151,8 @@ impl PipelineLogResolver {
             )));
         }
 
-        let mut failed_nodes: Vec<&GraphNode> = graph
-            .iter()
-            .filter(|node| {
-                node.stage_id == stage_node.id && is_failure_status(node.status.as_deref())
-            })
-            .collect();
-        failed_nodes.sort_by(|a, b| compare_depth_descending(a, b));
-        let failure_reason = failed_nodes
-            .first()
-            .and_then(|node| node.error_message.clone());
+        let failure_reason = worst_failed_node(&graph, &stage_node.id)
+            .and_then(|index| graph[index].error_message.clone());
 
         Ok(PipelineLogSelection {
             stage: stage_node,
@@ -448,8 +441,13 @@ fn select_stage(
         let first_failed = stages
             .iter()
             .copied()
-            .filter(|index| is_failure_status(graph[*index].status.as_deref()))
-            .min_by(|a, b| compare_nodes(&graph[*a], &graph[*b]));
+            .filter_map(|index| Some((failure_rank(graph[index].status.as_deref())?, index)))
+            .min_by(|(rank_a, a), (rank_b, b)| {
+                rank_a
+                    .cmp(rank_b)
+                    .then_with(|| compare_nodes(&graph[*a], &graph[*b]))
+            })
+            .map(|(_, index)| index);
         return match first_failed {
             Some(index) => Ok(Some(index)),
             None => Err(CliError::new(
@@ -497,14 +495,7 @@ fn select_in_stage(graph: &[GraphNode], stage: usize, selector: &PipelineLogSele
     if !selector.failed {
         return stage;
     }
-    let mut failed: Vec<usize> = (0..graph.len())
-        .filter(|index| {
-            graph[*index].stage_id == graph[stage].id
-                && is_failure_status(graph[*index].status.as_deref())
-        })
-        .collect();
-    failed.sort_by(|a, b| compare_depth_descending(&graph[*a], &graph[*b]));
-    failed.first().copied().unwrap_or(stage)
+    worst_failed_node(graph, &graph[stage].id).unwrap_or(stage)
 }
 
 fn find_node(graph: &[GraphNode], id: &str) -> Result<usize, CliError> {
@@ -587,11 +578,22 @@ fn compare_nodes(a: &GraphNode, b: &GraphNode) -> Ordering {
         .then_with(|| compare_numeric(&a.id, &b.id))
 }
 
-fn compare_depth_descending(a: &GraphNode, b: &GraphNode) -> Ordering {
-    b.parent_ids
-        .len()
-        .cmp(&a.parent_ids.len())
-        .then_with(|| compare_nodes(a, b))
+/// The stage's worst failed node, the deepest (the step that raised it)
+/// among equals.
+fn worst_failed_node(graph: &[GraphNode], stage_id: &str) -> Option<usize> {
+    (0..graph.len())
+        .filter(|index| graph[*index].stage_id == stage_id)
+        .filter_map(|index| Some((failure_rank(graph[index].status.as_deref())?, index)))
+        .min_by(|(rank_a, a), (rank_b, b)| {
+            let (a, b) = (&graph[*a], &graph[*b]);
+            rank_a.cmp(rank_b).then_with(|| {
+                b.parent_ids
+                    .len()
+                    .cmp(&a.parent_ids.len())
+                    .then_with(|| compare_nodes(a, b))
+            })
+        })
+        .map(|(_, index)| index)
 }
 
 /// `localeCompare` with `numeric: true` for wfapi ids: digit runs compare
@@ -623,13 +625,6 @@ fn compare_numeric(a: &str, b: &str) -> Ordering {
         }
     }
     left.len().cmp(&right.len())
-}
-
-fn is_failure_status(status: Option<&str>) -> bool {
-    matches!(
-        status.map(|status| status.trim().to_uppercase()).as_deref(),
-        Some("FAILED" | "FAILURE")
-    )
 }
 
 fn format_candidates(graph: &[GraphNode], indexes: &[usize]) -> String {

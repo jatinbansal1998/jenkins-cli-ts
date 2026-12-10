@@ -34,13 +34,13 @@ use crate::format::status::{format_compact_status, format_status_details, format
 use crate::jenkins::models::{JenkinsJob, TriggerBuildResult};
 use crate::jenkins::normalize::{is_likely_sensitive_parameter_name, validate_build_parameters};
 use crate::jenkins::urls::{are_same_job_urls, canonical_job_url, normalize_optional_job_url};
-use crate::jobs::fuzzy::{job_display_name, resolve_job_match};
-use crate::jobs::load_jobs;
+use crate::jobs::fuzzy::job_display_name;
 use crate::jobs::state::{
     cached_branch_history, cached_branches, dedupe_case_insensitive, known_stage_total,
     record_branch_selection, record_known_stage_total, record_recent_job, remove_branch,
     remove_cached_branch,
 };
+use crate::jobs::{load_jobs, resolve_job_match_refreshing};
 use crate::output::{
     emit_json_success, print_error, print_hint, print_line, print_ok, print_warning,
 };
@@ -139,7 +139,7 @@ pub async fn run(
 ) -> Result<u8, CliError> {
     let session = open_session(ctx, global, "build")?;
     let custom_params = parse_build_custom_params(&args.param)?;
-    let non_interactive = non_interactive(global) || global.json;
+    let non_interactive = non_interactive(ctx, global) || global.json;
     let without_params =
         flag(args.without_params, args.no_without_params) == Some(true) || args.default_branch;
     let branch_param = if branch_param_passed {
@@ -397,7 +397,14 @@ async fn resolve_build_job(
             vec!["Pass --job <name> or use --job-url <url>.".to_string()],
         ));
     }
-    let selected = resolve_job_match(query, &jobs)?;
+    let selected = resolve_job_match_refreshing(
+        &session.client,
+        &session.job_cache_env(),
+        &session.cache_dir,
+        query,
+        &jobs,
+    )
+    .await?;
     Ok((selected.url.clone(), job_display_name(&selected), true))
 }
 
@@ -490,19 +497,25 @@ async fn run_build_once(
         &request.branch_param,
     )?;
     let mut params = trigger.params;
-    let definitions = match client.get_job_parameter_definitions(&job_url).await {
-        Ok(definitions) => definitions,
-        Err(error) if error.code == ErrorCode::JenkinsAuthError => return Err(error),
-        Err(_) => {
-            if !structured {
-                print_hint(
-                    "Could not discover job parameters; continuing with the supplied parameters.",
-                );
+    // Only supplied values need checking; the trigger itself reads the
+    // definitions when there are none.
+    let definitions = if params.is_empty() {
+        Vec::new()
+    } else {
+        match client.get_job_parameter_definitions(&job_url).await {
+            Ok(definitions) => definitions,
+            Err(error) if error.code == ErrorCode::JenkinsAuthError => return Err(error),
+            Err(_) => {
+                if !structured {
+                    print_hint(
+                        "Could not discover job parameters; continuing with the supplied parameters.",
+                    );
+                }
+                Vec::new()
             }
-            Vec::new()
         }
     };
-    if !definitions.is_empty() && !params.is_empty() {
+    if !definitions.is_empty() {
         let validated = validate_build_parameters(&definitions, &params)?;
         params = validated.params;
         if !structured {

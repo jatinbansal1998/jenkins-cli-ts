@@ -1,0 +1,19 @@
+{
+  "recordedOn": "2026-12-10",
+  "source": {
+    "controller": "jenkins/jenkins:lts-jdk21 started by scripts/test-jenkins-integration.ts",
+    "jenkinsVersion": "2.568.1",
+    "request": {
+      "method": "GET",
+      "path": "/job/cli-recording-wait/1/api/json?tree=number,result,building,timestamp,duration,estimatedDuration,actions[parameters[_class,name,value],_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls,causes[shortDescription,userId,userName]],queueId"
+    }
+  },
+  "scrubbing": "Recorded by tests/integration/jenkins-recordings.test.ts; see its header comment.",
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json;charset=utf-8"
+    },
+    "body": "{\"_class\":\"hudson.model.FreeStyleBuild\",\"actions\":[{\"_class\":\"hudson.model.CauseAction\",\"causes\":[{\"_class\":\"hudson.model.Cause$UserIdCause\",\"shortDescription\":\"Started by user integration-test\",\"userId\":\"integration-test\",\"userName\":\"integration-test\"}]},{},{},{\"_class\":\"org.jenkinsci.plugins.displayurlapi.actions.RunDisplayAction\"}],\"building\":false,\"duration\":2,\"estimatedDuration\":2,\"number\":1,\"queueId\":11,\"result\":\"SUCCESS\",\"timestamp\":1796942407894}"
+  }
+}

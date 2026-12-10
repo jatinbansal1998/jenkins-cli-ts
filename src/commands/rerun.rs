@@ -49,11 +49,12 @@ pub async fn run(
     args: &BuildTargetArgs,
 ) -> Result<(), CliError> {
     let session = open_session(ctx, global, "rerun")?;
-    run_with(&session, global, args).await
+    run_with(ctx, &session, global, args).await
 }
 
 /// `run` on an open session, as the interactive menus call it.
 pub async fn run_with(
+    ctx: &Context,
     session: &Session,
     global: &GlobalArgs,
     args: &BuildTargetArgs,
@@ -66,8 +67,12 @@ pub async fn run_with(
         ..SelectorArgs::default()
     };
     assert_protected_mutation_allowed(&session.env)?;
-    let target =
-        resolve_build_selector(session, &selector, non_interactive(global) || global.json).await?;
+    let target = resolve_build_selector(
+        session,
+        &selector,
+        non_interactive(ctx, global) || global.json,
+    )
+    .await?;
     let (rerun, job_label, job_url, source) = match target {
         ResolvedTarget::Queue { .. } => {
             return Err(CliError::usage(

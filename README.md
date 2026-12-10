@@ -190,7 +190,10 @@ jenkins-cli logs --job api --build 42 --jsonl
 
 `--json` disables prompts and writes one JSON document to stdout, with `ok`,
 `command`, and `data` on success or `ok: false` and `error` on failure. Log
-streaming uses `--jsonl` instead. Diagnostics go to stderr.
+streaming uses `--jsonl` instead. Diagnostics go to stderr. When stdout is
+not a terminal, log text, including `--jsonl` chunk text, leaves out
+Jenkins' hidden console notes (`ESC[8mha:…ESC[0m`); chunk offsets still
+count bytes of the raw Jenkins log.
 
 A failure is `{ ok: false, error: { code, message, hints, details? } }`.
 `hints` holds the same next steps the text output prints, and is `[]` when
@@ -232,7 +235,11 @@ with `--offset`; with `--json` it returns up to `n` builds in one document.
 `list --limit <n>` prints or returns at most `n` jobs after `--search` and
 `--active-only`.
 
-For text output without prompts, pass `--non-interactive`. Pipeline input
+For text output without prompts, pass `--non-interactive`. Without a
+terminal on stdin or stdout, as when a script or agent pipes the output,
+every command except `auth` already runs that way. `auth` still needs
+`--non-interactive` or `--quiet`, because there they also stand for consent:
+`auth logout` deletes stored credentials without asking. Pipeline input
 approval and abort also require `--yes` in non-interactive runs.
 
 `--quiet` prints nothing except errors, which still go to stderr, so a script
@@ -266,7 +273,7 @@ build result instead, which `--json` reports as `data.result` with `ok: true`.
 
 A watch is `build --watch`, `wait`, `replay --follow`, or `status --watch`
 when it skips the interactive job menu (with `--non-interactive`, `--quiet`,
-`--build`, or `--build-url`).
+`--build`, `--build-url`, or no terminal).
 
 The full list of error codes and their exit codes is in
 [`src/error.rs`](src/error.rs) (`ErrorCode::exit_code`).

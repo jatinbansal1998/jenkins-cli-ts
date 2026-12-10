@@ -76,7 +76,7 @@ pub async fn run_with(
         return run_json(ctx, session, &selector).await.map(|()| 0);
     }
     let interval = args.interval.interval.as_deref();
-    let non_interactive = non_interactive(global);
+    let non_interactive = non_interactive(ctx, global);
     let has_build_url = args
         .build_url
         .build_url
@@ -344,7 +344,7 @@ async fn run_menu_action(
             cancel::run_with(ctx, session, global, &command_args(&[job_url])).await?;
         }
         MenuAction::Rerun => {
-            rerun::run_with(session, global, &command_args(&[job_url])).await?;
+            rerun::run_with(ctx, session, global, &command_args(&[job_url])).await?;
         }
         MenuAction::RerunLast => rerun::run_rerun_last(session, &target.job_url).await?,
         _ => return Ok(ActionEffect::Error),

@@ -48,7 +48,7 @@ pub async fn run(
             vec!["Remove one of the flags and try again.".to_string()],
         ));
     }
-    let non_interactive = non_interactive(global) || global.json;
+    let non_interactive = non_interactive(ctx, global) || global.json;
     let Some(path) = &args.apply else {
         if global.json {
             return Err(CliError::usage(

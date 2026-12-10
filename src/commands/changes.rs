@@ -57,8 +57,12 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ChangesArgs) -> Resu
         build_url: args.build_url.build_url.clone(),
         ..SelectorArgs::default()
     };
-    let target =
-        resolve_build_selector(&session, &selector, non_interactive(global) || global.json).await?;
+    let target = resolve_build_selector(
+        &session,
+        &selector,
+        non_interactive(ctx, global) || global.json,
+    )
+    .await?;
     let build_url = match target {
         ResolvedTarget::Build { build_url, .. } => build_url,
         other => last_build_url(&session, other).await?,

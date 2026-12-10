@@ -1,8 +1,8 @@
 //! The built binary against a fake Jenkins, only for what a real controller
 //! cannot produce: an artifact whose `relativePath` escapes `--dest`, an
-//! error page where a queue item should be, and a history request whose
-//! range Jenkins ignored. The normal paths are proven by the real-Jenkins
-//! suites.
+//! error page where a queue item should be, a history request whose range
+//! Jenkins ignored, and a build that leaves the queue between two reads. The
+//! normal paths are proven by the real-Jenkins suites.
 
 use std::time::Duration;
 
@@ -283,4 +283,94 @@ async fn a_malformed_build_neither_hides_the_next_page_nor_joins_this_one() {
     let (header, shown) = history_page(&recording, builds, 0, 3).await;
     assert_eq!(shown, [numbers[0], numbers[2]]);
     assert!(header.ends_with(" (more available)."), "{header}");
+}
+
+/// A recorded GET, mounted for its path and `tree` query with `body`.
+async fn serve_recorded(
+    server: &MockServer,
+    recording: &serde_json::Value,
+    request_path: &str,
+    body: &serde_json::Value,
+    times: Option<u64>,
+) {
+    let (path_only, tree) = request_path.split_once("?tree=").unwrap();
+    let mock = Mock::given(method("GET"))
+        .and(path(path_only))
+        .and(query_param("tree", tree))
+        .respond_with(
+            ResponseTemplate::new(recording["response"]["status"].as_u64().unwrap() as u16)
+                .insert_header(
+                    "content-type",
+                    recording["response"]["headers"]["content-type"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .set_body_string(body.to_string()),
+        );
+    match times {
+        // Mounted first and ranked first, so later reads fall through.
+        Some(times) => mock.up_to_n_times(times).with_priority(1),
+        None => mock,
+    }
+    .mount(server)
+    .await;
+}
+
+/// `wait --job-url` reads the last build as a baseline, then the queue. A
+/// build that leaves the queue between those reads is in neither, so the
+/// last build is read again: waiting on the baseline would report the
+/// previous build. A real controller cannot hold a build at that point, so
+/// the recorded last build answers the first read as #1 and later ones as #2.
+#[tokio::test]
+async fn wait_for_a_job_takes_a_build_that_left_the_queue_after_the_baseline() {
+    let server = MockServer::start().await;
+    let body = |recording: &serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(recording["response"]["body"].as_str().unwrap()).unwrap()
+    };
+    let request = |recording: &serde_json::Value| {
+        recording["source"]["request"]["path"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let last_build = recorded("wait-last-build");
+    let last_path = request(&last_build);
+    let job_path = last_path.split_once("api/json").unwrap().0.to_string();
+    for (number, times) in [(1, Some(1)), (2, None)] {
+        let mut answer = body(&last_build);
+        answer["lastBuild"]["number"] = number.into();
+        serve_recorded(&server, &last_build, &last_path, &answer, times).await;
+    }
+
+    let queue = recorded("queue-empty");
+    serve_recorded(&server, &queue, &request(&queue), &body(&queue), None).await;
+
+    let status = recorded("build-status");
+    let status_path = request(&status);
+    let (status_build, status_query) = status_path.split_once("api/json").unwrap();
+    assert_eq!(status_build, format!("{job_path}1/"));
+    for number in [1, 2] {
+        let mut answer = body(&status);
+        answer["number"] = number.into();
+        let path = format!("{job_path}{number}/api/json{status_query}");
+        serve_recorded(&server, &status, &path, &answer, None).await;
+    }
+
+    let home = TempDir::new().unwrap();
+    let job_url = format!("{}{job_path}", server.uri());
+    let output = cli(&home, &server)
+        .args(["wait", "--non-interactive", "--json", "--timeout", "10s"])
+        .args(["--job-url", &job_url])
+        .timeout(Duration::from_secs(30))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| {
+        panic!(
+            "stdout {stdout}, stderr {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    assert_eq!(result["data"]["build"]["number"], 2, "{stdout}");
 }

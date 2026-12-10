@@ -53,8 +53,12 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result
         build_url: args.build_url.build_url.clone(),
         ..SelectorArgs::default()
     };
-    let target =
-        resolve_build_selector(&session, &selector, non_interactive(global) || global.json).await?;
+    let target = resolve_build_selector(
+        &session,
+        &selector,
+        non_interactive(ctx, global) || global.json,
+    )
+    .await?;
     let (build_url, build_number) = completed_build(&session, target).await?;
     let status = session.client.get_build_status(&build_url).await?;
     let report = session

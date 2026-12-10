@@ -68,10 +68,11 @@ pub fn command_args<T: clap::Args + clap::FromArgMatches>(argv: &[String]) -> T 
         .expect("menu arguments parse")
 }
 
-/// The raw flag, as the TS commands read it: `--non-interactive`, or
-/// `--quiet`, which implies it. Not the terminal check `is_interactive` does.
-pub fn non_interactive(global: &GlobalArgs) -> bool {
-    global.non_interactive || global.quiet
+/// `--non-interactive`, `--quiet`, which implies it, or no terminal to
+/// prompt on: piped stdio, as agents and scripts run commands, would fail
+/// the first prompt.
+pub fn non_interactive(ctx: &Context, global: &GlobalArgs) -> bool {
+    global.non_interactive || global.quiet || !ctx.stdin_is_tty || !ctx.stdout_is_tty
 }
 
 /// The session for a command without `--jsonl`.

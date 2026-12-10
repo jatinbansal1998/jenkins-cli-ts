@@ -27,9 +27,9 @@ use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolv
 use crate::util::parse_duration_ms;
 use crate::watch::JenkinsOutage;
 use filters::{
-    FilteredLog, count_complete_lines, filter_timestamped_log, is_since_duration,
-    parse_since_cutoff, parse_tail, parse_timestamp_response, split_log_lines, strip_line_ending,
-    tail_log_lines, timestamp_capability_error, transform_log_line,
+    count_complete_lines, filter_timestamped_log, is_since_duration, parse_since_cutoff,
+    parse_tail, parse_timestamp_response, split_log_lines, strip_line_ending, tail_log_lines,
+    timestamp_capability_error, transform_log_line,
 };
 use pipeline::{
     PipelineLogIdentity, PipelineLogResolver, PipelineLogSelection, PipelineLogSelector,
@@ -54,6 +54,8 @@ struct Effective {
     stage_id: Option<String>,
     failed: bool,
     plain: bool,
+    /// Off a terminal Jenkins' hidden console notes are only noise.
+    strip_notes: bool,
     no_timestamps: bool,
     grep: Option<Regex>,
     context: usize,
@@ -73,7 +75,7 @@ pub async fn run_with(
     args: &LogsArgs,
 ) -> Result<u8, CliError> {
     let jsonl = flag(args.jsonl, args.no_jsonl) == Some(true);
-    let non_interactive = non_interactive(global) || jsonl;
+    let non_interactive = non_interactive(ctx, global) || jsonl;
     let mut effective = validate_options(ctx, args, jsonl)?;
     let poll_ms = match args.poll.as_deref().filter(|poll| !poll.trim().is_empty()) {
         Some(poll) => parse_duration_ms(poll, "--poll")?,
@@ -132,7 +134,11 @@ pub async fn run_with(
 
 /// Follows a build `replay` started, as `logs --build-url <url> --follow
 /// --non-interactive` would.
-pub async fn follow_build(session: &Session, build_url: &str) -> Result<u8, CliError> {
+pub async fn follow_build(
+    ctx: &Context,
+    session: &Session,
+    build_url: &str,
+) -> Result<u8, CliError> {
     let selector = SelectorArgs {
         build_url: Some(build_url.to_string()),
         ..SelectorArgs::default()
@@ -155,6 +161,7 @@ pub async fn follow_build(session: &Session, build_url: &str) -> Result<u8, CliE
         stage_id: None,
         failed: false,
         plain: false,
+        strip_notes: !ctx.stdout_is_tty,
         no_timestamps: false,
         grep: None,
         context: 0,
@@ -311,6 +318,7 @@ fn validate_options(ctx: &Context, args: &LogsArgs, jsonl: bool) -> Result<Effec
         stage_id,
         failed,
         plain,
+        strip_notes: !ctx.stdout_is_tty,
         no_timestamps,
         grep,
         context,
@@ -552,19 +560,9 @@ async fn stream_whole_build_logs(
     );
 
     let snapshot = if let Some(since) = &effective.since {
-        Some(
-            read_since_snapshot(
-                client,
-                build_url,
-                since,
-                effective.tail,
-                initial.building,
-                cancel,
-            )
-            .await?,
-        )
+        Some(read_since_snapshot(client, build_url, since, initial.building, cancel).await?)
     } else if let Some(tail) = effective.tail {
-        Some(read_tail_snapshot(client, build_url, tail, cancel).await?)
+        Some(read_tail_snapshot(client, build_url, tail, output, cancel).await?)
     } else {
         None
     };
@@ -575,13 +573,17 @@ async fn stream_whole_build_logs(
         offset = snapshot.offset;
         log_open = snapshot.has_more;
         if !snapshot.text.is_empty() {
-            output.chunk(ChunkEvent {
+            let event = ChunkEvent {
                 text: snapshot.text,
                 offset: snapshot.skipped_bytes,
                 next_offset: offset,
                 more: effective.follow || snapshot.has_more,
                 identity: None,
-            });
+            };
+            match effective.tail {
+                Some(tail) => output.chunk_tail(event, tail),
+                None => output.chunk(event),
+            }
         }
     } else if !effective.follow {
         let streamed =
@@ -758,17 +760,19 @@ async fn stream_pipeline_logs(
             state.offset = snapshot.offset;
             snapshot_text.push_str(&snapshot.text);
         }
-        let tailed = tail_log_lines(&snapshot_text, tail);
-        if !tailed.text.is_empty() {
-            let bytes = tailed.text.len() as u64;
-            output.chunk(ChunkEvent {
-                text: tailed.text,
-                offset: tailed.skipped_bytes,
-                next_offset: tailed.skipped_bytes + bytes,
-                more: effective.follow,
-                identity: Some(identity.clone()),
-            });
-            emitted_bytes = tailed.skipped_bytes + bytes;
+        if !snapshot_text.is_empty() {
+            let bytes = snapshot_text.len() as u64;
+            output.chunk_tail(
+                ChunkEvent {
+                    text: snapshot_text,
+                    offset: 0,
+                    next_offset: bytes,
+                    more: effective.follow,
+                    identity: Some(identity.clone()),
+                },
+                tail,
+            );
+            emitted_bytes = bytes;
         }
     } else if !effective.follow || !status.building {
         for state in states.values_mut() {
@@ -955,11 +959,14 @@ struct Snapshot {
 }
 
 /// Reads backwards from the end in growing windows, so the download is sized
-/// to the requested lines rather than to the whole log.
+/// to the requested lines rather than to the whole log. Returns whole lines,
+/// at least `line_count` of them as `output` would show them unless the log
+/// has fewer; the caller cuts the tail.
 async fn read_tail_snapshot(
     client: &JenkinsClient,
     build_url: &str,
     line_count: usize,
+    output: &LogOutput,
     cancel: &CancelSignal,
 ) -> Result<Snapshot, CliError> {
     let size = client.get_console_text_size(build_url).await?;
@@ -971,13 +978,18 @@ async fn read_tail_snapshot(
         if snapshot.cancelled {
             return Ok(snapshot);
         }
-        let tailed = tail_log_lines(&snapshot.text, line_count);
-        // A window opening mid-log may cut its first line, so it holds the
-        // tail only once all requested lines start after a break inside it.
-        if start == 0 || tailed.skipped_bytes > 0 {
+        // A window opening mid-log may cut its first line, so only the lines
+        // after its first break count.
+        let cut = match split_log_lines(&snapshot.text).first() {
+            _ if start == 0 => 0,
+            Some(first) if first.ends_with(['\n', '\r']) => first.len(),
+            _ => snapshot.text.len(),
+        };
+        let whole_lines = &snapshot.text[cut..];
+        if start == 0 || output.kept_line_count(whole_lines) >= line_count {
             return Ok(Snapshot {
-                text: tailed.text,
-                skipped_bytes: start + tailed.skipped_bytes,
+                text: whole_lines.to_string(),
+                skipped_bytes: start + cut as u64,
                 ..snapshot
             });
         }
@@ -1005,7 +1017,6 @@ async fn read_since_snapshot(
     client: &JenkinsClient,
     build_url: &str,
     since: &str,
-    tail: Option<usize>,
     building: bool,
     cancel: &CancelSignal,
 ) -> Result<Snapshot, CliError> {
@@ -1047,16 +1058,9 @@ async fn read_since_snapshot(
         ));
     };
     let filtered = filter_timestamped_log(&timestamps, parse_since_cutoff(since, now)?)?;
-    let tailed = match tail {
-        Some(tail) => tail_log_lines(&filtered.text, tail),
-        None => FilteredLog {
-            text: filtered.text,
-            skipped_bytes: 0,
-        },
-    };
     Ok(Snapshot {
-        text: tailed.text,
-        skipped_bytes: filtered.skipped_bytes + tailed.skipped_bytes,
+        text: filtered.text,
+        skipped_bytes: filtered.skipped_bytes,
         ..log
     })
 }
@@ -1153,7 +1157,8 @@ struct ChunkEvent {
 }
 
 /// Where log events go: raw text on stdout, or JSONL events. `--plain`,
-/// `--no-timestamps` and `--grep` rewrite text output line by line first.
+/// `--no-timestamps`, `--grep` and console-note stripping rewrite them line
+/// by line first.
 struct LogOutput {
     jsonl: bool,
     filter: Option<LineFilter>,
@@ -1161,20 +1166,21 @@ struct LogOutput {
 
 impl LogOutput {
     fn new(jsonl: bool, effective: &Effective) -> LogOutput {
-        let filter =
-            (effective.plain || effective.no_timestamps || effective.grep.is_some()).then(|| {
-                LineFilter {
-                    plain: effective.plain,
-                    no_timestamps: effective.no_timestamps,
-                    grep: effective.grep.clone(),
-                    context: effective.context,
-                    partials: IndexMap::new(),
-                    before: VecDeque::new(),
-                    after: 0,
-                    pending: Vec::new(),
-                    last_event: None,
-                }
-            });
+        let filter = (effective.plain
+            || effective.strip_notes
+            || effective.no_timestamps
+            || effective.grep.is_some())
+        .then(|| LineFilter {
+            plain: effective.plain,
+            strip_notes: effective.strip_notes,
+            no_timestamps: effective.no_timestamps,
+            grep: effective.grep.clone(),
+            context: effective.context,
+            partials: IndexMap::new(),
+            before: VecDeque::new(),
+            after: 0,
+            pending: Vec::new(),
+        });
         LogOutput { jsonl, filter }
     }
 
@@ -1205,8 +1211,58 @@ impl LogOutput {
         }
     }
 
+    /// The last `count` lines of `event`, which is the command's first
+    /// output. A filter that drops lines runs before the cut, so `--tail`
+    /// counts the lines printed; such filters never reach JSONL, so the
+    /// event's offsets do not matter there.
+    fn chunk_tail(&mut self, event: ChunkEvent, count: usize) {
+        let Some(filter) = self.filter.as_mut().filter(|filter| filter.drops_lines()) else {
+            let tailed = tail_log_lines(&event.text, count);
+            self.chunk(ChunkEvent {
+                text: tailed.text,
+                offset: event.offset + tailed.skipped_bytes,
+                ..event
+            });
+            return;
+        };
+        let text = filter.filter_all(event.clone());
+        let tailed = tail_log_lines(&text, count);
+        if !tailed.text.is_empty() {
+            emit_chunk(
+                self.jsonl,
+                &ChunkEvent {
+                    text: tailed.text,
+                    ..event
+                },
+            );
+        }
+    }
+
+    /// How many lines of `text` the output would show, to size a `--tail`
+    /// read.
+    fn kept_line_count(&self, text: &str) -> usize {
+        match self.filter.as_ref().filter(|filter| filter.drops_lines()) {
+            // Only asked before any output, so a copy starts from the same
+            // empty state as the filter.
+            Some(filter) => split_log_lines(&filter.clone().filter_all(ChunkEvent {
+                text: text.to_string(),
+                offset: 0,
+                next_offset: 0,
+                more: false,
+                identity: None,
+            }))
+            .len(),
+            None => split_log_lines(text).len(),
+        }
+    }
+
     fn flush(&mut self) {
-        if let Some(event) = self.filter.as_mut().and_then(LineFilter::flush) {
+        let events = self
+            .filter
+            .as_mut()
+            .map(LineFilter::flush)
+            .unwrap_or_default();
+        for event in events {
             emit_chunk(self.jsonl, &event);
         }
     }
@@ -1254,72 +1310,121 @@ fn emit_chunk(jsonl: bool, event: &ChunkEvent) {
     }
 }
 
-/// Line rewriting for text output.
+/// Line rewriting for output.
 ///
 /// Pipeline streaming interleaves chunks from several node logs. A line
 /// belongs to exactly one node, so partial-line assembly is keyed per node;
 /// grep context is shared because within a stage every step is its own node
 /// and context must span adjacent steps. Surviving lines are batched into one
-/// chunk per incoming chunk; --jsonl never gets here, so per-line offsets are
-/// not needed.
+/// chunk per incoming chunk, whose offsets span the source bytes of those
+/// lines: from where the first one starts to where the last one ends, so a
+/// line finished after another node's chunk spans that chunk too. JSONL gets
+/// only filters that keep every line.
+#[derive(Clone)]
 struct LineFilter {
     plain: bool,
+    strip_notes: bool,
     no_timestamps: bool,
     grep: Option<Regex>,
     context: usize,
-    partials: IndexMap<String, String>,
+    /// Per node: the line still being written, the offset it starts at,
+    /// and the chunk it ended.
+    partials: IndexMap<String, (String, u64, ChunkEvent)>,
     before: VecDeque<String>,
     after: usize,
     pending: Vec<String>,
-    last_event: Option<ChunkEvent>,
 }
 
 impl LineFilter {
+    fn drops_lines(&self) -> bool {
+        self.plain || self.grep.is_some()
+    }
+
     fn chunk(&mut self, event: ChunkEvent) -> Option<ChunkEvent> {
         let key = event
             .identity
             .as_ref()
             .map(|identity| identity.node_id.clone())
             .unwrap_or_default();
-        let mut text = self.partials.shift_remove(&key).unwrap_or_default();
+        let (mut text, offset) = match self.partials.shift_remove(&key) {
+            Some((line, start, _)) => (line, start),
+            None => (String::new(), event.offset),
+        };
         text.push_str(&event.text);
-        self.last_event = Some(event);
         let lines = split_log_lines(&text);
         let last = lines.len().saturating_sub(1);
+        let mut partial_bytes = 0;
         for (index, line) in lines.into_iter().enumerate() {
             // The final line is carried even when it ends in a lone \r: the
             // \n half of a \r\n pair may arrive in the next chunk.
             if index < last || line.ends_with('\n') {
                 self.process_line(&line);
             } else {
-                self.partials.insert(key.clone(), line);
+                partial_bytes = line.len() as u64;
+                // Only a line after a break starts in this chunk.
+                let start = if index == 0 {
+                    offset
+                } else {
+                    event.next_offset.saturating_sub(partial_bytes)
+                };
+                self.partials
+                    .insert(key.clone(), (line, start, event.clone()));
             }
         }
-        self.take_pending()
+        let next_offset = event.next_offset.saturating_sub(partial_bytes);
+        self.take_pending(ChunkEvent {
+            offset,
+            next_offset,
+            ..event
+        })
     }
 
-    fn flush(&mut self) -> Option<ChunkEvent> {
-        let partials: Vec<String> = self.partials.drain(..).map(|(_, line)| line).collect();
-        for partial in partials {
-            self.process_line(&partial);
+    /// Each node's unfinished line, as the end of that node's output.
+    fn flush(&mut self) -> Vec<ChunkEvent> {
+        let partials: Vec<(String, u64, ChunkEvent)> = self
+            .partials
+            .drain(..)
+            .map(|(_, partial)| partial)
+            .collect();
+        partials
+            .into_iter()
+            .filter_map(|(line, start, event)| {
+                self.process_line(&line);
+                self.take_pending(ChunkEvent {
+                    offset: start,
+                    ..event
+                })
+            })
+            .collect()
+    }
+
+    /// The text `event` and everything before it leaves once it is final.
+    fn filter_all(&mut self, event: ChunkEvent) -> String {
+        let more = event.more;
+        let mut text = self.chunk(event).map(|kept| kept.text).unwrap_or_default();
+        if !more {
+            for kept in self.flush() {
+                text.push_str(&kept.text);
+            }
         }
-        self.take_pending()
+        text
     }
 
-    fn take_pending(&mut self) -> Option<ChunkEvent> {
+    fn take_pending(&mut self, template: ChunkEvent) -> Option<ChunkEvent> {
         let pending = std::mem::take(&mut self.pending);
         if pending.is_empty() {
             return None;
         }
-        let last_event = self.last_event.clone()?;
         Some(ChunkEvent {
             text: pending.concat(),
-            ..last_event
+            ..template
         })
     }
 
     fn process_line(&mut self, line: &str) {
-        let Some(transformed) = transform_log_line(line, self.plain, self.no_timestamps) else {
+        let Some(transformed) =
+            transform_log_line(line, self.plain, self.strip_notes, self.no_timestamps)
+        else {
             return;
         };
         let Some(grep) = &self.grep else {
@@ -1358,6 +1463,7 @@ mod tests {
     fn filter(grep: &str, context: usize) -> LineFilter {
         LineFilter {
             plain: false,
+            strip_notes: false,
             no_timestamps: false,
             grep: Some(Regex::new(grep).unwrap()),
             context,
@@ -1365,7 +1471,6 @@ mod tests {
             before: VecDeque::new(),
             after: 0,
             pending: Vec::new(),
-            last_event: None,
         }
     }
 
@@ -1386,7 +1491,7 @@ mod tests {
         assert_eq!(first, None);
         let second = filter.chunk(event("R x\nc\nd\n")).unwrap();
         assert_eq!(second.text, "b\nERR x\nc\n");
-        assert_eq!(filter.flush(), None);
+        assert_eq!(filter.flush(), vec![]);
     }
 
     #[test]
@@ -1455,17 +1560,77 @@ mod tests {
                     stdout.push_str(&kept.text);
                 }
             }
-            if let Some(kept) = filter.flush() {
+            for kept in filter.flush() {
                 stdout.push_str(&kept.text);
             }
             assert_eq!(stdout, expected, "{name}");
         }
     }
 
+    /// Off a terminal JSONL gets the notes stripped too, so a chunk's
+    /// offsets must still cover exactly the source bytes of its lines.
+    #[test]
+    fn stripped_notes_leave_offsets_on_the_source_bytes() {
+        let mut filter = LineFilter {
+            strip_notes: true,
+            grep: None,
+            ..filter("", 0)
+        };
+        let first = "\u{1b}[8mha:////AAA\u{1b}[0m[Pipeline] echo\nhal";
+        let end = 10 + first.len() as u64;
+        let kept = filter
+            .chunk(ChunkEvent {
+                offset: 10,
+                next_offset: end,
+                ..event(first)
+            })
+            .unwrap();
+        assert_eq!(kept.text, "[Pipeline] echo\n");
+        assert_eq!((kept.offset, kept.next_offset), (10, end - 3));
+        let kept = filter
+            .chunk(ChunkEvent {
+                offset: end,
+                next_offset: end + 2,
+                ..event("f\n")
+            })
+            .unwrap();
+        assert_eq!(kept.text, "half\n");
+        assert_eq!((kept.offset, kept.next_offset), (end - 3, end + 2));
+    }
+
+    /// Pipeline offsets count bytes across every node, so a line one node
+    /// finishes after another node's chunk starts where its first part did.
+    #[test]
+    fn a_line_finished_after_another_nodes_chunk_starts_at_its_first_part() {
+        let mut filter = LineFilter {
+            strip_notes: true,
+            grep: None,
+            ..filter("", 0)
+        };
+        let node_event = |node: &str, text: &str, offset: u64| ChunkEvent {
+            offset,
+            next_offset: offset + text.len() as u64,
+            identity: Some(PipelineLogIdentity {
+                stage_id: "6".to_string(),
+                stage_name: "Build".to_string(),
+                node_id: node.to_string(),
+                node_name: format!("step {node}"),
+                path: "Build".to_string(),
+            }),
+            ..event(text)
+        };
+        assert_eq!(filter.chunk(node_event("7", "hal", 0)), None);
+        let other = filter.chunk(node_event("8", "other\n", 3)).unwrap();
+        assert_eq!((other.offset, other.next_offset), (3, 9));
+        let joined = filter.chunk(node_event("7", "f\n", 9)).unwrap();
+        assert_eq!(joined.text, "half\n");
+        assert_eq!((joined.offset, joined.next_offset), (0, 11));
+    }
+
     #[test]
     fn a_trailing_partial_line_is_emitted_on_flush() {
         let mut filter = filter("tail", 0);
         assert_eq!(filter.chunk(event("tail without newline")), None);
-        assert_eq!(filter.flush().unwrap().text, "tail without newline");
+        assert_eq!(filter.flush()[0].text, "tail without newline");
     }
 }
