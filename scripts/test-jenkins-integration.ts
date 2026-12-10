@@ -29,16 +29,17 @@ const buildErrorsOnly = process.argv.includes("--build-errors");
 const prepareNativeManifestPath = readArgumentValue("--prepare-native");
 const shardArgument = readArgumentValue("--shard");
 // CI runs each shard as its own job against its own controller. Order inside a
-// shard matters: jenkins.test.ts checks for an idle controller early on, and
-// the build-errors probes leave builds queued, so they run last.
+// shard matters: jenkins.test.ts checks for an idle controller early on, so a
+// suite that leaves builds queued or running goes last in its shard.
 const INTEGRATION_SHARDS = [
   [
     "tests/integration/jenkins-recordings.test.ts",
     "tests/integration/jenkins-crumbs.test.ts",
     "tests/integration/jenkins-regressions.test.ts",
-    "tests/integration/jenkins-network.test.ts",
     "tests/integration/jenkins.test.ts",
     "tests/integration/jenkins-interactive-writes.test.ts",
+    // Last: its final scenario triggers a build without waiting for it.
+    "tests/integration/jenkins-network.test.ts",
   ],
   [
     "tests/integration/jenkins-pipelines.test.ts",
