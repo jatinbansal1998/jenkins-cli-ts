@@ -1485,11 +1485,13 @@ impl JenkinsClient {
                 filtered.insert(key.to_string(), value.clone());
             }
         }
+        // A failed lookup falls back to `build`, whose response then says
+        // what is wrong with the job (404 for a missing one).
         let parameterized = !filtered.is_empty()
-            || !self
+            || self
                 .get_job_parameter_definitions(job_url)
-                .await?
-                .is_empty();
+                .await
+                .is_ok_and(|definitions| !definitions.is_empty());
         let path = if parameterized {
             "buildWithParameters"
         } else {
