@@ -185,10 +185,9 @@ stage('Test') {
         "^\\[Pipeline\\] stage",
         "--no-follow",
       ]);
-      expect(splitLogLines(framing.stdout)).toEqual([
-        "[Pipeline] stage\n",
-        "[Pipeline] stage\n",
-      ]);
+      expect(framing.stdout.replaceAll("\r\n", "\n")).toBe(
+        "[Pipeline] stage\n[Pipeline] stage\n",
+      );
     });
   }, 120_000);
 
