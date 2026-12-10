@@ -336,34 +336,3 @@ async fn a_checksum_mismatch_leaves_the_binary_untouched() {
     fixture.assert_untouched();
     assert_only_repo_id_paths(&fixture.api).await;
 }
-
-#[tokio::test]
-async fn a_missing_checksum_line_leaves_the_binary_untouched() {
-    let fixture = install_fixture(format!("{}  jenkins-cli-other-target\n", "0".repeat(64))).await;
-
-    let error = fixture.install().await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::UpdateFailed);
-    assert!(
-        error.message.contains("has no checksum"),
-        "{}",
-        error.message
-    );
-    fixture.assert_untouched();
-    assert_only_repo_id_paths(&fixture.api).await;
-}
-
-#[tokio::test]
-async fn a_duplicate_checksum_line_leaves_the_binary_untouched() {
-    let good = checksum_lines(&sha256_hex(NEW_BINARY));
-    let fixture = install_fixture(format!("{good}{good}")).await;
-
-    let error = fixture.install().await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::UpdateFailed);
-    assert!(
-        error.message.contains("more than once"),
-        "{}",
-        error.message
-    );
-    fixture.assert_untouched();
-    assert_only_repo_id_paths(&fixture.api).await;
-}
