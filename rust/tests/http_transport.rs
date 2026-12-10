@@ -1,6 +1,9 @@
-//! The transport's write rules against real sockets: what is retried, what
-//! never is, and how a stale crumb is refreshed (AGENTS.md "Jenkins API
-//! writes", plan §3).
+//! The transport's write rules against real sockets, for what a real
+//! controller cannot produce on demand: a response lost in transit, a stale
+//! crumb, a redirect from a proxy, an `X-Error` detail (AGENTS.md "Jenkins
+//! API writes", plan §3). Timeouts and resets are proven against real Jenkins
+//! by `jenkins-network.test.ts`. The crumb and error responses here are
+//! hand-built, not yet recorded from a real controller.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,27 +52,6 @@ async fn resetting_server() -> (String, Arc<AtomicUsize>) {
         }
     });
     (format!("http://{address}"), accepted)
-}
-
-#[tokio::test]
-async fn non_idempotent_post_is_never_resent_after_a_lost_response() {
-    let (base, accepted) = resetting_server().await;
-    let client = http(&base, 3, false, 2_000);
-    let request = PostRequest::new(format!("{base}/job/a/build"), "trigger build");
-    let error = client
-        .post(&request, WriteKind::NonIdempotent)
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::JenkinsUnreachable);
-    assert_eq!(
-        error.message,
-        "Network error while trying to trigger build."
-    );
-    assert_eq!(
-        accepted.load(Ordering::SeqCst),
-        1,
-        "a retry would queue a second build"
-    );
 }
 
 #[tokio::test]
@@ -134,26 +116,6 @@ async fn crumb_is_cached_between_posts() {
         let request = PostRequest::new(format!("{}/job/a/1/stop", server.uri()), "stop build");
         client.post_ok(&request).await.unwrap();
     }
-}
-
-#[tokio::test]
-async fn a_slow_controller_times_out_without_retry() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_millis(1_500)))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let client = http(&server.uri(), 3, false, 200);
-    let error = client
-        .get(&format!("{}/api/json", server.uri()), "list jobs")
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::JenkinsTimeout);
-    assert_eq!(
-        error.message,
-        "Request timed out while trying to list jobs: Jenkins did not respond within 200ms."
-    );
 }
 
 #[tokio::test]

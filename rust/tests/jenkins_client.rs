@@ -1,5 +1,11 @@
-//! `JenkinsClient` against a mock controller: the calls commands build on
-//! must keep the transport's write rules and Jenkins' wire formats.
+//! `JenkinsClient` calls against a fake controller, only for what a real one
+//! cannot produce on demand: a response lost after Jenkins committed a build,
+//! and a login redirect from an SSO proxy in front of Jenkins. The responses
+//! are hand-built: neither comes from Jenkins itself, so there is no traffic
+//! to record. Everything else is proven by the real-Jenkins suites.
+//!
+//! The lost-response case moves to `jenkins-network.test.ts` once `build`
+//! runs on the Rust binary (PR 2b); delete it then (noted 2026-12-10).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,7 +17,7 @@ use jenkins_cli::jenkins::http::{Http, HttpOptions};
 use jenkins_cli::logger::Logger;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn client(base_url: &str, retries: u64) -> JenkinsClient {
@@ -72,60 +78,4 @@ async fn a_login_redirect_on_a_config_write_is_reported_as_one() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::JenkinsLoginRedirect);
-}
-
-#[tokio::test]
-async fn progressive_log_reads_continue_from_the_reported_offset() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/job/app/7/logText/progressiveText"))
-        .and(query_param("start", "0"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("x-text-size", "6")
-                .insert_header("x-more-data", "true")
-                .set_body_string("hello\n"),
-        )
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/job/app/7/logText/progressiveText"))
-        .and(query_param("start", "6"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("x-text-size", "12")
-                .set_body_string("world\n"),
-        )
-        .mount(&server)
-        .await;
-    let jenkins = client(&server.uri(), 0);
-    let build_url = format!("{}/job/app/7/", server.uri());
-    let first = jenkins.get_console_chunk(&build_url, 0).await.unwrap();
-    assert_eq!(
-        (first.text.as_str(), first.next_start, first.has_more),
-        ("hello\n", 6, true)
-    );
-    let second = jenkins
-        .get_console_chunk(&build_url, first.next_start)
-        .await
-        .unwrap();
-    assert_eq!(
-        (second.text.as_str(), second.next_start, second.has_more),
-        ("world\n", 12, false)
-    );
-}
-
-#[tokio::test]
-async fn a_missing_job_maps_to_not_found() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(404))
-        .mount(&server)
-        .await;
-    let jenkins = client(&server.uri(), 0);
-    let error = jenkins
-        .get_job_status(&format!("{}/job/missing/", server.uri()))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::JenkinsNotFound);
 }
