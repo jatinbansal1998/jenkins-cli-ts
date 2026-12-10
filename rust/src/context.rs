@@ -17,6 +17,8 @@ pub struct Context {
     /// Shared with the HTTP client, which logs every request in debug mode.
     pub logger: Arc<Logger>,
     pub stdout_is_tty: bool,
+    /// Prompts need a terminal on both ends.
+    pub stdin_is_tty: bool,
     /// `None` off a terminal.
     pub terminal_columns: Option<usize>,
 }
@@ -34,6 +36,7 @@ impl Context {
             paths,
             logger,
             stdout_is_tty,
+            stdin_is_tty: output::stdin_is_terminal(),
             terminal_columns: if stdout_is_tty {
                 output::terminal_columns()
             } else {

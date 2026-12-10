@@ -145,6 +145,24 @@ pub struct Http {
     logger: Arc<Logger>,
 }
 
+/// `location` resolved against the request, reduced to origin and path;
+/// `None` for anything but http(s).
+pub fn sanitize_redirect_location(location: &str, request_url: &str) -> Option<String> {
+    if location.is_empty() {
+        return None;
+    }
+    let base = url::Url::parse(request_url).ok()?;
+    let resolved = base.join(location).ok()?;
+    if resolved.scheme() != "http" && resolved.scheme() != "https" {
+        return None;
+    }
+    Some(format!(
+        "{}{}",
+        resolved.origin().ascii_serialization(),
+        resolved.path()
+    ))
+}
+
 /// Everything [`Http::send`] needs for one exchange.
 pub struct SendRequest {
     pub method: Method,
@@ -600,10 +618,14 @@ impl Http {
             )
         };
         let headers = headers_block(response.headers().iter().map(|(name, value)| {
-            (
-                name.as_str().to_string(),
-                String::from_utf8_lossy(value.as_bytes()).to_string(),
-            )
+            let text = String::from_utf8_lossy(value.as_bytes()).to_string();
+            // An SSO redirect's query can carry one-time state; keep the route only.
+            let text = if name.as_str() == "location" {
+                sanitize_redirect_location(&text, url).unwrap_or_else(|| "<omitted>".to_string())
+            } else {
+                text
+            };
+            (name.as_str().to_string(), text)
         }));
         self.logger.log_api(&[head, headers], Utc::now());
     }

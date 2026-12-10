@@ -40,6 +40,19 @@ pub fn stdout_is_terminal() -> bool {
     io::stdout().is_terminal()
 }
 
+pub fn stdin_is_terminal() -> bool {
+    use std::io::IsTerminal;
+    io::stdin().is_terminal()
+}
+
+/// Status text for people (the interactive intro) on stderr, so stdout
+/// stays the command's output.
+pub fn write_stderr(text: &str) {
+    if !is_quiet() {
+        write_or_exit(io::stderr().lock(), text);
+    }
+}
+
 pub fn terminal_columns() -> Option<usize> {
     console::Term::stdout()
         .size_checked()
