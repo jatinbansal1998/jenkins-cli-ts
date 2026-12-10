@@ -1395,6 +1395,70 @@ mod tests {
         assert_eq!(kept.text, "ERROR one\naax\n");
     }
 
+    /// TS #147: partial lines are assembled per Pipeline node, and a CRLF
+    /// split across two chunks stays one line.
+    #[test]
+    fn partial_lines_join_per_node_and_across_a_split_crlf() {
+        let node_event = |node: Option<&str>, text: &str| ChunkEvent {
+            identity: node.map(|node| PipelineLogIdentity {
+                stage_id: "6".to_string(),
+                stage_name: "Build".to_string(),
+                node_id: node.to_string(),
+                node_name: format!("step {node}"),
+                path: "Build".to_string(),
+            }),
+            ..event(text)
+        };
+        struct Case {
+            name: &'static str,
+            grep: &'static str,
+            context: usize,
+            /// Each chunk's Pipeline node, if any, and its text.
+            chunks: &'static [(Option<&'static str>, &'static str)],
+            expected: &'static str,
+        }
+        let cases = [
+            Case {
+                name: "another node's line between a node's chunks",
+                grep: "line",
+                context: 0,
+                chunks: &[
+                    (Some("7"), "seven line, no newline yet"),
+                    (Some("8"), "eight line\n"),
+                    (Some("7"), " ends\n"),
+                ],
+                expected: "eight line\nseven line, no newline yet ends\n",
+            },
+            Case {
+                name: "CR in one chunk, LF in the next",
+                grep: "one",
+                context: 1,
+                chunks: &[(None, "line one\r"), (None, "\nline two\nline three\n")],
+                expected: "line one\r\nline two\n",
+            },
+        ];
+        for Case {
+            name,
+            grep,
+            context,
+            chunks,
+            expected,
+        } in cases
+        {
+            let mut filter = filter(grep, context);
+            let mut stdout = String::new();
+            for (node, text) in chunks {
+                if let Some(kept) = filter.chunk(node_event(*node, text)) {
+                    stdout.push_str(&kept.text);
+                }
+            }
+            if let Some(kept) = filter.flush() {
+                stdout.push_str(&kept.text);
+            }
+            assert_eq!(stdout, expected, "{name}");
+        }
+    }
+
     #[test]
     fn a_trailing_partial_line_is_emitted_on_flush() {
         let mut filter = filter("tail", 0);

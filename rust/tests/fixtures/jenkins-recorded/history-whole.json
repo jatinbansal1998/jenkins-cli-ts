@@ -1,0 +1,19 @@
+{
+  "recordedOn": "2026-12-10",
+  "source": {
+    "controller": "jenkins/jenkins:lts-jdk21 started by scripts/test-jenkins-integration.ts",
+    "jenkinsVersion": "2.568.1",
+    "request": {
+      "method": "GET",
+      "path": "/job/cli-recording-history/api/json?tree=builds[number,result,building,timestamp,duration,estimatedDuration,actions[parameters[name,value],_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls,causes[shortDescription,userId,userName]]],lastBuild[number]"
+    }
+  },
+  "scrubbing": "Recorded by tests/integration/jenkins-recordings.test.ts; see its header comment.",
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json;charset=utf-8"
+    },
+    "body": "{\"_class\":\"hudson.model.FreeStyleProject\",\"builds\":[{\"_class\":\"hudson.model.FreeStyleBuild\",\"actions\":[{\"_class\":\"hudson.model.CauseAction\",\"causes\":[{\"_class\":\"hudson.model.Cause$UserIdCause\",\"shortDescription\":\"Started by user integration-test\",\"userId\":\"integration-test\",\"userName\":\"integration-test\"}]},{},{},{\"_class\":\"org.jenkinsci.plugins.displayurlapi.actions.RunDisplayAction\"}],\"building\":false,\"duration\":2,\"estimatedDuration\":1,\"number\":4,\"result\":\"SUCCESS\",\"timestamp\":1796915467740},{\"_class\":\"hudson.model.FreeStyleBuild\",\"actions\":[{\"_class\":\"hudson.model.CauseAction\",\"causes\":[{\"_class\":\"hudson.model.Cause$UserIdCause\",\"shortDescription\":\"Started by user integration-test\",\"userId\":\"integration-test\",\"userName\":\"integration-test\"}]},{},{},{\"_class\":\"org.jenkinsci.plugins.displayurlapi.actions.RunDisplayAction\"}],\"building\":false,\"duration\":1,\"estimatedDuration\":1,\"number\":3,\"result\":\"SUCCESS\",\"timestamp\":1796915467727},{\"_class\":\"hudson.model.FreeStyleBuild\",\"actions\":[{\"_class\":\"hudson.model.CauseAction\",\"causes\":[{\"_class\":\"hudson.model.Cause$UserIdCause\",\"shortDescription\":\"Started by user integration-test\",\"userId\":\"integration-test\",\"userName\":\"integration-test\"}]},{},{},{\"_class\":\"org.jenkinsci.plugins.displayurlapi.actions.RunDisplayAction\"}],\"building\":false,\"duration\":1,\"estimatedDuration\":1,\"number\":2,\"result\":\"SUCCESS\",\"timestamp\":1796915467662},{\"_class\":\"hudson.model.FreeStyleBuild\",\"actions\":[{\"_class\":\"hudson.model.CauseAction\",\"causes\":[{\"_class\":\"hudson.model.Cause$UserIdCause\",\"shortDescription\":\"Started by user integration-test\",\"userId\":\"integration-test\",\"userName\":\"integration-test\"}]},{},{},{\"_class\":\"org.jenkinsci.plugins.displayurlapi.actions.RunDisplayAction\"}],\"building\":false,\"duration\":4,\"estimatedDuration\":1,\"number\":1,\"result\":\"SUCCESS\",\"timestamp\":1796915467169}],\"lastBuild\":{\"_class\":\"hudson.model.FreeStyleBuild\",\"number\":4}}"
+  }
+}
