@@ -27,7 +27,7 @@ const ENTRY = "./src/index.ts";
 const DIST = "./dist";
 const RELEASE = process.argv.includes("--release");
 
-const REPO_SLUG = "jatinbansal1998/jenkins-cli-ts";
+const REPO_SLUG = "jatinbansal1998/jenkins-cli";
 
 // ---------------------------------------------------------------------------
 // Helpers

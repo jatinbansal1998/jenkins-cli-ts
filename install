@@ -96,7 +96,7 @@ print "Jenkins CLI installer"
 
 ensure_downloader
 
-base_url="https://github.com/jatinbansal1998/jenkins-cli-ts/releases/latest/download"
+base_url="https://github.com/jatinbansal1998/jenkins-cli/releases/latest/download"
 
 asset_name="$(detect_asset)"
 

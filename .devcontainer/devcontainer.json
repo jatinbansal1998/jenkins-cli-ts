@@ -1,7 +1,7 @@
 {
-  "name": "jenkins-cli-ts",
+  "name": "jenkins-cli",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
-  "workspaceFolder": "/workspaces/jenkins-cli-ts",
+  "workspaceFolder": "/workspaces/jenkins-cli",
   "features": {
     "ghcr.io/devcontainers-extra/features/bun:1": {}
   },

@@ -12,7 +12,7 @@ See [Install](../README.md#install) in the README.
 
 1. Create a GitHub repository named `homebrew-tap`.
 2. Add GitHub Actions repository secret `HOMEBREW_TAP_TOKEN` in
-   `jatinbansal1998/jenkins-cli-ts`.
+   `jatinbansal1998/jenkins-cli`.
 3. Use a fine-grained token with:
    - `Contents: Read and write` on `jatinbansal1998/homebrew-tap`
    - `Metadata: Read`
@@ -49,7 +49,7 @@ gh repo clone jatinbansal1998/homebrew-tap -- --depth 1
 cd homebrew-tap
 curl -fsSL \
   -o Formula/jenkins-cli.rb \
-  "https://github.com/jatinbansal1998/jenkins-cli-ts/releases/download/${TAG}/homebrew-jenkins-cli.rb"
+  "https://github.com/jatinbansal1998/jenkins-cli/releases/download/${TAG}/homebrew-jenkins-cli.rb"
 git add Formula/jenkins-cli.rb
 git commit -m "jenkins-cli ${TAG}"
 git push origin HEAD:main
