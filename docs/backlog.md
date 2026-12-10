@@ -143,6 +143,7 @@ empty. There are no TODO or FIXME comments in source.
 - [ ] **F16.** `update` is a no-op on Windows (`update.ts:355`, "not yet
       perfectly supported").
 - [ ] **F17.** No Windows arm64 binary in `release.yml`.
+
 ### Deliberately deferred (per #120, leave unless asked)
 
 Job enable/disable/delete/rename, node online/offline,
