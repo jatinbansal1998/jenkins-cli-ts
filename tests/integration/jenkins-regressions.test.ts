@@ -20,6 +20,14 @@ async function post(path: string): Promise<Response> {
   return response;
 }
 
+async function get(path: string): Promise<Response> {
+  const response = await fetch(`${jenkinsUrl}${path}`, {
+    headers: { Authorization: adminAuthorization },
+  });
+  await response.body?.cancel();
+  return response;
+}
+
 describe.skipIf(!jenkinsUrl)("past fixes on real Jenkins", () => {
   // TS 1.1.0-rc.3: logs used to wait forever for the build of a queue item
   // that was cancelled and so will never start one.
@@ -41,6 +49,44 @@ describe.skipIf(!jenkinsUrl)("past fixes on real Jenkins", () => {
       expect(logs.stderr).toContain(
         `ERROR: Queue item ${queueUrl} was cancelled before its build started.`,
       );
+    });
+  }, 60_000);
+
+  // decodeURIComponent throws on "%+A", so 1.x refused this source. The
+  // port's hex parser took it as a newline and sent the createItem POST.
+  test("create --copy-from refuses a source URL with a malformed escape", async () => {
+    const suffix = Date.now().toString(36);
+    const refused = `cli-bad-escape-copy-${suffix}`;
+    const copied = `cli-good-escape-copy-${suffix}`;
+    await withCliHome(async (home) => {
+      try {
+        const bad = await invokeCli(home, [
+          "create",
+          refused,
+          "--copy-from",
+          `${jenkinsUrl}/job/cli-exact%+A/`,
+          "--json",
+        ]);
+        expect(JSON.parse(bad.stdout).error.code, bad.output).toBe(
+          "JOB_NOT_FOUND",
+        );
+        expect((await get(`/job/${refused}/api/json`)).status).toBe(404);
+
+        const good = await invokeCli(home, [
+          "create",
+          copied,
+          "--copy-from",
+          `${jenkinsUrl}/job/cli-%65xact/`,
+          "--json",
+        ]);
+        expect(good.exitCode, good.output).toBe(0);
+        expect(JSON.parse(good.stdout).data.copiedFrom).toBe("cli-exact");
+        expect((await get(`/job/${copied}/api/json`)).status).toBe(200);
+      } finally {
+        for (const name of [refused, copied]) {
+          await post(`/job/${name}/doDelete`);
+        }
+      }
     });
   }, 60_000);
 });

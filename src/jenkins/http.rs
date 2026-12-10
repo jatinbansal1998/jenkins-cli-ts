@@ -868,14 +868,23 @@ pub fn is_html_body(content_type: &str, body: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '>'))
 }
 
-/// The path of `value` resolved against `base`, for comparing redirect
-/// targets without their host spelling.
+/// The path of `value` resolved against `base`, with a trailing slash, for
+/// comparing job and redirect URLs without their host spelling. Jenkins
+/// redirects to `job/x/` while the CLI often holds `job/x`.
 pub fn url_path(value: &str, base: Option<&str>) -> Option<String> {
+    if value.is_empty() {
+        return None;
+    }
     let parsed = match base {
         Some(base) => url::Url::parse(base).ok()?.join(value).ok()?,
         None => url::Url::parse(value).ok()?,
     };
-    Some(parsed.path().to_string())
+    let path = parsed.path();
+    Some(if path.ends_with('/') {
+        path.to_string()
+    } else {
+        format!("{path}/")
+    })
 }
 
 /// `new URL(path, dir)` where `dir` gets a trailing slash first.

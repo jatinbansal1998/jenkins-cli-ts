@@ -63,10 +63,18 @@ async function jenkinsVersion(): Promise<string> {
 }
 
 /** Sends one request to the controller and returns it scrubbed. */
-async function capture(method: string, path: string): Promise<Recording> {
+async function capture(
+  method: string,
+  path: string,
+  form?: string,
+): Promise<Recording> {
   const response = await fetch(`${jenkinsUrl}${path}`, {
     method,
-    headers: { Authorization: adminAuthorization },
+    headers: {
+      Authorization: adminAuthorization,
+      ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
+    },
+    body: form,
     redirect: "manual",
   });
   const headers: Record<string, string> = {};
@@ -255,12 +263,15 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
       );
       return inputs.length > 0 ? true : undefined;
     });
-    const replay = await post(
+    // The redirect is what tells the CLI the replay was accepted
+    // (replay_build in src/jenkins/client.rs).
+    const replay = await capture(
+      "POST",
       `${jobPath}1/replay/run`,
       `json=${encodeURIComponent(JSON.stringify({ mainScript: "if (params.HOLD) { input message: 'hold', id: 'Hold' }" }))}`,
-      "application/x-www-form-urlencoded",
     );
-    expect(replay.status).toBe(302);
+    expect(replay.response.status).toBe(302);
+    await recordOrVerify("replay-run", replay);
     // The fields the CLI asks for when it looks for the build a replay
     // started (find_replayed_build in src/jenkins/client.rs).
     const causes = "actions[causes[_class,shortDescription,userId]]";

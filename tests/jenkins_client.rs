@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use jenkins_cli::error::ErrorCode;
 use jenkins_cli::jenkins::client::{InputOperation, JenkinsClient};
 use jenkins_cli::jenkins::http::{Http, HttpOptions, PostSubmission, RejectionKind};
+use jenkins_cli::jenkins::models::ReplayScripts;
 use jenkins_cli::logger::Logger;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
@@ -203,6 +204,40 @@ async fn a_success_whose_body_stalls_is_unconfirmed() {
             reason: "the HTTP 200 response body could not be read while trying to abort pending input (body did not finish within 300ms)".to_string(),
         }
     );
+}
+
+/// Jenkins answers an accepted replay with a redirect to `job/x/`, while
+/// `replay` holds the job URL without the slash. Against a real controller
+/// `replay` still finds the build, so only the classification shows a
+/// mismatch; the reply is the recorded one, at the recorded path.
+#[tokio::test]
+async fn a_replay_redirected_to_its_job_is_accepted() {
+    let recording = recorded("replay-run");
+    let reply = &recording["response"];
+    let server = MockServer::start().await;
+    let job_path = reply["headers"]["location"].as_str().unwrap();
+    Mock::given(method("POST"))
+        .and(path(format!("{job_path}1/replay/run")))
+        .respond_with(
+            ResponseTemplate::new(reply["status"].as_u64().unwrap() as u16)
+                .insert_header("location", job_path),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let job_url = format!("{}{}", server.uri(), job_path.trim_end_matches('/'));
+    let submission = client(&server.uri(), "alice")
+        .replay_build(
+            &format!("{job_url}/1/"),
+            &job_url,
+            &ReplayScripts {
+                main_script: "echo 'replayed'".to_string(),
+                loaded_scripts: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(submission, PostSubmission::Accepted);
 }
 
 /// A fake controller answering with the recorded queue (a replay of build 1

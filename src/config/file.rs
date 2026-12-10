@@ -137,8 +137,10 @@ pub fn read_auth_config(config_file: &Path) -> Result<Option<JenkinsConfig>, Cli
     let Some(Value::Object(raw_profiles)) = record.get("profiles") else {
         return Ok(Some(config));
     };
-    for (raw_name, raw_profile) in raw_profiles {
-        let name = raw_name.trim().to_string();
+    let mut raw_entries: Vec<(&String, &Value)> = raw_profiles.iter().collect();
+    raw_entries.sort_by_key(|(name, _)| js_key_rank(name));
+    for (raw_name, raw_profile) in raw_entries {
+        let name = normalize_profile_name(raw_name);
         if name.is_empty() || config.profiles.contains_key(&name) {
             continue;
         }
@@ -146,6 +148,11 @@ pub fn read_auth_config(config_file: &Path) -> Result<Option<JenkinsConfig>, Cli
             config.profiles.insert(name, profile);
         }
     }
+    // TS adds these to a JS object, so a recovered "2" still lists before a
+    // complete "b" and becomes the fallback default.
+    config
+        .profiles
+        .sort_by_cached_key(|name, _| js_key_rank(name));
     let requested_default =
         normalize_optional_string(record.get("defaultProfile").and_then(Value::as_str));
     if let Some(name) = requested_default
@@ -166,7 +173,7 @@ fn parse_incomplete_auth_profile(raw: &Value) -> Option<ProfileConfig> {
     let token = ["jenkinsApiToken", "apiToken", "JENKINS_API_TOKEN"]
         .iter()
         .find_map(|key| record.get(*key).and_then(Value::as_str))
-        .map(|token| token.trim().to_string())
+        .map(|token| js_trim(token).to_string())
         .unwrap_or_default();
     Some(ProfileConfig {
         jenkins_url,

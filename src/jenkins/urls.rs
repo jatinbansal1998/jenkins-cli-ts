@@ -98,6 +98,10 @@ pub fn decode_uri_component(value: &str) -> Option<String> {
     while index < bytes.len() {
         if bytes[index] == b'%' {
             let hex = value.get(index + 1..index + 3)?;
+            // `from_str_radix` also takes a leading `+`, which JS rejects.
+            if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
             decoded.push(u8::from_str_radix(hex, 16).ok()?);
             index += 3;
         } else {
@@ -152,5 +156,6 @@ mod tests {
             Some("a b/ü")
         );
         assert_eq!(decode_uri_component("%zz"), None);
+        assert_eq!(decode_uri_component("%+A"), None);
     }
 }

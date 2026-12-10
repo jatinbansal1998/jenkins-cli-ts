@@ -273,6 +273,11 @@ fn read_watch_keys(state: &ControlState) {
         if ready == 0 {
             continue;
         }
+        // A key that arrives after the watch ended belongs to the next
+        // prompt, as in TS, which stopped listening the moment it ended.
+        if state.done.load(Ordering::SeqCst) {
+            return;
+        }
         // SAFETY: reads at most the buffer's length into it.
         let read =
             unsafe { libc::read(libc::STDIN_FILENO, buffer.as_mut_ptr().cast(), buffer.len()) };
@@ -307,7 +312,8 @@ fn read_watch_keys(state: &ControlState) {
         if waited == WAIT_TIMEOUT {
             continue;
         }
-        if waited != WAIT_OBJECT_0 {
+        // A key after the watch ended is the next prompt's, as on unix.
+        if waited != WAIT_OBJECT_0 || state.done.load(Ordering::SeqCst) {
             return;
         }
         let mut read = 0u32;

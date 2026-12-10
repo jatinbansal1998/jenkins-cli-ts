@@ -1258,7 +1258,7 @@ impl JenkinsClient {
                 "list queue items",
             )
             .await?;
-        let job_path = slash_path(job_url, None);
+        let job_path = url_path(job_url, None);
         let queued = queue
             .items
             .unwrap_or_default()
@@ -1270,7 +1270,7 @@ impl JenkinsClient {
                         .task
                         .as_ref()
                         .and_then(|t| t.url.as_deref())
-                        .and_then(|url| slash_path(url, None))
+                        .and_then(|url| url_path(url, None))
                         == job_path
                     && is_replay_by(item.actions.as_ref(), source_build_number, &self.user)
             })
@@ -1829,19 +1829,6 @@ fn queue_task_job_path(path: &str) -> Option<String> {
     static JOB: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"/(job/[^/]+(?:/job/[^/]+)*)/?$").unwrap());
     JOB.captures(path).map(|caps| caps[1].to_string())
-}
-
-/// A URL's path with a trailing slash.
-fn slash_path(value: &str, base: Option<&str>) -> Option<String> {
-    if value.is_empty() {
-        return None;
-    }
-    let path = url_path(value, base)?;
-    Some(if path.ends_with('/') {
-        path
-    } else {
-        format!("{path}/")
-    })
 }
 
 /// The TS warning prints the raw entry as JSON; the fields it can show are

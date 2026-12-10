@@ -262,3 +262,96 @@ fn a_failed_write_exits_nonzero() {
         "{stderr}"
     );
 }
+
+fn write_config(home: &TempDir, json: &str) {
+    let dir = home.path().join("config");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("jenkins-cli-config.json"), json).unwrap();
+}
+
+fn auth_current(home: &TempDir, extra: &[&str]) -> serde_json::Value {
+    let output = cli(home)
+        .args(["auth", "current", "--json"])
+        .args(extra)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// JS `trim` keeps U+0085, which Rust's `trim` strips.
+#[test]
+fn login_saves_credentials_trimmed_as_typescript_trims_them() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args([
+            "auth",
+            "login",
+            "--non-interactive",
+            "--no-keychain",
+            "--url",
+            "https://jenkins.example",
+            "--user",
+            " alice\u{85}",
+            "--token",
+            "token\u{85}",
+        ])
+        .assert()
+        .success();
+    let saved: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(home.path().join("config").join("jenkins-cli-config.json")).unwrap(),
+    )
+    .unwrap();
+    let profile = &saved["profiles"]["default"];
+    assert_eq!(profile["jenkinsUser"], "alice\u{85}");
+    assert_eq!(profile["jenkinsApiToken"], "token\u{85}");
+}
+
+/// With no complete profile and no default, TS's fallback default is the
+/// first key of a JS object, where integer-like keys come first.
+#[test]
+fn auth_current_falls_back_to_the_profile_typescript_lists_first() {
+    let home = TempDir::new().unwrap();
+    write_config(
+        &home,
+        r#"{"profiles":{"b":{"jenkinsUrl":"https://b.example","jenkinsUser":"u"},
+                        "2":{"jenkinsUrl":"https://two.example","jenkinsUser":"u"}}}"#,
+    );
+    let current = auth_current(&home, &[]);
+    assert_eq!(current["data"]["profile"], "2", "{current}");
+}
+
+/// A profile without a token is still found by its JS-trimmed name, so the
+/// report says the token is missing rather than that the profile is unknown.
+#[test]
+fn auth_current_finds_a_tokenless_profile_by_its_trimmed_name() {
+    let home = TempDir::new().unwrap();
+    write_config(
+        &home,
+        "{\"profiles\":{\"\u{feff}prod\":{\"jenkinsUrl\":\"https://p.example\",\"jenkinsUser\":\"u\"}}}",
+    );
+    let current = auth_current(&home, &["--profile", "prod"]);
+    assert_eq!(current["data"]["profile"], "prod", "{current}");
+    assert_eq!(current["data"]["tokenPresent"], false, "{current}");
+}
+
+/// JS `decodeURIComponent` throws on `%+A`; Rust's hex parser accepts a
+/// leading `+`. The copy source must be refused before anything is sent.
+#[test]
+fn create_refuses_a_copy_source_with_a_malformed_escape() {
+    let home = TempDir::new().unwrap();
+    let output = cli(&home)
+        .env("JENKINS_URL", "http://127.0.0.1:9")
+        .env("JENKINS_USER", "u")
+        .env("JENKINS_API_TOKEN", "t")
+        .args([
+            "create",
+            "copy",
+            "--copy-from",
+            "http://127.0.0.1:9/job/a%+A/",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["error"]["code"], "JOB_NOT_FOUND", "{error}");
+}
