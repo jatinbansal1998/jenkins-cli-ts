@@ -1,8 +1,10 @@
 //! `list`, also the default command. Ported from `src/commands/list.ts`.
 
+use super::input::{PendingInputsTarget, run_pending_inputs_menu};
+use super::wait::watch_from_menu;
 use super::{
-    command_args, history, logs, menu_action_not_ported, non_interactive, open_session, params,
-    parse_limit, status,
+    build, cancel, command_args, history, logs, non_interactive, open_session, params, parse_limit,
+    rerun, status,
 };
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ListOptions;
@@ -121,6 +123,7 @@ async fn run_action(
         ..global.clone()
     };
     match action {
+        MenuAction::Build => return build::run_from_menu(ctx, session, global, &job.url).await,
         MenuAction::ViewParams => {
             params::run_with(session, &quiet_global, &command_args(&job_url)).await?;
         }
@@ -130,10 +133,35 @@ async fn run_action(
         MenuAction::History => {
             history::run_with(ctx, session, global, &command_args(&job_url)).await?;
         }
+        MenuAction::Watch => {
+            let waited = watch_from_menu(ctx, session, job_url[0].clone(), None).await?;
+            if waited.cancelled {
+                return Ok(ActionEffect::WatchCancelled);
+            }
+        }
         MenuAction::Logs => {
             logs::run_with(ctx, session, global, &command_args(&job_url)).await?;
         }
-        _ => return Err(menu_action_not_ported(&session.env, action)),
+        MenuAction::PendingInputs => {
+            let label = job_display_label(job);
+            let opened_from = PendingInputsTarget {
+                job_url: &job.url,
+                job_label: Some(&label),
+                build_url: None,
+                queue_url: None,
+            };
+            run_pending_inputs_menu(ctx, session, opened_from).await?;
+        }
+        MenuAction::Cancel => {
+            cancel::run_with(ctx, session, global, &command_args(&job_url)).await?;
+        }
+        MenuAction::Rerun => {
+            rerun::run_with(session, global, &command_args(&job_url)).await?;
+        }
+        MenuAction::RerunLast => rerun::run_rerun_last(session, &job.url).await?,
+        MenuAction::Search | MenuAction::Exit | MenuAction::Done => {
+            return Ok(ActionEffect::Error);
+        }
     }
     Ok(ActionEffect::Ok)
 }
