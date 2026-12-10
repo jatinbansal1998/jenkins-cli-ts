@@ -200,6 +200,9 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
               text: `Next action for ${jenkinsUrl}/job/cli-smoke`,
               input: `${down}\r`,
             },
+            // macOS Expect reads the raw stream, where moving the cursor
+            // redraws the menu title; sync on the rerun's own tip first.
+            { text: "OK: TIP: Non-interactive equivalent:", input: "" },
             { text: `Next action for ${jenkinsUrl}/job/cli-smoke`, input: "" },
           ],
         );
