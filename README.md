@@ -1,12 +1,12 @@
 # Jenkins CLI
 
-[![CI](https://github.com/jatinbansal1998/jenkins-cli-ts/actions/workflows/post-merge.yml/badge.svg?branch=main)](https://github.com/jatinbansal1998/jenkins-cli-ts/actions/workflows/post-merge.yml?query=branch%3Amain)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/jatinbansal1998/jenkins-cli-ts)
-[![CodeQL](https://github.com/jatinbansal1998/jenkins-cli-ts/actions/workflows/codeql.yml/badge.svg)](https://github.com/jatinbansal1998/jenkins-cli-ts/actions/workflows/codeql.yml)
-[![stable](https://img.shields.io/github/v/release/jatinbansal1998/jenkins-cli-ts?color=blue&label=stable)](https://github.com/jatinbansal1998/jenkins-cli-ts/releases/latest)
-[![prerelease](https://img.shields.io/github/v/release/jatinbansal1998/jenkins-cli-ts?include_prereleases&color=orange&label=prerelease)](https://github.com/jatinbansal1998/jenkins-cli-ts/releases)
+[![CI](https://github.com/jatinbansal1998/jenkins-cli/actions/workflows/post-merge.yml/badge.svg?branch=main)](https://github.com/jatinbansal1998/jenkins-cli/actions/workflows/post-merge.yml?query=branch%3Amain)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/jatinbansal1998/jenkins-cli)
+[![CodeQL](https://github.com/jatinbansal1998/jenkins-cli/actions/workflows/codeql.yml/badge.svg)](https://github.com/jatinbansal1998/jenkins-cli/actions/workflows/codeql.yml)
+[![stable](https://img.shields.io/github/v/release/jatinbansal1998/jenkins-cli?color=blue&label=stable)](https://github.com/jatinbansal1998/jenkins-cli/releases/latest)
+[![prerelease](https://img.shields.io/github/v/release/jatinbansal1998/jenkins-cli?include_prereleases&color=orange&label=prerelease)](https://github.com/jatinbansal1998/jenkins-cli/releases)
 [![built with Bun](https://img.shields.io/badge/built%20with-Bun-F9F1E5?logo=bun&logoColor=000)](https://bun.sh)
-[![License: MIT](https://img.shields.io/github/license/jatinbansal1998/jenkins-cli-ts?color=green)](LICENSE)
+[![License: MIT](https://img.shields.io/github/license/jatinbansal1998/jenkins-cli?color=green)](LICENSE)
 
 Build jobs, stream logs, inspect results, and manage multiple Jenkins profiles
 from your terminal. Interactive job search and menus for daily use; JSON output
@@ -19,7 +19,7 @@ for scripts and agents. Ships as a native executable. No Java or Bun required.
 On macOS or Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/jatinbansal1998/jenkins-cli-ts/main/install | bash
+curl -fsSL https://raw.githubusercontent.com/jatinbansal1998/jenkins-cli/main/install | bash
 ```
 
 The installer puts `jenkins-cli` in `~/.local/bin`. Add that directory to your
@@ -33,7 +33,7 @@ brew install jatinbansal1998/tap/jenkins-cli
 ```
 
 Native binaries for macOS and Linux (x64/arm64, including Linux musl) and Windows
-(x64) are also available from [GitHub Releases](https://github.com/jatinbansal1998/jenkins-cli-ts/releases).
+(x64) are also available from [GitHub Releases](https://github.com/jatinbansal1998/jenkins-cli/releases).
 
 Upgrade standalone installs with `jenkins-cli update`, or Homebrew installs with
 `brew upgrade jenkins-cli`. On Windows, download the new executable from Releases.

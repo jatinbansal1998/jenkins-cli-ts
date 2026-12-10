@@ -1,7 +1,7 @@
 ---
 name: release
 description: >
-  Cut a manual stable release for jenkins-cli-ts: bump package version (unless the
+  Cut a manual stable release for jenkins-cli: bump package version (unless the
   user specifies one), tag vX.Y.Z, push to trigger .github/workflows/release.yml,
   then write GitHub release notes in the project's release-notes style.
   Also use to audit or correct existing release notes.

@@ -8,7 +8,7 @@ Only the latest release receives security fixes. Update with
 ## Reporting a vulnerability
 
 Report vulnerabilities privately through
-[GitHub Security Advisories](https://github.com/jatinbansal1998/jenkins-cli-ts/security/advisories/new).
+[GitHub Security Advisories](https://github.com/jatinbansal1998/jenkins-cli/security/advisories/new).
 Do not open a public issue, discussion, or pull request for a vulnerability.
 
 Include the affected version (`jenkins-cli --version`), your OS, steps to

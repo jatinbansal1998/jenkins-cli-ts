@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Each entry is condensed from its [GitHub release](https://github.com/jatinbansal1998/jenkins-cli-ts/releases).
+Each entry is condensed from its [GitHub release](https://github.com/jatinbansal1998/jenkins-cli/releases).
 A prerelease entry lists only what was new in that prerelease. A stable entry
 lists everything since the previous stable release, including its prereleases.
 
@@ -440,7 +440,7 @@ No CLI behaviour change.
 ## [0.8.15-rc.4] - 2026-09-08
 
 No user-facing changes since `v0.8.15-rc.3`. See the
-[compare range](https://github.com/jatinbansal1998/jenkins-cli-ts/compare/v0.8.15-rc.3...v0.8.15-rc.4).
+[compare range](https://github.com/jatinbansal1998/jenkins-cli/compare/v0.8.15-rc.3...v0.8.15-rc.4).
 
 ## [0.8.15-rc.3] - 2026-09-08
 
@@ -771,39 +771,39 @@ No CLI behaviour change.
 
 - Backspace and Delete in the interactive branch picker under Bun.
 
-[Unreleased]: https://github.com/jatinbansal1998/jenkins-cli-ts/compare/v1.1.0-rc.4...HEAD
-[1.1.0-rc.4]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v1.1.0-rc.4
-[1.1.0-rc.3]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v1.1.0-rc.3
-[1.1.0-rc.2]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v1.1.0-rc.2
-[1.1.0-rc.1]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v1.1.0-rc.1
-[1.0.0]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v1.0.0
-[1.0.0-rc.7]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v1.0.0-rc.7
-[1.0.0-rc.6]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v1.0.0-rc.6
-[1.0.0-rc.5]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v1.0.0-rc.5
-[1.0.0-rc.4]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v1.0.0-rc.4
-[1.0.0-rc.3]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v1.0.0-rc.3
-[1.0.0-rc.2]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v1.0.0-rc.2
-[1.0.0-rc.1]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v1.0.0-rc.1
-[0.8.16]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.16
-[0.8.15]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.15
-[0.8.15-rc.5]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.15-rc.5
-[0.8.15-rc.4]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.15-rc.4
-[0.8.15-rc.3]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.15-rc.3
-[0.8.15-rc.2]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.15-rc.2
-[0.8.15-rc.1]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.15-rc.1
-[0.8.14]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.14
-[0.8.14-rc.4]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.14-rc.4
-[0.8.14-rc.3]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.14-rc.3
-[0.8.14-rc.2]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.14-rc.2
-[0.8.14-rc.1]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.14-rc.1
-[0.8.13]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.13
-[0.8.11]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.11
-[0.8.10]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.10
-[0.8.9]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.9
-[0.8.8]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.8
-[0.8.7]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.7
-[0.8.6]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.6
-[0.8.3]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.3
-[0.8.2]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.2
-[0.8.1]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.1
-[0.8.0]: https://github.com/jatinbansal1998/jenkins-cli-ts/releases/tag/v0.8.0
+[Unreleased]: https://github.com/jatinbansal1998/jenkins-cli/compare/v1.1.0-rc.4...HEAD
+[1.1.0-rc.4]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.1.0-rc.4
+[1.1.0-rc.3]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.1.0-rc.3
+[1.1.0-rc.2]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.1.0-rc.2
+[1.1.0-rc.1]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.1.0-rc.1
+[1.0.0]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.0.0
+[1.0.0-rc.7]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.0.0-rc.7
+[1.0.0-rc.6]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.0.0-rc.6
+[1.0.0-rc.5]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.0.0-rc.5
+[1.0.0-rc.4]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.0.0-rc.4
+[1.0.0-rc.3]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.0.0-rc.3
+[1.0.0-rc.2]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.0.0-rc.2
+[1.0.0-rc.1]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.0.0-rc.1
+[0.8.16]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.16
+[0.8.15]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.15
+[0.8.15-rc.5]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.15-rc.5
+[0.8.15-rc.4]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.15-rc.4
+[0.8.15-rc.3]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.15-rc.3
+[0.8.15-rc.2]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.15-rc.2
+[0.8.15-rc.1]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.15-rc.1
+[0.8.14]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.14
+[0.8.14-rc.4]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.14-rc.4
+[0.8.14-rc.3]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.14-rc.3
+[0.8.14-rc.2]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.14-rc.2
+[0.8.14-rc.1]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.14-rc.1
+[0.8.13]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.13
+[0.8.11]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.11
+[0.8.10]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.10
+[0.8.9]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.9
+[0.8.8]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.8
+[0.8.7]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.7
+[0.8.6]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.6
+[0.8.3]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.3
+[0.8.2]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.2
+[0.8.1]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.1
+[0.8.0]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v0.8.0

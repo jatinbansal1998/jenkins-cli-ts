@@ -9,7 +9,7 @@ Replace placeholders:
 
 - `NEW` — this release without `v` (e.g. `0.8.13`)
 - `PREV` — previous stable release without `v` (e.g. `0.8.12`)
-- `REPO` — `jatinbansal1998/jenkins-cli-ts` (or current origin owner/name)
+- `REPO` — `jatinbansal1998/jenkins-cli` (or current origin owner/name)
 
 ```markdown
 ## vNEW
@@ -57,7 +57,7 @@ Replace placeholders:
 
 ### Full Changelog
 
-- [All changes since `v0.8.10`](https://github.com/jatinbansal1998/jenkins-cli-ts/compare/v0.8.10...v0.8.11)
+- [All changes since `v0.8.10`](https://github.com/jatinbansal1998/jenkins-cli/compare/v0.8.10...v0.8.11)
 ```
 
 ## Prerelease notes
@@ -93,9 +93,9 @@ Example for the second RC:
 
 ### Full Changelog
 
-- [`v0.8.15-rc.1` → `v0.8.15-rc.2`](https://github.com/jatinbansal1998/jenkins-cli-ts/compare/v0.8.15-rc.1...v0.8.15-rc.2)
-- [`v0.8.14` → `v0.8.15-rc.1`](https://github.com/jatinbansal1998/jenkins-cli-ts/compare/v0.8.14...v0.8.15-rc.1)
-- [All changes since stable `v0.8.14`](https://github.com/jatinbansal1998/jenkins-cli-ts/compare/v0.8.14...v0.8.15-rc.2)
+- [`v0.8.15-rc.1` → `v0.8.15-rc.2`](https://github.com/jatinbansal1998/jenkins-cli/compare/v0.8.15-rc.1...v0.8.15-rc.2)
+- [`v0.8.14` → `v0.8.15-rc.1`](https://github.com/jatinbansal1998/jenkins-cli/compare/v0.8.14...v0.8.15-rc.1)
+- [All changes since stable `v0.8.14`](https://github.com/jatinbansal1998/jenkins-cli/compare/v0.8.14...v0.8.15-rc.2)
 ```
 
 For more RCs, include every consecutive published RC comparison in descending order,

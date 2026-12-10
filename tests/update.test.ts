@@ -304,7 +304,7 @@ describe("GitHub headers", () => {
 
     expect(release.tag_name).toBe("v1.2.9");
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
-      "https://api.github.com/repos/jatinbansal1998/jenkins-cli-ts/releases/latest",
+      "https://api.github.com/repos/jatinbansal1998/jenkins-cli/releases/latest",
     );
   });
 
@@ -335,7 +335,7 @@ describe("GitHub headers", () => {
 
     expect(release.tag_name).toBe("v1.3.0-beta.1");
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
-      "https://api.github.com/repos/jatinbansal1998/jenkins-cli-ts/releases?per_page=20",
+      "https://api.github.com/repos/jatinbansal1998/jenkins-cli/releases?per_page=20",
     );
   });
 
@@ -354,7 +354,7 @@ describe("GitHub headers", () => {
     await fetchLatestRelease({ currentVersion: "0.7.0" });
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
-      "https://api.github.com/repos/jatinbansal1998/jenkins-cli-ts/releases/latest",
+      "https://api.github.com/repos/jatinbansal1998/jenkins-cli/releases/latest",
     );
     const requestInit = fetchMock.mock.calls[0]?.[1];
     expect(readHeader(requestInit, "User-Agent")).toBe(
@@ -379,7 +379,7 @@ describe("GitHub headers", () => {
 
     try {
       const install = downloadAndInstall(
-        "https://github.com/jatinbansal1998/jenkins-cli-ts/releases/download/v1.2.3/jenkins-cli",
+        "https://github.com/jatinbansal1998/jenkins-cli/releases/download/v1.2.3/jenkins-cli",
         targetPath,
         "0.7.0",
       );
