@@ -163,7 +163,13 @@ pub async fn rerun_last_build(
     }
     let source_url = status.build_url.clone();
     let source_number = status.build_number;
-    trigger_with_recorded_params(session, job_url, &status, source_url, source_number).await
+    // The job status reads the build's details best effort; a failed read
+    // there would rerun with the job's defaults instead of what it recorded.
+    let recorded = match &source_url {
+        Some(url) => session.client.get_build_status(url).await?,
+        None => status,
+    };
+    trigger_with_recorded_params(session, job_url, &recorded, source_url, source_number).await
 }
 
 async fn trigger_with_recorded_params(

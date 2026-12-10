@@ -306,3 +306,54 @@ async fn a_queued_replay_from_before_the_post_is_not_taken_for_the_new_one() {
         .unwrap();
     assert_eq!(found, None);
 }
+
+#[tokio::test]
+async fn rerun_last_build_triggers_nothing_when_its_parameters_cannot_be_read() {
+    // A real controller does not fail a build-details read on demand. The job
+    // status reads those details best effort, so the failure must not read
+    // as a build without parameters and rerun with the job's defaults.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/job/app/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "lastBuild": { "number": 5, "result": "SUCCESS", "building": false }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/app/5/api/json"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/job/app/build"))
+        .respond_with(ResponseTemplate::new(201))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let cache = tempfile::tempdir().unwrap();
+    let session = jenkins_cli::session::Session {
+        env: jenkins_cli::config::resolve::EnvConfig {
+            jenkins_url: server.uri(),
+            jenkins_user: "ci".to_string(),
+            jenkins_api_token: "secret-token".to_string().into(),
+            profile_name: None,
+            branch_param_default: "BRANCH".to_string(),
+            use_crumb: false,
+            folder_depth: 0,
+            timeout_ms: None,
+            transport_retries: None,
+            token_storage: None,
+            protected_profile_name: None,
+            confirm_protected: false,
+        },
+        client: client(&server.uri(), "ci"),
+        cache_dir: cache.path().to_path_buf(),
+        interactive: false,
+    };
+    let job_url = format!("{}/job/app/", server.uri());
+
+    let result = jenkins_cli::commands::rerun::rerun_last_build(&session, &job_url, "app").await;
+
+    assert!(result.is_err());
+}
