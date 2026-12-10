@@ -237,8 +237,10 @@ with `--offset`; with `--json` it returns up to `n` builds in one document.
 
 For text output without prompts, pass `--non-interactive`. Without a
 terminal on stdin or stdout, as when a script or agent pipes the output,
-every command already runs that way. Pipeline input approval and abort also
-require `--yes` in non-interactive runs.
+every command except `auth` already runs that way. `auth` still needs
+`--non-interactive` or `--quiet`, because there they also stand for consent:
+`auth logout` deletes stored credentials without asking. Pipeline input
+approval and abort also require `--yes` in non-interactive runs.
 
 `--quiet` prints nothing except errors, which still go to stderr, so a script
 can read the result from the exit code alone. It implies `--non-interactive`,

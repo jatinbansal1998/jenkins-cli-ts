@@ -33,6 +33,9 @@ lists everything since the previous stable release, including its prereleases.
   `--non-interactive`, as `logs` already did. `status --job X` or
   `build --job X` from a script or agent used to fail with "Interactive
   prompt failed". This includes `cancel`, which then cancels without asking.
+  `auth` is the exception: there `--non-interactive` also means consent, as
+  `auth logout` then deletes credentials without asking, so it stays
+  explicit.
 - When stdout is not a terminal, `logs` (text and `--jsonl` chunks) and
   `replay --follow` drop Jenkins' hidden console notes
   (`ESC[8mha:////…ESC[0m` in front of `[Pipeline]` lines), and `--grep`
@@ -56,7 +59,8 @@ agents hit them often.
   predecessor. It now waits for the job's queued build.
 - A job created after the job cache was filled, or a new multibranch branch,
   gave `JOB_NOT_FOUND` until `list --refresh`. A miss now fetches the job
-  list once and retries, and `create` drops the cached list.
+  list once and retries, and `create` drops the cached list. A cached empty
+  list, which gave `JOB_CACHE_EMPTY`, is fetched again too.
 - `rerun` of a build with a password parameter sent it empty, because
   Jenkins does not report its value. The parameter is now left out, so the
   job's default applies.
