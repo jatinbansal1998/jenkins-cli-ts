@@ -13,7 +13,7 @@ use clap::{CommandFactory, FromArgMatches};
 use crate::config::file::read_config;
 use crate::config::resolve::debug_default;
 use crate::context::Context;
-use crate::error::{CliError, ErrorCode};
+use crate::error::CliError;
 use crate::output::{self, JsonErrorBody, JsonLogEvent};
 use crate::update::command::{UpdateOptions, run_update, run_update_check_json};
 use crate::update::github::{GITHUB_API_BASE, GitHub};
@@ -170,17 +170,11 @@ async fn dispatch(
             vec![],
         ));
     }
-    run_command(&cli, &command_name, args, ctx).await
+    run_command(&cli, args, ctx).await
 }
 
-/// Runs the parsed command. Commands not yet ported keep the stub error,
-/// removed command by command (plan: PR 2b onwards).
-async fn run_command(
-    cli: &Cli,
-    command_name: &str,
-    args: &[String],
-    ctx: &Context,
-) -> Result<u8, CliError> {
+/// Runs the parsed command.
+async fn run_command(cli: &Cli, args: &[String], ctx: &Context) -> Result<u8, CliError> {
     let result = match &cli.command {
         Some(Command::Auth { command }) => {
             crate::commands::auth::run(ctx, &cli.global, command).await
@@ -190,7 +184,10 @@ async fn run_command(
             crate::commands::list::run(ctx, &cli.global, &list.options).await
         }
         Some(Command::Status(status)) => {
-            crate::commands::status::run(ctx, &cli.global, status).await
+            return crate::commands::status::run(ctx, &cli.global, status).await;
+        }
+        Some(Command::Wait(wait)) => {
+            return crate::commands::wait::run(ctx, &cli.global, wait).await;
         }
         Some(Command::Changes(changes)) => {
             crate::commands::changes::run(ctx, &cli.global, changes).await
@@ -221,11 +218,38 @@ async fn run_command(
         Some(Command::Logs(logs)) => {
             return crate::commands::logs::run(ctx, &cli.global, logs).await;
         }
-        _ => Err(CliError::new(
-            ErrorCode::UnexpectedError,
-            format!("'{command_name}' is not ported to Rust yet."),
-            vec![],
-        )),
+        Some(Command::Build(build)) => {
+            let branch_param_passed = args.iter().any(|arg| {
+                ["--branch-param", "--branchParam"].iter().any(|name| {
+                    arg == name
+                        || arg
+                            .strip_prefix(name)
+                            .is_some_and(|rest| rest.starts_with('='))
+                })
+            });
+            return crate::commands::build::run(ctx, &cli.global, build, branch_param_passed).await;
+        }
+        Some(Command::Run(run)) => crate::commands::run::run(ctx, &cli.global, run).await,
+        Some(Command::Cancel(cancel)) => {
+            crate::commands::cancel::run(ctx, &cli.global, cancel).await
+        }
+        Some(Command::Rerun(rerun)) => crate::commands::rerun::run(ctx, &cli.global, rerun).await,
+        Some(Command::Replay(replay)) => {
+            return crate::commands::replay::run(ctx, &cli.global, replay).await;
+        }
+        Some(Command::Create(create)) => {
+            crate::commands::create::run(ctx, &cli.global, create).await
+        }
+        Some(Command::Input { command }) => {
+            crate::commands::input::run(ctx, &cli.global, command).await
+        }
+        // Only a flag ahead of the command word reaches here; the bare
+        // command is answered before parsing.
+        Some(Command::RefreshVersionPolicy) => {
+            crate::update::policy::refresh(ctx, VERSION).await;
+            Ok(())
+        }
+        Some(Command::Help(_)) => unreachable!("`help` is answered before parsing"),
     };
     result.map(|()| 0)
 }

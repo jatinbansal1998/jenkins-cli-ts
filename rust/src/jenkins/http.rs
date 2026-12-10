@@ -394,8 +394,10 @@ impl Http {
         }
     }
 
-    /// An idempotent POST that must succeed, the TS `postWithCrumb`.
-    pub async fn post_ok(&self, request: &PostRequest) -> Result<(), CliError> {
+    /// An idempotent POST that must succeed, the TS `postWithCrumb`. The
+    /// name keeps the write rule visible where it is called: only writes that
+    /// are safe to resend (stop a build, cancel a queue item) may use it.
+    pub async fn post_idempotent_ok(&self, request: &PostRequest) -> Result<(), CliError> {
         let response = self.post(request, WriteKind::Idempotent).await?;
         if !response.status().is_success() {
             return Err(self.http_error(response, &request.context).await);
@@ -429,29 +431,28 @@ impl Http {
             // and turn the POST into a GET.
             redirects: Redirects::Manual,
         };
-        let deadline = self.timeout;
-        let outcome = tokio::time::timeout(deadline, async {
-            let response = match self.post(&request, WriteKind::NonIdempotent).await {
-                Ok(response) => response,
-                Err(error) => {
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        // Headers that miss the deadline are a timeout like any other
+        // request's, not a body that did not finish.
+        let response =
+            match tokio::time::timeout_at(deadline, self.post(&request, WriteKind::NonIdempotent))
+                .await
+            {
+                Ok(Ok(response)) => response,
+                Ok(Err(error)) => {
                     return Ok(PostSubmission::Unconfirmed {
                         reason: error.message,
                     });
                 }
+                Err(elapsed) => {
+                    return Ok(PostSubmission::Unconfirmed {
+                        reason: self.timeout_error(context, elapsed).message,
+                    });
+                }
             };
-            self.classify_submission(response, &request, success_redirect)
-                .await
-        })
-        .await;
-        match outcome {
-            Ok(result) => result,
-            Err(_elapsed) => Ok(PostSubmission::Unconfirmed {
-                reason: format!(
-                    "the response could not be read while trying to {context} (body did not finish within {}ms)",
-                    deadline.as_millis()
-                ),
-            }),
-        }
+        Ok(self
+            .classify_submission(response, &request, success_redirect, deadline)
+            .await)
     }
 
     async fn classify_submission(
@@ -459,7 +460,8 @@ impl Http {
         response: Response,
         request: &PostRequest,
         success_redirect: Option<&str>,
-    ) -> Result<PostSubmission, CliError> {
+        deadline: tokio::time::Instant,
+    ) -> PostSubmission {
         let status = response.status();
         let context = &request.context;
         if status.is_redirection() {
@@ -467,16 +469,16 @@ impl Http {
             if let (Some(expected), Some(location)) = (success_redirect, location.as_deref())
                 && url_path(location, Some(&request.url)) == url_path(expected, None)
             {
-                return Ok(PostSubmission::Accepted);
+                return PostSubmission::Accepted;
             }
-            return Ok(PostSubmission::Rejected {
+            return PostSubmission::Rejected {
                 http_status: status.as_u16(),
                 kind: RejectionKind::Redirect,
                 detail: Some(match location {
                     Some(location) => format!("redirected to {location}"),
                     None => "redirected".to_string(),
                 }),
-            });
+            };
         }
         if status.is_success() {
             let content_type = header_text(response.headers(), "content-type")
@@ -485,22 +487,31 @@ impl Http {
             // An HTML page with 2xx is an SSO/login proxy that swallowed the
             // request, or a Jenkins error page. A body that cannot be read is
             // not evidence of anything.
-            let body = match response.text().await {
-                Ok(body) => body,
-                Err(error) => {
-                    return Ok(PostSubmission::Unconfirmed {
+            let body = match tokio::time::timeout_at(deadline, response.text()).await {
+                Ok(Ok(body)) => body,
+                Ok(Err(error)) => {
+                    return PostSubmission::Unconfirmed {
                         reason: format!(
                             "the HTTP {} response body could not be read while trying to {context} ({})",
                             status.as_u16(),
                             error_chain(&error)
                         ),
-                    });
+                    };
+                }
+                Err(_elapsed) => {
+                    return PostSubmission::Unconfirmed {
+                        reason: format!(
+                            "the HTTP {} response body could not be read while trying to {context} (body did not finish within {}ms)",
+                            status.as_u16(),
+                            self.timeout.as_millis()
+                        ),
+                    };
                 }
             };
             // Where Jenkins answers success with a redirect, any page is from
             // something in front of it.
             if success_redirect.is_some() || is_html_body(&content_type, &body) {
-                return Ok(PostSubmission::Rejected {
+                return PostSubmission::Rejected {
                     http_status: status.as_u16(),
                     kind: RejectionKind::HtmlPage,
                     detail: Some(if success_redirect.is_some() {
@@ -508,23 +519,36 @@ impl Http {
                     } else {
                         "received an HTML page instead of a Jenkins response".to_string()
                     }),
-                });
+                };
             }
-            return Ok(PostSubmission::Accepted);
+            return PostSubmission::Accepted;
         }
-        let detail = read_error_detail(response).await;
+        // The status already says what happened; an error body that stalls
+        // past the deadline only loses its detail.
+        let detail = match x_error_detail(response.headers()) {
+            Some(detail) => Some(detail),
+            None => {
+                let content_type = header_text(response.headers(), "content-type")
+                    .unwrap_or_default()
+                    .to_lowercase();
+                match tokio::time::timeout_at(deadline, response.text()).await {
+                    Ok(Ok(body)) => error_detail_from_body(&content_type, &body),
+                    _ => None,
+                }
+            }
+        };
         if is_gateway_error(status.as_u16()) {
             // A gateway can lose Jenkins' reply after Jenkins committed the
             // POST, so its error is not evidence of rejection.
-            return Ok(PostSubmission::Unconfirmed {
+            return PostSubmission::Unconfirmed {
                 reason: http_error_message(status.as_u16(), context, detail.as_deref()),
-            });
+            };
         }
-        Ok(PostSubmission::Rejected {
+        PostSubmission::Rejected {
             http_status: status.as_u16(),
             kind: RejectionKind::HttpError,
             detail,
-        })
+        }
     }
 
     fn timeout_error(&self, context: &str, elapsed: tokio::time::error::Elapsed) -> CliError {
@@ -879,16 +903,20 @@ pub fn join_url(dir: &str, path: &str) -> String {
 /// Jenkins' explanation for an error response: the `X-Error` header, a JSON
 /// body, or readable text from an HTML page, made safe for a terminal.
 pub async fn read_error_detail(response: Response) -> Option<String> {
-    if let Some(x_error) = header_text(response.headers(), "x-error")
-        && !x_error.trim().is_empty()
-    {
-        return Some(truncate_error_detail(x_error.trim()));
+    if let Some(detail) = x_error_detail(response.headers()) {
+        return Some(detail);
     }
     let content_type = header_text(response.headers(), "content-type")
         .unwrap_or_default()
         .to_lowercase();
     let body = response.text().await.unwrap_or_default();
     error_detail_from_body(&content_type, &body)
+}
+
+fn x_error_detail(headers: &HeaderMap) -> Option<String> {
+    header_text(headers, "x-error")
+        .filter(|x_error| !x_error.trim().is_empty())
+        .map(|x_error| truncate_error_detail(x_error.trim()))
 }
 
 pub fn error_detail_from_body(content_type: &str, body: &str) -> Option<String> {

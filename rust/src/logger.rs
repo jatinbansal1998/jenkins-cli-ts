@@ -75,13 +75,14 @@ impl Logger {
     /// Appends one entry to `error-YYYY-MM-DD.log`, the CliError half of
     /// `handleCliError`. Disk failures must not mask the original error.
     pub fn log_cli_error(&self, error: &CliError, now: DateTime<Utc>) {
+        // The first two lines read as the TS stack did; the code follows.
         let mut entry = format!(
-            "[{}] jenkins-cli {}\nCliError [{}]: {}\n    at {}",
+            "[{}] jenkins-cli {}\nCliError: {}\n    at {}\n  code: {}",
             iso(now),
             self.version,
-            error.code.as_str(),
             error.message,
-            error.location
+            error.location,
+            error.code.as_str()
         );
         for hint in &error.hints {
             entry.push_str("\n  hint: ");
@@ -254,7 +255,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "[2026-12-10T08:00:00.000Z] jenkins-cli 9.9.9\nCliError [JENKINS_AUTH_ERROR]: bad <redacted> and <redacted>\n    at {}\n  hint: hint <redacted>\n\n",
+                "[2026-12-10T08:00:00.000Z] jenkins-cli 9.9.9\nCliError: bad <redacted> and <redacted>\n    at {}\n  code: JENKINS_AUTH_ERROR\n  hint: hint <redacted>\n\n",
                 error.location
             )
         );

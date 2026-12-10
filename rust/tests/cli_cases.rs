@@ -104,7 +104,7 @@ fn usage_errors_are_logged_to_the_error_log() {
         .expect("an error log");
     let contents = std::fs::read_to_string(home.path().join("config").join(error_log)).unwrap();
     assert!(
-        contents.contains("CliError [INVALID_USAGE]: Unknown argument: bogus"),
+        contents.contains("CliError: Unknown argument: bogus"),
         "{contents}"
     );
 }
@@ -224,22 +224,6 @@ fn env_for(home: &TempDir) -> jenkins_cli::config::env::EnvSnapshot {
         xdg_cache_home: Some(home.path().join("cache").display().to_string()),
         ..Default::default()
     }
-}
-
-#[test]
-fn unported_commands_say_so() {
-    let home = TempDir::new().unwrap();
-    cli(&home)
-        .args(["build", "--job", "api"])
-        .assert()
-        .code(1)
-        .stdout("")
-        .stderr("ERROR: 'build' is not ported to Rust yet.\n");
-    cli(&home)
-        .args(["wait", "--json"])
-        .assert()
-        .code(1)
-        .stdout("{\"ok\":false,\"error\":{\"code\":\"UNEXPECTED_ERROR\",\"message\":\"'wait' is not ported to Rust yet.\",\"hints\":[]}}\n");
 }
 
 #[test]

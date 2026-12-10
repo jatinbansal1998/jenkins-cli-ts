@@ -1017,13 +1017,13 @@ impl JenkinsClient {
         }
         let url = self.with_base(&format!("queue/cancelItem?id={queue_id}"));
         self.http
-            .post_ok(&PostRequest::new(url, "cancel queue item"))
+            .post_idempotent_ok(&PostRequest::new(url, "cancel queue item"))
             .await
     }
 
     pub async fn stop_build(&self, build_url: &str) -> Result<(), CliError> {
         self.http
-            .post_ok(&PostRequest::new(join_url(build_url, "stop"), "stop build"))
+            .post_idempotent_ok(&PostRequest::new(join_url(build_url, "stop"), "stop build"))
             .await
     }
 

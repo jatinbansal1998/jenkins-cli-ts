@@ -3,17 +3,26 @@
 
 pub mod artifacts;
 pub mod auth;
+pub mod build;
+pub mod cancel;
 pub mod changes;
 pub mod config;
+pub mod create;
 pub mod history;
+pub mod input;
 pub mod list;
 pub mod logs;
 pub mod nodes;
 pub mod params;
 pub mod queue;
 pub mod refresh_job_cache;
+pub mod replay;
+pub mod rerun;
+pub mod run;
 pub mod status;
 pub mod tests;
+pub mod wait;
+pub mod watch_output;
 pub mod watch_utils;
 
 use crate::cli::args::{GlobalArgs, JobArgs};

@@ -5,7 +5,7 @@ use serde::{Serialize, Serializer};
 
 use crate::jenkins::models::{
     BuildParameter, BuildStatus, NodeSummary, NodesSummary, PipelineStage, QueueItemSummary,
-    Revision,
+    Revision, RunningBuild, TriggerBuildResult,
 };
 use crate::jenkins::urls::canonical_job_url;
 
@@ -27,6 +27,69 @@ pub struct JsonStage {
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JsonRunningBuild {
+    pub job_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_job_name: Option<String>,
+    pub number: i64,
+    pub url: String,
+}
+
+pub fn json_running_build(build: &RunningBuild) -> JsonRunningBuild {
+    JsonRunningBuild {
+        job_name: build.job_name.clone(),
+        full_job_name: build.full_job_name.clone(),
+        number: build.build_number,
+        url: build.build_url.clone(),
+    }
+}
+
+/// What a write started: the `rerun` and `replay` target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JsonMutationTarget {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_number: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_url: Option<String>,
+}
+
+pub fn json_trigger_target(result: &TriggerBuildResult) -> JsonMutationTarget {
+    JsonMutationTarget {
+        queue_url: result.queue_url.clone(),
+        queue_id: result
+            .queue_id
+            .or_else(|| result.queue_url.as_deref().and_then(queue_id_from_url)),
+        build_url: result.build_url.clone(),
+        build_number: result.build_number,
+        job_url: result.job_url.as_deref().map(canonical_job_url),
+    }
+}
+
+/// `.../queue/item/<id>/`, the id as a safe integer.
+fn queue_id_from_url(url: &str) -> Option<i64> {
+    let digits = url
+        .strip_suffix('/')
+        .unwrap_or(url)
+        .rsplit_once("/queue/item/")?
+        .1;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id <= 9_007_199_254_740_991)
 }
 
 /// One build, the same in `status`, `history` and `wait`.

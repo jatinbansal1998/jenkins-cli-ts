@@ -23,6 +23,45 @@ fn label_value(label: &str, value: &str) -> String {
     format!("{} {value}", bold(label))
 }
 
+/// One line for a watch: `#12 RUNNING | [2/5] Build (IN_PROGRESS) | Elapsed: 1m`.
+pub fn format_compact_status(
+    build_number: Option<i64>,
+    result: &str,
+    status: &BuildStatus,
+    known_total_stages: Option<f64>,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(number) = build_number {
+        parts.push(format!("#{number}"));
+    }
+    parts.push(result.to_string());
+    if let Some(stage) = format_stage_text(
+        status.stages.as_deref(),
+        status.building,
+        known_total_stages,
+    ) {
+        parts.push(stage);
+    }
+    let duration = resolve_duration_ms(status);
+    if duration > 0 {
+        let label = if status.building {
+            "Elapsed"
+        } else {
+            "Duration"
+        };
+        let mut value = format_duration(duration);
+        if status.building
+            && let Some(estimate) = status
+                .estimated_duration_ms
+                .filter(|estimate| *estimate > 0)
+        {
+            value.push_str(&format!(" (est {})", format_duration(estimate)));
+        }
+        parts.push(format!("{label}: {value}"));
+    }
+    parts.join(" | ")
+}
+
 /// URL, timing, stage and parameter lines under the summary.
 pub fn format_status_details(
     status: &BuildStatus,
