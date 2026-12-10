@@ -1,8 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { splitLogLines } from "../../src/log-filters";
-import { JENKINS_READ_LIMIT } from "../../src/map-with-limit";
 import {
   cliLogFiles,
   findJobCachePath,
@@ -10,12 +8,14 @@ import {
   integrationRuntimeDir,
   invokeCli,
   invokeCliAndInterrupt,
+  JENKINS_READ_LIMIT,
   jenkinsUrl,
   parseJson,
   pollCli,
   runCli,
   runCliExpectFailure,
   observeInteractiveCli,
+  splitLogLines,
   waitForNewBuild,
   withCliHome,
 } from "./jenkins/harness";

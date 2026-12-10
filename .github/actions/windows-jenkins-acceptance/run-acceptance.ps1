@@ -6,12 +6,11 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$ExpectedTarget,
   [Parameter(Mandatory = $true)]
-  [ValidateSet("native-windows", "windows")]
-  [string]$ExpectedCredentialBackend,
-  [Parameter(Mandatory = $true)]
   [string]$ManifestPath,
   [Parameter(Mandatory = $true)]
   [string]$DownloadDirectory,
+  [Parameter(Mandatory = $true)]
+  [string]$ConfigDirectory,
   [Parameter(Mandatory = $true)]
   [string]$ProfileName,
   [Parameter(Mandatory = $true)]
@@ -22,6 +21,65 @@ $ErrorActionPreference = "Stop"
 if (Test-Path variable:PSNativeCommandUseErrorActionPreference) {
   $PSNativeCommandUseErrorActionPreference = $false
 }
+
+# Reads Credential Manager directly so the check holds for any CLI binary,
+# not only one built from this repo's TypeScript and its cross-keychain copy.
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+namespace JenkinsCliAcceptance {
+  public static class CredentialManager {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct CREDENTIAL {
+      public uint Flags;
+      public uint Type;
+      public string TargetName;
+      public string Comment;
+      public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+      public uint CredentialBlobSize;
+      public IntPtr CredentialBlob;
+      public uint Persist;
+      public uint AttributeCount;
+      public IntPtr Attributes;
+      public string TargetAlias;
+      public string UserName;
+    }
+
+    private const uint CRED_TYPE_GENERIC = 1;
+    private const int ERROR_NOT_FOUND = 1168;
+
+    [DllImport("Advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredRead(string target, uint type, uint flags, out IntPtr credentialPtr);
+
+    [DllImport("Advapi32.dll", SetLastError = true)]
+    private static extern void CredFree(IntPtr buffer);
+
+    // Null means no credential has this target. Both cross-keychain and
+    // keyring-rs store the secret as UTF-16.
+    public static string ReadGenericSecret(string target) {
+      IntPtr pointer;
+      if (!CredRead(target, CRED_TYPE_GENERIC, 0, out pointer)) {
+        int error = Marshal.GetLastWin32Error();
+        if (error == ERROR_NOT_FOUND) {
+          return null;
+        }
+        throw new Win32Exception(error);
+      }
+      try {
+        CREDENTIAL credential = (CREDENTIAL)Marshal.PtrToStructure(pointer, typeof(CREDENTIAL));
+        return Marshal.PtrToStringUni(
+          credential.CredentialBlob,
+          (int)(credential.CredentialBlobSize / 2)
+        );
+      } finally {
+        CredFree(pointer);
+      }
+    }
+  }
+}
+'@
 
 function Invoke-AcceptanceCli {
   param(
@@ -93,12 +151,7 @@ Invoke-AcceptanceCli "Secure-store login" @(
   "--non-interactive"
 )
 
-$configPath = bun -e `
-  'import { CONFIG_FILE } from "./src/config"; console.log(CONFIG_FILE);'
-if ($LASTEXITCODE -ne 0) {
-  throw "Config path resolution exited with $LASTEXITCODE."
-}
-$configPath = ($configPath | Out-String).Trim()
+$configPath = Join-Path $ConfigDirectory "jenkins-cli-config.json"
 $configText = Get-Content -LiteralPath $configPath -Raw
 if ($configText.Contains($adminToken)) {
   throw "The Jenkins API token was written to the CLI config."
@@ -112,49 +165,28 @@ if (
   throw "The Windows profile was not backed by Credential Manager."
 }
 
-$secureStoreAccount = bun -e `
-  'import { buildSecureStoreAccount } from "./src/secure-store"; console.log(buildSecureStoreAccount(process.argv[1], process.argv[2]));' `
+$secureStoreAccount = bun tests/integration/jenkins/keychain-account.ts `
   $ProfileName `
   ([string]$Manifest.jenkinsUrl)
 if ($LASTEXITCODE -ne 0) {
   throw "Secure-store account derivation exited with $LASTEXITCODE."
 }
 $secureStoreAccount = ($secureStoreAccount | Out-String).Trim()
-$env:JENKINS_CLI_ACCEPTANCE_ACCOUNT = $secureStoreAccount
-$env:JENKINS_CLI_ACCEPTANCE_TOKEN = $adminToken
-$env:JENKINS_CLI_ACCEPTANCE_BACKEND = $ExpectedCredentialBackend
-$credentialRoundTripScript = @'
-import { diagnose, getPassword, listBackends, useBackend } from "cross-keychain";
-const expectedBackend = process.env.JENKINS_CLI_ACCEPTANCE_BACKEND;
-const backends = await listBackends();
-if (!backends.some(({ id }) => id === expectedBackend)) {
-  throw new Error(`Expected Credential Manager backend ${expectedBackend} is unavailable`);
-}
-await useBackend(expectedBackend);
-const diagnosis = await diagnose();
-if (diagnosis.id !== expectedBackend) {
-  throw new Error(
-    `Active credential backend is ${String(diagnosis.id)}, not ${expectedBackend}`,
-  );
-}
-const token = await getPassword(
-  "jenkins-cli",
-  process.env.JENKINS_CLI_ACCEPTANCE_ACCOUNT,
-);
-if (token !== process.env.JENKINS_CLI_ACCEPTANCE_TOKEN) {
-  throw new Error("Credential Manager did not return the stored Jenkins token");
-}
-console.log(`Verified active secure-store backend: ${String(diagnosis.id)}`);
-'@
-bun -e $credentialRoundTripScript
-if ($LASTEXITCODE -ne 0) {
-  throw "Credential Manager round trip exited with $LASTEXITCODE."
-}
-[Environment]::SetEnvironmentVariable(
-  "JENKINS_CLI_ACCEPTANCE_TOKEN",
-  $null,
-  "Process"
+# cross-keychain's PowerShell backend writes the first target; keyring-rs,
+# behind the native-windows backend and the Rust port, defaults to the second.
+$credentialTargets = @(
+  "jenkins-cli:$secureStoreAccount",
+  "$secureStoreAccount.jenkins-cli"
 )
+$tokenTargets = @(
+  $credentialTargets | Where-Object {
+    $adminToken -ceq [JenkinsCliAcceptance.CredentialManager]::ReadGenericSecret($_)
+  }
+)
+if ($tokenTargets.Count -eq 0) {
+  throw "Credential Manager does not hold the Jenkins token under $($credentialTargets -join ' or ')."
+}
+Write-Host "Verified Credential Manager target: $($tokenTargets[0])"
 
 $credentials = [Convert]::ToBase64String(
   [Text.Encoding]::UTF8.GetBytes("integration-test:$adminToken")
@@ -289,32 +321,15 @@ Invoke-AcceptanceCli "Credential logout" @(
   "--non-interactive"
 )
 
-$credentialDeletionScript = @'
-import { getPassword, useBackend } from "cross-keychain";
-await useBackend(process.env.JENKINS_CLI_ACCEPTANCE_BACKEND);
-const token = await getPassword(
-  "jenkins-cli",
-  process.env.JENKINS_CLI_ACCEPTANCE_ACCOUNT,
-);
-if (token !== null) {
-  throw new Error("Credential Manager retained the Jenkins token after logout");
-}
-'@
-bun -e $credentialDeletionScript
-if ($LASTEXITCODE -ne 0) {
-  throw "Credential Manager deletion exited with $LASTEXITCODE."
+$remainingTargets = @(
+  $credentialTargets | Where-Object {
+    $null -ne [JenkinsCliAcceptance.CredentialManager]::ReadGenericSecret($_)
+  }
+)
+if ($remainingTargets.Count -gt 0) {
+  throw "Credential Manager retained the Jenkins token after logout under $($remainingTargets -join ', ')."
 }
 Remove-Item -LiteralPath $LoginMarkerPath -Force
-[Environment]::SetEnvironmentVariable(
-  "JENKINS_CLI_ACCEPTANCE_ACCOUNT",
-  $null,
-  "Process"
-)
-[Environment]::SetEnvironmentVariable(
-  "JENKINS_CLI_ACCEPTANCE_BACKEND",
-  $null,
-  "Process"
-)
 
 if (Test-Path -LiteralPath $configPath -PathType Leaf) {
   $configAfterLogout =

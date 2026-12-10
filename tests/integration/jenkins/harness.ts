@@ -1,4 +1,3 @@
-import { shellEscape } from "../../../src/shell-escape";
 import { expect } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +18,20 @@ export const integrationCliExecutable = requestedIntegrationCliPath
       "dist",
       process.platform === "win32" ? "jenkins-cli.exe" : "jenkins-cli",
     );
+
+/**
+ * Must match the CLI's cap on concurrent Jenkins reads. Kept as a literal so
+ * the suites test any CLI binary without importing its source.
+ */
+export const JENKINS_READ_LIMIT = 6;
+
+export function splitLogLines(text: string): string[] {
+  return text.match(/[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+$/g) ?? [];
+}
+
+function shellEscape(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
 
 export type CliResult = {
   exitCode: number;

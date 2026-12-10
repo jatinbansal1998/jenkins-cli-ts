@@ -116,13 +116,8 @@ if (prepareNativeManifestPath) {
     });
   }
   try {
-    if (
-      loadMode &&
-      (mutationMode || buildErrorsOnly || externalCliPath || networkOnly)
-    ) {
-      throw new Error(
-        "--load requires a fresh local build and cannot be combined with other test modes.",
-      );
+    if (loadMode && (mutationMode || buildErrorsOnly || networkOnly)) {
+      throw new Error("--load cannot be combined with other test modes.");
     }
     if (shardArgument && (loadMode || networkOnly || buildErrorsOnly)) {
       throw new Error(
