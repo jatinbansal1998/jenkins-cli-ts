@@ -146,17 +146,25 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
     test("logs picks a build and shows its last lines", async () => {
       await withCliHome(async (home) => {
         const number = await finishedBuild("cli-no-params");
+        await runCli(home, ["list", "--refresh", "--json"]);
+        // Run from the list menu so a prompt follows the log: the macOS
+        // expect wrapper matches raw output, where a log line need not end
+        // in a bare newline, and Linux stops the CLI after the last step.
         const session = await observeInteractiveCli(
           home,
-          ["logs", "--job", "cli-no-params", "--no-banner"],
+          ["list", "--no-banner"],
           [
+            { text: "Job name or description", input: "cli-no-params\r" },
+            // Logs is the seventh action.
+            {
+              text: "Action for cli-no-params",
+              input: `${down.repeat(6)}\r`,
+            },
             { text: "Select a build for cli-no-params", input: "\r" },
             // Last N lines is the second view.
             { text: "Choose log view", input: `${down}\r` },
             { text: "Number of existing lines", input: "3\r" },
-            // Not the last line: the tail ends without a newline, and the
-            // macOS expect wrapper only matches text followed by one.
-            { text: "no-params-success", input: "" },
+            { text: "Action for cli-no-params", input: "" },
           ],
         );
         expect(session.output).toContain(`Latest: #${number} (SUCCESS)`);
