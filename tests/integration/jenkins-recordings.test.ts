@@ -134,7 +134,53 @@ async function recordOrVerify(name: string, live: Recording): Promise<void> {
   );
 }
 
+async function json<T>(url: string): Promise<T> {
+  const response = await fetch(url, {
+    headers: { Authorization: adminAuthorization },
+  });
+  expect(response.status, url).toBe(200);
+  return (await response.json()) as T;
+}
+
+/** Polls Jenkins until `read` returns a value; Jenkins state is the signal. */
+async function until<T>(read: () => Promise<T | undefined>): Promise<T> {
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    const value = await read();
+    if (value !== undefined) return value;
+    await Bun.sleep(250);
+  }
+  throw new Error("Jenkins did not reach the expected state within 60s.");
+}
+
 describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
+  test("a finished build's artifact listing", async () => {
+    const trigger = await fetch(
+      `${jenkinsUrl}/job/cli-smoke/buildWithParameters`,
+      {
+        method: "POST",
+        headers: { Authorization: adminAuthorization },
+        redirect: "manual",
+      },
+    );
+    expect(trigger.status).toBe(201);
+    const queueUrl = trigger.headers.get("location")!;
+    const buildUrl = await until(async () => {
+      const item = await json<{ executable?: { url: string } }>(
+        `${queueUrl}api/json`,
+      );
+      return item.executable?.url;
+    });
+    await until(async () => {
+      const build = await json<{ building: boolean }>(
+        `${buildUrl}api/json?tree=building`,
+      );
+      return build.building ? undefined : true;
+    });
+    const path = `${new URL(buildUrl).pathname.slice(new URL(jenkinsUrl!).pathname.length)}api/json?tree=artifacts[fileName,relativePath],number`;
+    await recordOrVerify("build-artifacts", await capture("GET", path));
+  }, 90_000);
+
   test("a redirect answering a POST", async () => {
     // A throwaway copy, so saving it cannot disturb a fixture job.
     const created = await fetch(

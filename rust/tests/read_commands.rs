@@ -1,11 +1,10 @@
 //! The built binary against a fake Jenkins, only for what a real controller
 //! cannot produce: an artifact whose `relativePath` escapes `--dest`. The
-//! listing is hand-built because Jenkins never returns such a path; the
 //! normal download path is proven by the real-Jenkins suites.
 
 use assert_cmd::Command;
 use tempfile::TempDir;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// The binary with only synthetic credentials in a clean environment.
@@ -24,29 +23,56 @@ fn cli(home: &TempDir, server: &MockServer) -> Command {
     command
 }
 
+/// A response recorded from the disposable controller by
+/// `tests/integration/jenkins-recordings.test.ts`.
+fn recorded(name: &str) -> serde_json::Value {
+    let file = format!(
+        "{}/tests/fixtures/jenkins-recorded/{name}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+}
+
 #[tokio::test]
-async fn an_artifact_path_outside_dest_is_refused_before_any_download() {
+async fn an_artifact_path_outside_dest_is_refused_before_it_is_downloaded() {
+    let recording = recorded("build-artifacts");
+    let request_path = recording["source"]["request"]["path"].as_str().unwrap();
+    let (listing_path, query) = request_path.split_once("?tree=").unwrap();
+    let build_path = listing_path.strip_suffix("api/json").unwrap();
+    // Jenkins never lists a path outside the workspace, so the recorded
+    // listing gets the smallest change that makes one: `../` before the
+    // first artifact's path.
+    let mut listing: serde_json::Value =
+        serde_json::from_str(recording["response"]["body"].as_str().unwrap()).unwrap();
+    let first = &mut listing["artifacts"][0]["relativePath"];
+    *first = format!("../{}", first.as_str().unwrap()).into();
+    let escaping = first.as_str().unwrap().to_string();
+
     let server = MockServer::start().await;
-    let home = TempDir::new().unwrap();
-    let dest = home.path().join("out");
-    let build_url = format!("{}/job/api/5/", server.uri());
     Mock::given(method("GET"))
-        .and(path("/job/api/5/api/json"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "number": 5,
-            "artifacts": [{"fileName": "evil", "relativePath": "../evil"}],
-        })))
+        .and(path(listing_path))
+        .and(query_param("tree", query))
+        .respond_with(
+            ResponseTemplate::new(recording["response"]["status"].as_u64().unwrap() as u16)
+                .set_body_string(listing.to_string())
+                .insert_header(
+                    "content-type",
+                    recording["response"]["headers"]["content-type"]
+                        .as_str()
+                        .unwrap(),
+                ),
+        )
         .mount(&server)
         .await;
-    // Any download request would be a bug; this answers it so the test fails
-    // on the file check rather than on a transport error.
     Mock::given(method("GET"))
-        .and(path("/job/api/5/artifact/../evil"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("pwned"))
+        .and(path_regex("/artifact/"))
+        .respond_with(ResponseTemplate::new(200))
         .expect(0)
         .mount(&server)
         .await;
 
+    let home = TempDir::new().unwrap();
+    let dest = home.path().join("out");
     let output = cli(&home, &server)
         .args([
             "artifacts",
@@ -54,7 +80,7 @@ async fn an_artifact_path_outside_dest_is_refused_before_any_download() {
             "--download",
             "--build-url",
         ])
-        .arg(&build_url)
+        .arg(format!("{}{build_path}", server.uri()))
         .arg("--dest")
         .arg(&dest)
         .output()
@@ -62,8 +88,7 @@ async fn an_artifact_path_outside_dest_is_refused_before_any_download() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_ne!(output.status.code(), Some(0));
     assert!(
-        stderr.contains("ERROR: Unsafe artifact path: ../evil."),
+        stderr.contains(&format!("ERROR: Unsafe artifact path: {escaping}.")),
         "{stderr}"
     );
-    assert!(!home.path().join("evil").exists());
 }
