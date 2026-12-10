@@ -16,7 +16,6 @@ use jenkins_cli::update::install::{current_asset_name, download_and_install};
 use jenkins_cli::update::state::read_update_state;
 use jenkins_cli::update::version::Channel;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -78,7 +77,9 @@ async fn assert_only_repo_id_paths(api: &MockServer) {
     }
 }
 
+#[cfg(unix)]
 fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -238,6 +239,7 @@ async fn check_json_reports_and_saves_the_channel() {
 }
 
 /// The recorded checksums file, with this platform's line carrying `hash`.
+#[cfg(unix)]
 fn checksums_with(hash: &str) -> String {
     let asset = current_asset_name().unwrap();
     let recorded = recorded("checksums-file");
