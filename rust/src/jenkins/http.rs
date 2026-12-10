@@ -297,15 +297,7 @@ impl Http {
                 }
                 Err(elapsed) => {
                     self.log_network_error(method, url, "TIMEOUT");
-                    return Err(CliError::new(
-                        ErrorCode::JenkinsTimeout,
-                        format!(
-                            "Request timed out while trying to {context}: Jenkins did not respond within {}ms.",
-                            self.timeout.as_millis()
-                        ),
-                        timeout_hints(&self.base_url),
-                    )
-                    .caused_by_detail(format!("tokio::time::error::Elapsed: {elapsed}")));
+                    return Err(self.timeout_error(context, elapsed));
                 }
             }
         }
@@ -535,10 +527,31 @@ impl Http {
         })
     }
 
+    fn timeout_error(&self, context: &str, elapsed: tokio::time::error::Elapsed) -> CliError {
+        CliError::new(
+            ErrorCode::JenkinsTimeout,
+            format!(
+                "Request timed out while trying to {context}: Jenkins did not respond within {}ms.",
+                self.timeout.as_millis()
+            ),
+            timeout_hints(&self.base_url),
+        )
+        .caused_by_detail(format!("tokio::time::error::Elapsed: {elapsed}"))
+    }
+
     async fn crumb(&self) -> Result<Option<Crumb>, CliError> {
         if let Some(crumb) = self.cached_crumb() {
             return Ok(Some(crumb));
         }
+        // The body read is bounded too (TS bounded only the headers): a
+        // controller that stalls the crumb JSON would otherwise hang the
+        // write before anything was sent.
+        tokio::time::timeout(self.timeout, self.fetch_crumb())
+            .await
+            .map_err(|elapsed| self.timeout_error("fetch crumb", elapsed))?
+    }
+
+    async fn fetch_crumb(&self) -> Result<Option<Crumb>, CliError> {
         let url = with_base(&self.base_url, "crumbIssuer/api/json");
         let response = self.get(&url, "fetch crumb").await?;
         let status = response.status();

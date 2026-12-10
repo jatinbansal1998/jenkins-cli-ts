@@ -113,3 +113,49 @@ async fn a_redirect_answering_a_config_write_is_reported_as_a_login_redirect() {
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::JenkinsLoginRedirect);
 }
+
+#[tokio::test]
+async fn a_crumb_body_that_never_arrives_times_out_before_the_write_is_sent() {
+    // A real controller cannot be made to stall mid-response, so a socket
+    // sends the crumb status line and headers, then holds the body back.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let posts = Arc::new(AtomicUsize::new(0));
+    let counter = posts.clone();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buffer = [0u8; 4096];
+            let read = socket.read(&mut buffer).await.unwrap_or(0);
+            if buffer[..read].starts_with(b"POST") {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+            let _ = tokio::io::AsyncWriteExt::write_all(
+                &mut socket,
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n",
+            )
+            .await;
+            held.push(socket);
+        }
+    });
+    let http = Http::new(HttpOptions {
+        base_url: base.clone(),
+        user: "alice".to_string(),
+        token: Box::new(|| Ok("secret-token".to_string())),
+        timeout_ms: Some(300),
+        transport_retries: Some(0),
+        use_crumb: true,
+        extra_ca_files: vec![],
+        logger: Arc::new(Logger::new(
+            std::env::temp_dir().join("jenkins-cli-client-tests"),
+            "test",
+        )),
+    })
+    .unwrap();
+    let error = JenkinsClient::new(http, "alice", None)
+        .stop_build(&format!("{base}/job/app/1/"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::JenkinsTimeout);
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+}
