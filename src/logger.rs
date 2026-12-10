@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 
+use crate::config::file::create_private_dir;
 use crate::error::{CliError, ErrorCause};
 
 const LOG_RETENTION_DAYS: i64 = 7;
@@ -190,20 +191,6 @@ fn dated_log_date(name: &str) -> Option<NaiveDate> {
 /// `Date.prototype.toISOString` format: UTC, milliseconds, `Z`.
 pub fn iso(now: DateTime<Utc>) -> String {
     now.to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-#[cfg(unix)]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dir)
 }
 
 /// 0600, and never through a symlink someone planted in the config dir, nor

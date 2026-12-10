@@ -18,14 +18,16 @@ use tokio::net::TcpListener;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn client(base_url: &str, user: &str) -> JenkinsClient {
+/// The logger stays silent: debug is off and the client never logs errors
+/// itself, so its directory is never created.
+fn client_with(base_url: &str, user: &str, timeout_ms: u64, use_crumb: bool) -> JenkinsClient {
     let http = Http::new(HttpOptions {
         base_url: base_url.to_string(),
         user: user.to_string(),
         token: Box::new(|| Ok("secret-token".to_string())),
-        timeout_ms: Some(2_000),
+        timeout_ms: Some(timeout_ms),
         transport_retries: Some(0),
-        use_crumb: false,
+        use_crumb,
         extra_ca_files: vec![],
         logger: Arc::new(Logger::new(
             std::env::temp_dir().join("jenkins-cli-client-tests"),
@@ -34,6 +36,10 @@ fn client(base_url: &str, user: &str) -> JenkinsClient {
     })
     .unwrap();
     JenkinsClient::new(http, user, None)
+}
+
+fn client(base_url: &str, user: &str) -> JenkinsClient {
+    client_with(base_url, user, 2_000, false)
 }
 
 /// A response recorded from the disposable controller by
@@ -94,21 +100,7 @@ async fn a_crumb_body_that_never_arrives_times_out_before_the_write_is_sent() {
             held.push(socket);
         }
     });
-    let http = Http::new(HttpOptions {
-        base_url: base.clone(),
-        user: "alice".to_string(),
-        token: Box::new(|| Ok("secret-token".to_string())),
-        timeout_ms: Some(300),
-        transport_retries: Some(0),
-        use_crumb: true,
-        extra_ca_files: vec![],
-        logger: Arc::new(Logger::new(
-            std::env::temp_dir().join("jenkins-cli-client-tests"),
-            "test",
-        )),
-    })
-    .unwrap();
-    let error = JenkinsClient::new(http, "alice", None)
+    let error = client_with(&base, "alice", 300, true)
         .stop_build(&format!("{base}/job/app/1/"))
         .await
         .unwrap_err();
@@ -135,21 +127,7 @@ async fn stalling_server(head: &'static [u8]) -> String {
 }
 
 async fn abort_input_against(base: &str, use_crumb: bool) -> PostSubmission {
-    let http = Http::new(HttpOptions {
-        base_url: base.to_string(),
-        user: "alice".to_string(),
-        token: Box::new(|| Ok("secret-token".to_string())),
-        timeout_ms: Some(300),
-        transport_retries: Some(0),
-        use_crumb,
-        extra_ca_files: vec![],
-        logger: Arc::new(Logger::new(
-            std::env::temp_dir().join("jenkins-cli-client-tests"),
-            "test",
-        )),
-    })
-    .unwrap();
-    JenkinsClient::new(http, "alice", None)
+    client_with(base, "alice", 300, use_crumb)
         .submit_pending_input(
             &format!("{base}/job/app/1/input/Gate/abort"),
             InputOperation::Abort,
@@ -309,24 +287,43 @@ async fn a_queued_replay_from_before_the_post_is_not_taken_for_the_new_one() {
 
 #[tokio::test]
 async fn rerun_last_build_triggers_nothing_when_its_parameters_cannot_be_read() {
-    // A real controller does not fail a build-details read on demand. The job
-    // status reads those details best effort, so the failure must not read
-    // as a build without parameters and rerun with the job's defaults.
+    // A real controller does not fail a build-details read on demand, so the
+    // recorded job status is served and the details read answers 500. The
+    // job status reads those details best effort, so the failure must not
+    // read as a build without parameters and rerun with the job's defaults.
+    let recording = recorded("job-last-build");
+    let (job_path, tree) = recording["source"]["request"]["path"]
+        .as_str()
+        .unwrap()
+        .split_once("api/json?tree=")
+        .unwrap();
+    let body = recording["response"]["body"].as_str().unwrap();
+    let last_build =
+        serde_json::from_str::<serde_json::Value>(body).unwrap()["lastBuild"]["number"]
+            .as_i64()
+            .unwrap();
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/job/app/api/json"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "lastBuild": { "number": 5, "result": "SUCCESS", "building": false }
-        })))
+        .and(path(format!("{job_path}api/json")))
+        .and(query_param("tree", tree))
+        .respond_with(
+            ResponseTemplate::new(recording["response"]["status"].as_u64().unwrap() as u16)
+                .insert_header(
+                    "content-type",
+                    recording["response"]["headers"]["content-type"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .set_body_string(body),
+        )
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/job/app/5/api/json"))
+        .and(path(format!("{job_path}{last_build}/api/json")))
         .respond_with(ResponseTemplate::new(500))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
-        .and(path("/job/app/build"))
         .respond_with(ResponseTemplate::new(201))
         .expect(0)
         .mount(&server)
@@ -349,11 +346,10 @@ async fn rerun_last_build_triggers_nothing_when_its_parameters_cannot_be_read() 
         },
         client: client(&server.uri(), "ci"),
         cache_dir: cache.path().to_path_buf(),
-        interactive: false,
     };
-    let job_url = format!("{}/job/app/", server.uri());
+    let job_url = format!("{}{job_path}", server.uri());
 
-    let result = jenkins_cli::commands::rerun::rerun_last_build(&session, &job_url, "app").await;
+    let result = jenkins_cli::commands::rerun::rerun_last_build(&session, &job_url, "job").await;
 
     assert!(result.is_err());
 }

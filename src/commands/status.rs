@@ -142,7 +142,7 @@ pub async fn run_with(
         &status,
         &target.job_url,
         &url,
-        &format_status_summary(&label, build_number, &result_label(&status), false),
+        &format_status_summary(&label, build_number, &status.result_label(), false),
         job_state,
     )
     .await;
@@ -262,7 +262,7 @@ async fn run_interactive(
                 &status,
                 &target.job_url,
                 &url,
-                &format_status_summary(&label, build_number, &result_label(&status), false),
+                &format_status_summary(&label, build_number, &status.result_label(), false),
                 job_state(status.disabled),
             )
             .await;
@@ -439,7 +439,7 @@ async fn run_exact(
         &status,
         &job_url,
         &url,
-        &format_status_summary(&job_label, number, &result_label(&status), true),
+        &format_status_summary(&job_label, number, &status.result_label(), true),
         job_state(disabled),
     )
     .await;
@@ -469,7 +469,7 @@ async fn print_status(
         format!("{summary}\n{details}")
     };
     print_ok(&append_job_state(&output, job_state));
-    let result = result_label(status);
+    let result = status.result_label();
     if !status.building && (result == "SUCCESS" || result == "UNSTABLE") {
         let total = status.stages.as_ref().map_or(0, Vec::len);
         record_known_stage_total(
@@ -481,17 +481,6 @@ async fn print_status(
         )
         .await;
     }
-}
-
-fn result_label(status: &BuildStatus) -> String {
-    if status.building {
-        return "RUNNING".to_string();
-    }
-    status
-        .result
-        .clone()
-        .filter(|result| !result.is_empty())
-        .unwrap_or_else(|| "UNKNOWN".to_string())
 }
 
 /// Best effort: the job state is extra context, not worth failing over.

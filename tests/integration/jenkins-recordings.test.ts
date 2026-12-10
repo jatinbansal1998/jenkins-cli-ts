@@ -334,4 +334,38 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     );
     expect((await post(`/job/${job}/doDelete`)).status).toBe(302);
   }, 120_000);
+
+  test("a job's finished last build, as its status reads it", async () => {
+    // A parameterised job, so a rerun would have recorded values to reuse.
+    // The tree is the CLI's job status request (get_job_status in
+    // src/jenkins/client.rs).
+    const job = "cli-recording-last-build";
+    const config = `<project>
+  <properties>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>BRANCH</name>
+          <defaultValue>main</defaultValue>
+        </hudson.model.StringParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <builders/>
+</project>`;
+    expect(
+      (await post(`/createItem?name=${job}`, config, "application/xml")).status,
+    ).toBe(200);
+    await finished(
+      await startBuild(`/job/${job}/buildWithParameters?BRANCH=release`),
+    );
+    await recordOrVerify(
+      "job-last-build",
+      await capture(
+        "GET",
+        `/job/${job}/api/json?tree=disabled,lastBuild[number,result,building,timestamp,duration,estimatedDuration]`,
+      ),
+    );
+    expect((await post(`/job/${job}/doDelete`)).status).toBe(302);
+  }, 90_000);
 });

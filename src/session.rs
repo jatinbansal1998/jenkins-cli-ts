@@ -22,9 +22,6 @@ pub struct Session {
     pub env: EnvConfig,
     pub client: JenkinsClient,
     pub cache_dir: PathBuf,
-    /// May prompt: a terminal on both ends and no `--non-interactive`,
-    /// `--quiet`, `--json` or `--jsonl`.
-    pub interactive: bool,
 }
 
 impl Session {
@@ -49,7 +46,6 @@ impl Session {
             env,
             client,
             cache_dir: ctx.paths.cache_dir.clone(),
-            interactive,
         })
     }
 

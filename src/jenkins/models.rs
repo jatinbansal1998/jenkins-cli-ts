@@ -539,14 +539,8 @@ pub struct ApiPipelineDescribe {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ApiPipelineNodeLog {
-    #[serde(rename = "nodeId", default, deserialize_with = "lenient")]
-    pub node_id: Option<String>,
-    #[serde(rename = "nodeStatus", default, deserialize_with = "lenient")]
-    pub node_status: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub text: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub length: Option<i64>,
     #[serde(rename = "hasMore", default, deserialize_with = "lenient")]
     pub has_more: Option<bool>,
     #[serde(rename = "consoleUrl", default, deserialize_with = "lenient")]
@@ -757,6 +751,25 @@ pub struct BuildStatus {
     pub disabled: Option<bool>,
     /// History only: where the build failed, when Pipeline data says.
     pub failure: Option<BuildFailure>,
+}
+
+impl BuildStatus {
+    /// Jenkins' result, or `UNKNOWN` when it reported none.
+    pub fn result_or_unknown(&self) -> String {
+        self.result
+            .clone()
+            .filter(|result| !result.is_empty())
+            .unwrap_or_else(|| "UNKNOWN".to_string())
+    }
+
+    /// `RUNNING` while building, else [`Self::result_or_unknown`].
+    pub fn result_label(&self) -> String {
+        if self.building {
+            "RUNNING".to_string()
+        } else {
+            self.result_or_unknown()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

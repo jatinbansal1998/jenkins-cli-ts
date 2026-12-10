@@ -146,7 +146,7 @@ async fn browse(
                         build
                             .build_number
                             .map_or("?".to_string(), |number| number.to_string()),
-                        result_label(build),
+                        build.result_label(),
                         failed_step(build).unwrap_or_else(|| "-".to_string())
                     ),
                 )
@@ -452,7 +452,7 @@ fn format_history_table(builds: &[BuildStatus]) -> String {
             build
                 .build_number
                 .map_or("-".to_string(), |number| number.to_string()),
-            result_label(build),
+            build.result_label(),
             format_history_timestamp(build.timestamp_ms),
             format_history_duration(build),
             truncate_cell(
@@ -525,17 +525,6 @@ fn format_failure_details(builds: &[BuildStatus]) -> String {
         lines.pop();
     }
     lines.join("\n")
-}
-
-fn result_label(build: &BuildStatus) -> String {
-    if build.building {
-        return "RUNNING".to_string();
-    }
-    build
-        .result
-        .clone()
-        .filter(|result| !result.is_empty())
-        .unwrap_or_else(|| "UNKNOWN".to_string())
 }
 
 /// `2026-08-07 16:23` in local time.

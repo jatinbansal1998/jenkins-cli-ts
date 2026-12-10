@@ -1,0 +1,19 @@
+{
+  "recordedOn": "2026-12-10",
+  "source": {
+    "request": {
+      "method": "GET",
+      "url": "https://api.github.com/repositories/1146710815/releases/assets/858536254",
+      "accept": "application/octet-stream"
+    }
+  },
+  "scrubbing": "Recorded by scripts/record-github-fixtures.ts; see its header comment.",
+  "response": {
+    "status": 302,
+    "headers": {
+      "content-type": "text/html;charset=utf-8",
+      "location": "https://release-assets.githubusercontent.com/github-production-release-asset/1146710815/ed789e34-fbe8-453f-84b5-e0f1e039f5cf"
+    },
+    "body": ""
+  }
+}

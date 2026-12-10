@@ -1,0 +1,18 @@
+{
+  "recordedOn": "2026-12-10",
+  "source": {
+    "request": {
+      "method": "GET",
+      "url": "https://release-assets.githubusercontent.com/github-production-release-asset/1146710815/ed789e34-fbe8-453f-84b5-e0f1e039f5cf",
+      "accept": "application/octet-stream"
+    }
+  },
+  "scrubbing": "Recorded by scripts/record-github-fixtures.ts; see its header comment.",
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/octet-stream"
+    },
+    "body": "fda599c2a2ccba00a2d772a62bf1edcfdeb3ec81d1b14f121af27c0f596669de  jenkins-cli-linux-x64\ne75105ec817b8f957e5b279538df6c8922306d7e231535f88d2049d5e54c9985  jenkins-cli-linux-x64-musl\nb81014a5babebe526ea499b237c0207826b6af813cd018c64e87fc6ac335f3ff  jenkins-cli-linux-arm64\n1b53432c41a69ae33e23950e7ef3394a41d9b82348a32d7b5b0783580a5bd2c1  jenkins-cli-linux-arm64-musl\n88c3a5bc26a199585e974d51c90bf144995bd9998604bc2b833b94bc33248123  jenkins-cli-darwin-x64\nf598239442d4b107e2fb778565b0bb4fa544e9e9500529962356d1cdbda15e8f  jenkins-cli-darwin-arm64\n7aaba070ed103e63a7e810ba54674a992ae2543df414b8bad39693b696531fed  jenkins-cli-windows-x64.exe\n76f37e38d349599f881334c82dae81ad4a5b938f6d6e0f60b7a6cecd54dc988c  jenkins-cli-linux-x64.tar.gz\n18d0fac9346c2eb4ec124c3176e3937423fad294e14dda19fde45bc3aa8216be  jenkins-cli-linux-arm64.tar.gz\n7c8150fc4c7a75343da1cc6ca44f6dfd32a2ad455e09727ad2438eadbb5975d9  jenkins-cli-darwin-x64.tar.gz\n6c1a790e40b02a6c0662e0d09d144e96169d26a58a69e5b6af383202dafa9f39  jenkins-cli-darwin-arm64.tar.gz\n4dc8be290ce73dcd87e307bb7efcb113032a82ae095b23b4600279b33a5b7f32  homebrew-jenkins-cli.rb\n"
+  }
+}

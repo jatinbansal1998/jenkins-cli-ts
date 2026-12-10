@@ -452,11 +452,7 @@ pub async fn wait_for_build(
             }
             Poll::Build(status, url) => {
                 outage.recovered(&mut |message| report_outage(spinner.as_mut(), &prompt, message));
-                let current = if status.building {
-                    "RUNNING".to_string()
-                } else {
-                    result_or_unknown(&status)
-                };
+                let current = status.result_label();
                 let message = format!(
                     "{label}: {}",
                     format_compact_status(
@@ -511,14 +507,6 @@ enum Poll {
     Build(Box<BuildStatus>, String),
 }
 
-fn result_or_unknown(status: &BuildStatus) -> String {
-    status
-        .result
-        .clone()
-        .filter(|result| !result.is_empty())
-        .unwrap_or_else(|| "UNKNOWN".to_string())
-}
-
 /// Remembers the stage count of a good build, prints the final status and
 /// builds the result.
 #[allow(clippy::too_many_arguments)]
@@ -538,7 +526,7 @@ async fn finish(
     } else {
         known_total_stages
     };
-    let result = result_or_unknown(&status);
+    let result = status.result_or_unknown();
     if result == "SUCCESS" || result == "UNSTABLE" {
         record_known_stage_total(
             &session.cache_dir,
