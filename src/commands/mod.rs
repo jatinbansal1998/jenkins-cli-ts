@@ -22,8 +22,6 @@ pub mod run;
 pub mod status;
 pub mod tests;
 pub mod wait;
-pub mod watch_output;
-pub mod watch_utils;
 
 use crate::cli::args::{GlobalArgs, JobArgs};
 use crate::context::Context;

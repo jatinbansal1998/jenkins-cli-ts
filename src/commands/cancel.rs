@@ -6,7 +6,6 @@ use serde::Serialize;
 
 use super::run::running_build_label;
 use super::wait::{WaitOptions, WaitTarget, wait_for_build};
-use super::watch_utils::find_queue_item_for_job;
 use super::{job_query, non_interactive, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::CancelArgs;
@@ -18,6 +17,7 @@ use crate::output::{emit_json_success, print_error, print_hint, print_ok};
 use crate::prompts::{self, PromptOption, operation_cancelled};
 use crate::session::Session;
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
+use crate::watch::find_queue_item_for_job;
 
 const MULTIPLE_VALUE: &str = "__jenkins_cli_cancel_multiple__";
 const ALL_VALUE: &str = "__jenkins_cli_cancel_all__";

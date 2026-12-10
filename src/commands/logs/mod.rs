@@ -1,13 +1,15 @@
 //! `logs`: print or follow a build's console, a Pipeline stage's node logs,
 //! or a JSONL stream of either. Ported from `src/commands/logs.ts`.
 
+pub mod filters;
+pub mod pipeline;
+
 use std::collections::VecDeque;
 
 use chrono::Utc;
 use fancy_regex::Regex;
 use indexmap::IndexMap;
 
-use super::watch_utils::JenkinsOutage;
 use super::{job_query, non_interactive};
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::LogsArgs;
@@ -16,22 +18,23 @@ use crate::error::{CliError, EXIT_INTERRUPTED, ErrorCode};
 use crate::interrupt::CancelSignal;
 use crate::jenkins::client::{HistoryWindow, JenkinsClient};
 use crate::jenkins::models::{BuildStatus, ConsoleChunk};
-use crate::log_filters::{
-    FilteredLog, count_complete_lines, filter_timestamped_log, is_since_duration,
-    parse_since_cutoff, parse_tail, parse_timestamp_response, split_log_lines, strip_line_ending,
-    tail_log_lines, timestamp_capability_error, transform_log_line,
-};
 use crate::output::{
     JsonLogEvent, JsonLogIdentity, emit_json_log_event, print_hint, print_warning, write_stdout,
-};
-use crate::pipeline_logs::{
-    PipelineLogIdentity, PipelineLogResolver, PipelineLogSelection, PipelineLogSelector,
-    PipelineLogSource, is_settled_pipeline_status,
 };
 use crate::prompts::{self, PromptOption, Text};
 use crate::session::{Session, is_interactive};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 use crate::util::parse_duration_ms;
+use crate::watch::JenkinsOutage;
+use filters::{
+    FilteredLog, count_complete_lines, filter_timestamped_log, is_since_duration,
+    parse_since_cutoff, parse_tail, parse_timestamp_response, split_log_lines, strip_line_ending,
+    tail_log_lines, timestamp_capability_error, transform_log_line,
+};
+use pipeline::{
+    PipelineLogIdentity, PipelineLogResolver, PipelineLogSelection, PipelineLogSelector,
+    PipelineLogSource, is_settled_pipeline_status,
+};
 
 pub const DEFAULT_LOG_POLL_MS: u64 = 1_000;
 /// Builds offered by the interactive build picker.

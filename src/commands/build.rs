@@ -10,11 +10,6 @@ use indexmap::IndexMap;
 use serde::Serialize;
 
 use super::input::{PendingInputsTarget, run_pending_inputs_menu};
-use super::watch_output::{WatchSpinner, emit_watch_message, persist_watch_message, report_outage};
-use super::watch_utils::{
-    JenkinsOutage, WatchAction, WatchCancel, WatchControls, find_watched_build, next_watch_poll_ms,
-    parse_watch_interval_ms, request_cancellation_for_watch_target, wait_for_poll_interval,
-};
 use super::{
     ActiveBuild, cancel, command_args, history, job_query, logs, non_interactive, open_session,
     rerun,
@@ -46,13 +41,20 @@ use crate::jobs::state::{
     record_branch_selection, record_known_stage_total, record_recent_job, remove_branch,
     remove_cached_branch,
 };
-use crate::notify::notify_build_complete;
 use crate::output::{
     emit_json_success, print_error, print_hint, print_line, print_ok, print_warning,
 };
 use crate::prompts::{self, PromptOption, Text, operation_cancelled};
 use crate::session::Session;
 use crate::targets::ensure_valid_url;
+use crate::watch::notify::notify_build_complete;
+use crate::watch::output::{
+    WatchSpinner, emit_watch_message, persist_watch_message, report_outage,
+};
+use crate::watch::{
+    JenkinsOutage, WatchAction, WatchCancel, WatchControls, find_watched_build, next_watch_poll_ms,
+    parse_watch_interval_ms, request_cancellation_for_watch_target, wait_for_poll_interval,
+};
 
 use super::auth::shell_escape;
 
