@@ -577,7 +577,7 @@ jobs:
           set -o pipefail
           mkdir -p test-artifacts
           JENKINS_INTEGRATION_CLI_PATH="$PWD/rust/target/release/jenkins-cli" \
-            bun run test:integration:jenkins --shard "${{ matrix.shard }}" 2>&1 |
+            bun run test:integration:jenkins --shard "${{ matrix.shard }}" --keep-going 2>&1 |
             tee test-artifacts/rust-integration.log
 
       - name: Summarize pass and fail counts
