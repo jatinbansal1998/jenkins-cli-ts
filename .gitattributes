@@ -1,0 +1,3 @@
+# Golden files captured from the TS CLI are compared byte for byte; a CRLF
+# checkout on Windows runners would make them differ from what the CLI writes.
+rust/tests/fixtures/** text eol=lf
