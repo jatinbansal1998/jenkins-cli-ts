@@ -115,7 +115,7 @@ pub async fn run_with(
     }
 
     stream_build_logs(
-        &session,
+        session,
         &build_url,
         &job_label,
         &effective,

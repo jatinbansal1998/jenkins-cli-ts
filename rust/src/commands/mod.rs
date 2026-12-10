@@ -32,7 +32,7 @@ use crate::error::{CliError, ErrorCode};
 use crate::flows::MenuAction;
 use crate::session::{Session, is_interactive};
 
-/// The error for a path that runs a command PR 2b ports.
+/// The error for a prompt path not yet wired into a write command.
 pub fn not_ported(feature: &str) -> CliError {
     CliError::new(
         ErrorCode::UnexpectedError,
@@ -41,10 +41,11 @@ pub fn not_ported(feature: &str) -> CliError {
     )
 }
 
-/// A menu action that runs a command PR 2b ports (build, rerun, cancel,
-/// wait, input). The write commands refuse a protected profile before
-/// anything else, so that check runs here as it will there; then the
-/// not-ported error. Remove when PR 2b lands (noted 2026-12-10).
+/// A menu action that runs a write command (build, rerun, cancel, wait,
+/// input) whose interactive wiring is a follow-up to PR 2c. Those commands
+/// refuse a protected profile before anything else, so that check runs here
+/// as it will there; then the not-ported error. Remove when that wiring
+/// lands (noted 2026-12-10).
 pub fn menu_action_not_ported(env: &EnvConfig, action: MenuAction) -> CliError {
     let command = match action {
         MenuAction::Watch => return not_ported("watch (it runs `wait`)"),

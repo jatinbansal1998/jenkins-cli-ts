@@ -9,8 +9,7 @@ use futures_util::{StreamExt, stream};
 
 use super::wait::run_wait;
 use super::{
-    command_args, history, job_query, logs, menu_action_not_ported, non_interactive,
-    open_session,
+    command_args, history, job_query, logs, menu_action_not_ported, non_interactive, open_session,
 };
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::StatusArgs;
@@ -99,9 +98,16 @@ pub async fn run_with(
     }
     if !non_interactive {
         let job_url = args.job.job_url.clone();
-        return run_interactive(ctx, session, global, job, job_url, watch.then_some(interval))
-            .await
-            .map(|()| 0);
+        return run_interactive(
+            ctx,
+            session,
+            global,
+            job,
+            job_url,
+            watch.then_some(interval),
+        )
+        .await
+        .map(|()| 0);
     }
 
     let target = resolve_job_target(
