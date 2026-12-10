@@ -2,12 +2,13 @@
 //! `src/jenkins-target-url.ts`, `src/build-selector.ts` and
 //! `resolveJobTarget` in `src/commands/ops-helpers.ts`.
 
-use crate::commands::not_ported;
 use crate::error::{CliError, ErrorCode};
-use crate::jenkins::models::BuildPermalink;
+use crate::flows::job_picker::{JobPickerResult, pick_jobs};
+use crate::jenkins::models::{BuildPermalink, JenkinsJob};
 use crate::jenkins::urls::{normalize_job_url, normalize_optional_job_url};
 use crate::jobs::fuzzy::{job_display_name, resolve_job_match};
 use crate::jobs::load_jobs;
+use crate::prompts::operation_cancelled;
 use crate::session::Session;
 
 /// A URL flag named in messages (`Invalid --job-url value.`).
@@ -112,21 +113,34 @@ pub struct JobTarget {
     pub job_label: String,
 }
 
-/// `--job-url`, else the cached job matching `--job`. Prompting with the
-/// job picker is PR 2c: an interactive run that needs it reports that.
+/// `--job-url`, else the cached job matching `--job`, else (interactive)
+/// the job picker. Cancelling the picker fails with `OPERATION_CANCELLED`.
 pub async fn resolve_job_target(
     session: &Session,
     job: Option<&str>,
     job_url: Option<&str>,
     non_interactive: bool,
 ) -> Result<JobTarget, CliError> {
+    let mut targets = resolve_job_targets(session, job, job_url, non_interactive, false).await?;
+    Ok(targets.remove(0))
+}
+
+/// As `resolve_job_target`; `multiple` lets the picker return several jobs,
+/// in the order picked.
+pub async fn resolve_job_targets(
+    session: &Session,
+    job: Option<&str>,
+    job_url: Option<&str>,
+    non_interactive: bool,
+    multiple: bool,
+) -> Result<Vec<JobTarget>, CliError> {
     if let Some(provided) = normalize_optional_job_url(job_url) {
         let url =
             normalize_controller_target_url(&provided, &session.env.jenkins_url, UrlFlag::JobUrl)?;
-        return Ok(JobTarget {
+        return Ok(vec![JobTarget {
             job_url: url.clone(),
             job_label: url,
-        });
+        }]);
     }
     let jobs = load_jobs(
         &session.client,
@@ -149,20 +163,45 @@ pub async fn resolve_job_target(
             vec!["Pass --job <name> or use --job-url <url>.".to_string()],
         ));
     }
-    if query.is_empty() {
-        return Err(not_ported("the interactive job picker"));
-    }
-    let selected = match resolve_job_match(query, &jobs) {
-        Ok(job) => job,
-        // Interactive runs offer the picker for an unclear query.
-        Err(error)
-            if !non_interactive
-                && matches!(error.code, ErrorCode::JobAmbiguous | ErrorCode::JobNotFound) =>
-        {
-            return Err(not_ported("the interactive job picker"));
+    let selected = if non_interactive {
+        vec![resolve_job_match(query, &jobs)?]
+    } else {
+        // An unclear query opens the picker over every job, searching for it.
+        // Only a query that matched skips the picker: a one-job cache must
+        // not turn a typo into that job.
+        let matched = if query.is_empty() {
+            None
+        } else {
+            match resolve_job_match(query, &jobs) {
+                Ok(job) => Some(job),
+                Err(error)
+                    if matches!(error.code, ErrorCode::JobAmbiguous | ErrorCode::JobNotFound) =>
+                {
+                    None
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        if let (Some(job), false) = (&matched, multiple) {
+            vec![job.clone()]
+        } else {
+            let candidates = matched.map_or(jobs, |job| vec![job]);
+            match pick_jobs(
+                &session.cache_dir,
+                &session.env.jenkins_url,
+                &candidates,
+                multiple,
+                Some(query).filter(|query| !query.is_empty()),
+            )? {
+                JobPickerResult::Selected(jobs) => jobs,
+                JobPickerResult::Cancelled(_) => return Err(operation_cancelled()),
+            }
         }
-        Err(error) => return Err(error),
     };
+    selected.iter().map(job_target).collect()
+}
+
+fn job_target(selected: &JenkinsJob) -> Result<JobTarget, CliError> {
     let Some(job_url) = normalize_optional_job_url(Some(&selected.url)) else {
         return Err(CliError::new(
             ErrorCode::JenkinsInvalidResponse,

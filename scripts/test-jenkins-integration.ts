@@ -43,6 +43,8 @@ const INTEGRATION_SHARDS = [
   ],
   [
     "tests/integration/jenkins-pipelines.test.ts",
+    "tests/integration/jenkins-interactive.test.ts",
+    // Last: it triggers builds without waiting for them to finish.
     "tests/integration/jenkins-build-errors.test.ts",
   ],
 ];

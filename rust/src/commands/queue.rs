@@ -1,19 +1,24 @@
-//! `queue`: the Jenkins build queue. Ported from `src/commands/queue.ts`;
-//! the interactive cancel/open menu is PR 2c.
+//! `queue`: the Jenkins build queue. Ported from `src/commands/queue.ts`.
 
 use chrono::Utc;
 
-use super::{non_interactive, not_ported, open_session};
+use super::{menu_action_not_ported, non_interactive, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::QueueArgs;
 use crate::context::Context;
 use crate::error::CliError;
+use crate::flows::MenuAction;
 use crate::format::json::{JsonQueueItem, json_queue_item, queue_state};
 use crate::format::{format_table, truncate_cell};
 use crate::jenkins::models::QueueItemSummary;
 use crate::output::{emit_json_success, print_line, print_ok};
+use crate::prompts::{self, PromptOption};
+use crate::session::Session;
 
 const WHY_COLUMN_WIDTH: usize = 48;
+const BACK_VALUE: &str = "__jenkins_cli_queue_back__";
+const CANCEL_VALUE: &str = "__jenkins_cli_queue_cancel__";
+const URL_VALUE: &str = "__jenkins_cli_queue_url__";
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &QueueArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "queue")?;
@@ -24,10 +29,85 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &QueueArgs) -> Result
         .unwrap_or_default()
         .to_string();
     if !global.json && !non_interactive(global) {
-        return Err(not_ported("the interactive queue menu"));
+        return run_menu(&session, &filter).await;
     }
+    let items = load_queue_items(&session, &filter).await?;
+    if global.json {
+        let data: Vec<JsonQueueItem> = items.iter().map(json_queue_item).collect();
+        emit_json_success("queue", &data);
+        return Ok(());
+    }
+    render_queue(&items, &filter);
+    Ok(())
+}
+
+/// Show the queue, act on a picked item, show it again; ends on an empty
+/// queue, Back or Esc.
+async fn run_menu(session: &Session, filter: &str) -> Result<(), CliError> {
+    loop {
+        let items = load_queue_items(session, filter).await?;
+        render_queue(&items, filter);
+        if items.is_empty() {
+            return Ok(());
+        }
+        let mut options: Vec<PromptOption> = items
+            .iter()
+            .map(|item| {
+                PromptOption::new(
+                    item.id.to_string(),
+                    format!(
+                        "#{} {} [{}]",
+                        item.id,
+                        item.job_name.as_deref().unwrap_or("unknown"),
+                        queue_state(item)
+                    ),
+                )
+            })
+            .collect();
+        options.push(PromptOption::new(BACK_VALUE, "Back"));
+        let Some(selection) = prompts::select("Select a queued item", &options, None)? else {
+            return Ok(());
+        };
+        if selection == BACK_VALUE {
+            return Ok(());
+        }
+        if let Some(item) = items.iter().find(|item| item.id.to_string() == selection) {
+            run_item_action(session, item)?;
+        }
+    }
+}
+
+fn run_item_action(session: &Session, item: &QueueItemSummary) -> Result<(), CliError> {
+    let job_name = item.job_name.as_deref().unwrap_or("unknown job");
+    print_ok(&format!(
+        "Queue item #{} for {job_name} ({}), queued {}.",
+        item.id,
+        queue_state(item),
+        format_queued_for(item.in_queue_since, Utc::now().timestamp_millis())
+    ));
+    if let Some(reason) = item.reason.as_deref().filter(|reason| !reason.is_empty()) {
+        print_line(&format!("Why: {reason}"));
+    }
+    let options = [
+        PromptOption::new(CANCEL_VALUE, "Cancel"),
+        PromptOption::new(URL_VALUE, "Open URL"),
+        PromptOption::new(BACK_VALUE, "Back"),
+    ];
+    let message = format!("Queue item #{} ({job_name})", item.id);
+    match prompts::select(&message, &options, None)?.as_deref() {
+        Some(URL_VALUE) => print_ok(&format!("Queue item URL: {}", item.queue_url)),
+        Some(CANCEL_VALUE) => return Err(menu_action_not_ported(&session.env, MenuAction::Cancel)),
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn load_queue_items(
+    session: &Session,
+    filter: &str,
+) -> Result<Vec<QueueItemSummary>, CliError> {
     let needle = filter.to_lowercase();
-    let items: Vec<QueueItemSummary> = session
+    Ok(session
         .client
         .list_queue_items()
         .await?
@@ -41,14 +121,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &QueueArgs) -> Result
                     .to_lowercase()
                     .contains(&needle)
         })
-        .collect();
-    if global.json {
-        let data: Vec<JsonQueueItem> = items.iter().map(json_queue_item).collect();
-        emit_json_success("queue", &data);
-        return Ok(());
-    }
-    render_queue(&items, &filter);
-    Ok(())
+        .collect())
 }
 
 fn render_queue(items: &[QueueItemSummary], filter: &str) {

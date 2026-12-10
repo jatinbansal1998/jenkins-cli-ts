@@ -706,17 +706,34 @@ pub fn to_param_record(params: Option<&[BuildParameter]>) -> IndexMap<String, St
     record
 }
 
+/// Parameters checked against the job's definitions, with booleans
+/// normalized; the names Jenkins did not report; the names whose values
+/// must not be shown.
+pub struct ValidatedBuildParameters {
+    pub params: IndexMap<String, String>,
+    pub unknown: Vec<String>,
+    pub sensitive_names: std::collections::BTreeSet<String>,
+}
+
 /// Checks `--param` values against the job's definitions: choices must be
 /// listed and booleans readable. A name Jenkins did not report is sent
-/// unchanged and returned in the second list.
+/// unchanged and listed in `unknown`.
 pub fn validate_build_parameters(
     definitions: &[JobParameterDefinition],
     input: &IndexMap<String, String>,
-) -> Result<(IndexMap<String, String>, Vec<String>), CliError> {
+) -> Result<ValidatedBuildParameters, CliError> {
     let mut params = IndexMap::new();
     let mut unknown = Vec::new();
+    let mut sensitive_names: std::collections::BTreeSet<String> = definitions
+        .iter()
+        .filter(|definition| definition.sensitive)
+        .map(|definition| definition.name.clone())
+        .collect();
     for (name, value) in input {
         let Some(definition) = definitions.iter().find(|d| &d.name == name) else {
+            if is_likely_sensitive_parameter_name(name) {
+                sensitive_names.insert(name.clone());
+            }
             unknown.push(name.clone());
             params.insert(name.clone(), value.clone());
             continue;
@@ -742,7 +759,11 @@ pub fn validate_build_parameters(
         }
         params.insert(name.clone(), value.clone());
     }
-    Ok((params, unknown))
+    Ok(ValidatedBuildParameters {
+        params,
+        unknown,
+        sensitive_names,
+    })
 }
 
 pub fn normalize_artifact(artifact: &ApiArtifact) -> Option<ArtifactEntry> {
@@ -1053,6 +1074,14 @@ pub fn parse_boolean_parameter(value: &str) -> Option<bool> {
         "false" | "0" | "no" | "n" | "off" => Some(false),
         _ => None,
     }
+}
+
+static SENSITIVE_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)password|passwd|secret|token|credential|api[_-]?key").expect("valid regex")
+});
+
+pub fn is_likely_sensitive_parameter_name(name: &str) -> bool {
+    SENSITIVE_NAME.is_match(name)
 }
 
 /// Resolves `href` against `build_url` and keeps it only on the same origin

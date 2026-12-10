@@ -287,10 +287,10 @@ async fn run_build_once(
         }
     };
     if !definitions.is_empty() && !params.is_empty() {
-        let (validated, unknown) = validate_build_parameters(&definitions, &params)?;
-        params = validated;
+        let validated = validate_build_parameters(&definitions, &params)?;
+        params = validated.params;
         if !structured {
-            for name in unknown {
+            for name in validated.unknown {
                 print_hint(&format!(
                     "Parameter \"{name}\" was not present in discovered Jenkins metadata; sending it unchanged."
                 ));

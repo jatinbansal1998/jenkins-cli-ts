@@ -1,25 +1,48 @@
-//! `history`: a page of a job's builds. Ported from
-//! `src/commands/history.ts`; the interactive page browser is PR 2c.
+//! `history`: a page of a job's builds; interactively, a page browser with
+//! per-build actions. Ported from `src/commands/history.ts`.
 
 use chrono::{Local, TimeZone};
 
-use super::{job_query, non_interactive, not_ported, open_session, parse_limit};
+use indexmap::IndexMap;
+
+use super::{
+    command_args, job_query, logs, menu_action_not_ported, non_interactive, open_session,
+    parse_limit,
+};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::HistoryArgs;
+use crate::config::resolve::assert_protected_mutation_allowed;
 use crate::context::Context;
 use crate::error::CliError;
+use crate::flows::{
+    ActionEffect, MenuAction, menu_action_result, print_menu_action_error, run_build_post_flow,
+};
 use crate::format::json::{JsonBuild, json_build};
 use crate::format::status::resolve_duration_ms;
 use crate::format::{format_duration, pad_end, truncate_cell};
 use crate::jenkins::client::HistoryWindow;
 use crate::jenkins::models::{BuildHistoryPage, BuildStatus};
+use crate::jenkins::normalize::{extract_branch_from_params, to_param_record};
+use crate::jobs::state::{record_branch_selection, record_recent_job};
 use crate::output::{emit_json_success, print_line, print_ok};
-use crate::targets::resolve_job_target;
+use crate::prompts::{self, PromptOption};
+use crate::session::Session;
+use crate::targets::{JobTarget, resolve_job_target};
 
 pub const HISTORY_PAGE_SIZE: u64 = 5;
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &HistoryArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "history")?;
+    run_with(ctx, &session, global, args).await
+}
+
+/// `run` on an open session, as the interactive menus call it.
+pub async fn run_with(
+    ctx: &Context,
+    session: &Session,
+    global: &GlobalArgs,
+    args: &HistoryArgs,
+) -> Result<(), CliError> {
     let job = job_query(&args.job)?;
     let limit = parse_limit(Some(args.limit))?.map_or(HISTORY_PAGE_SIZE, |limit| limit as u64);
     let non_interactive = non_interactive(global) || global.json;
@@ -36,14 +59,23 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &HistoryArgs) -> Resu
         ));
     }
     let target = resolve_job_target(
-        &session,
+        session,
         job.as_deref(),
         args.job.job_url.as_deref(),
         non_interactive,
     )
     .await?;
     if !non_interactive {
-        return Err(not_ported("the interactive history browser"));
+        browse(
+            ctx,
+            session,
+            global,
+            &target,
+            normalize_page_offset(args.offset),
+            limit,
+        )
+        .await?;
+        return Ok(());
     }
     let page = session
         .client
@@ -62,6 +94,257 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &HistoryArgs) -> Resu
     }
     render_build_history(&page, &target.job_label);
     Ok(())
+}
+
+const NEXT_PAGE_VALUE: &str = "__jenkins_cli_history_next__";
+const PREVIOUS_PAGE_VALUE: &str = "__jenkins_cli_history_previous__";
+const BACK_VALUE: &str = "__jenkins_cli_history_back__";
+const REBUILD_VALUE: &str = "__jenkins_cli_history_rebuild__";
+const RERUN_LAST_VALUE: &str = "__jenkins_cli_history_rerun_last__";
+const LOGS_VALUE: &str = "__jenkins_cli_history_logs__";
+const INPUTS_VALUE: &str = "__jenkins_cli_history_inputs__";
+const URL_VALUE: &str = "__jenkins_cli_history_url__";
+
+/// The build a rebuild started, followed by later menu actions.
+#[derive(Debug, Clone, Default)]
+struct ActiveBuild {
+    build_url: Option<String>,
+    queue_url: Option<String>,
+}
+
+/// Pages through the builds until Back or Esc; returns the last build a
+/// rebuild from here started.
+async fn browse(
+    ctx: &Context,
+    session: &Session,
+    global: &GlobalArgs,
+    target: &JobTarget,
+    mut offset: u64,
+    page_size: u64,
+) -> Result<Option<ActiveBuild>, CliError> {
+    let mut latest_active: Option<ActiveBuild> = None;
+    loop {
+        let page = session
+            .client
+            .list_build_history(
+                &target.job_url,
+                HistoryWindow {
+                    offset,
+                    limit: page_size,
+                },
+            )
+            .await?;
+        if page.builds.is_empty() {
+            print_ok(&format!("No builds found for {}.", target.job_label));
+            return Ok(latest_active);
+        }
+        render_build_history(&page, &target.job_label);
+        let mut options: Vec<PromptOption> = page
+            .builds
+            .iter()
+            .map(|build| {
+                PromptOption::new(
+                    build.build_url.clone().unwrap_or_default(),
+                    format!(
+                        "#{} {} {}",
+                        build
+                            .build_number
+                            .map_or("?".to_string(), |number| number.to_string()),
+                        result_label(build),
+                        failed_step(build).unwrap_or_else(|| "-".to_string())
+                    ),
+                )
+            })
+            .collect();
+        if page.has_previous {
+            options.push(PromptOption::new(
+                PREVIOUS_PAGE_VALUE,
+                format!("Previous {page_size}"),
+            ));
+        }
+        if page.has_next {
+            options.push(PromptOption::new(
+                NEXT_PAGE_VALUE,
+                format!("Next {page_size}"),
+            ));
+        }
+        options.push(PromptOption::new(BACK_VALUE, "Back"));
+        let Some(selection) = prompts::select("Select a build or action", &options, None)? else {
+            return Ok(latest_active);
+        };
+        match selection.as_str() {
+            BACK_VALUE => return Ok(latest_active),
+            NEXT_PAGE_VALUE => offset += page_size,
+            PREVIOUS_PAGE_VALUE => offset = offset.saturating_sub(page_size),
+            _ => {
+                let Some(build) = page
+                    .builds
+                    .iter()
+                    .find(|build| build.build_url.as_deref() == Some(selection.as_str()))
+                else {
+                    continue;
+                };
+                if let Some(active) = build_action(ctx, session, global, target, build).await? {
+                    latest_active = Some(active);
+                }
+            }
+        }
+    }
+}
+
+/// One build's menu. Rebuilding leaves it for the post-build menu.
+async fn build_action(
+    ctx: &Context,
+    session: &Session,
+    global: &GlobalArgs,
+    target: &JobTarget,
+    build: &BuildStatus,
+) -> Result<Option<ActiveBuild>, CliError> {
+    let build_url = build.build_url.clone().unwrap_or_default();
+    let number = build
+        .build_number
+        .map_or("?".to_string(), |number| number.to_string());
+    let options = [
+        PromptOption::new(REBUILD_VALUE, "Rebuild selected build"),
+        PromptOption::new(RERUN_LAST_VALUE, "Rerun last build for job"),
+        PromptOption::new(LOGS_VALUE, "Logs"),
+        PromptOption::new(INPUTS_VALUE, "Pending inputs"),
+        PromptOption::new(URL_VALUE, "Show URL"),
+        PromptOption::new(BACK_VALUE, "Back"),
+    ];
+    loop {
+        let message = format!("Build #{number} for {}", target.job_label);
+        let Some(selection) = prompts::select(&message, &options, None)? else {
+            return Ok(None);
+        };
+        match selection.as_str() {
+            BACK_VALUE => return Ok(None),
+            URL_VALUE => print_ok(&format!("Build URL: {build_url}")),
+            LOGS_VALUE => {
+                let args = command_args(&[format!("--build-url={build_url}")]);
+                logs::run_with(ctx, session, global, &args).await?;
+            }
+            INPUTS_VALUE => {
+                let error = menu_action_not_ported(&session.env, MenuAction::PendingInputs);
+                print_menu_action_error(ctx, &error);
+            }
+            RERUN_LAST_VALUE => {
+                // Stay on this build's menu so its read actions remain.
+                let error = menu_action_not_ported(&session.env, MenuAction::RerunLast);
+                print_menu_action_error(ctx, &error);
+            }
+            _ => {
+                if let Err(error) = assert_protected_mutation_allowed(&session.env) {
+                    print_menu_action_error(ctx, &error);
+                    continue;
+                }
+                let params = to_param_record(build.parameters.as_deref());
+                let result = session
+                    .client
+                    .trigger_build(&target.job_url, &params)
+                    .await?;
+                record_rebuild(session, &target.job_url, build.branch.as_deref()).await;
+                let source = match build.build_number {
+                    Some(number) => format!("#{number}"),
+                    None => build_url.clone(),
+                };
+                print_ok(&format!("Rebuilding {} from {source}.", target.job_label));
+                if let Some(started) = &result.build_url {
+                    print_ok(&format!("Build started at {started}."));
+                } else if let Some(queued) = &result.queue_url {
+                    print_ok(&format!(
+                        "Build queued for {}. Track at {queued}.",
+                        target.job_label
+                    ));
+                } else {
+                    print_ok(&format!("Build triggered for {}.", target.job_label));
+                }
+                let branch = extract_branch_from_params(&params).or_else(|| build.branch.clone());
+                let active = ActiveBuild {
+                    build_url: result.build_url,
+                    queue_url: result.queue_url,
+                };
+                let active =
+                    rebuild_post_flow(ctx, session, global, target, &params, branch, active)
+                        .await?;
+                return Ok(Some(active));
+            }
+        }
+    }
+}
+
+/// The post-build menu after a rebuild; returns the build it ended on.
+async fn rebuild_post_flow(
+    ctx: &Context,
+    session: &Session,
+    global: &GlobalArgs,
+    target: &JobTarget,
+    params: &IndexMap<String, String>,
+    branch: Option<String>,
+    active: ActiveBuild,
+) -> Result<ActiveBuild, CliError> {
+    let mut active = active;
+    run_build_post_flow(&target.job_label, true, async |action| {
+        let result: Result<ActionEffect, CliError> = async {
+            match action {
+                MenuAction::Logs => {
+                    let flag = match (&active.build_url, &active.queue_url) {
+                        (Some(url), _) => format!("--build-url={url}"),
+                        (None, Some(url)) => format!("--queue-url={url}"),
+                        (None, None) => format!("--job-url={}", target.job_url),
+                    };
+                    logs::run_with(ctx, session, global, &command_args(&[flag])).await?;
+                }
+                MenuAction::History => {
+                    // Boxed: history can open this menu again.
+                    let nested =
+                        Box::pin(browse(ctx, session, global, target, 0, HISTORY_PAGE_SIZE));
+                    if let Some(nested) = nested.await? {
+                        active = nested;
+                    }
+                }
+                MenuAction::Rerun => {
+                    let rerun = session
+                        .client
+                        .trigger_build(&target.job_url, params)
+                        .await?;
+                    record_rebuild(session, &target.job_url, branch.as_deref()).await;
+                    if let Some(started) = &rerun.build_url {
+                        print_ok(&format!("Build started at {started}."));
+                    } else if rerun.queue_url.is_some() {
+                        print_ok(&format!("Build queued for {}.", target.job_label));
+                    } else {
+                        print_ok(&format!("Build triggered for {}.", target.job_label));
+                    }
+                    active = ActiveBuild {
+                        build_url: rerun.build_url,
+                        queue_url: rerun.queue_url,
+                    };
+                }
+                _ => return Err(menu_action_not_ported(&session.env, action)),
+            }
+            Ok(ActionEffect::Ok)
+        }
+        .await;
+        menu_action_result(ctx, result)
+    })
+    .await?;
+    Ok(active)
+}
+
+/// A rebuild makes the job recent and its branch the first suggestion;
+/// a failed cache write does not fail the rebuild.
+async fn record_rebuild(session: &Session, job_url: &str, branch: Option<&str>) {
+    record_recent_job(&session.cache_dir, &session.env.jenkins_url, job_url).await;
+    if let Some(branch) = branch.filter(|branch| !branch.is_empty()) {
+        let _ = record_branch_selection(
+            &session.cache_dir,
+            &session.env.jenkins_url,
+            job_url,
+            branch,
+        )
+        .await;
+    }
 }
 
 /// A whole, non-negative offset; anything else reads as 0.
