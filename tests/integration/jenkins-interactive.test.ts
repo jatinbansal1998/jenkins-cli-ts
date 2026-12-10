@@ -258,6 +258,68 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
       });
     }, 120_000);
 
+    test("a profile name typed with spaces re-logs into the stored protected profile", async () => {
+      await withCliHome(async (home) => {
+        const url = jenkinsUrl!.replace(/\/+$/, "");
+        const login = await runCli(home, [
+          "auth",
+          "login",
+          "--profile",
+          "prod",
+          "--url",
+          url,
+          "--user",
+          "cli-user",
+          "--token",
+          "synthetic-token",
+          "--protected",
+          "--no-keychain",
+          "--non-interactive",
+        ]);
+        expect(login.exitCode, login.output).toBe(0);
+
+        // Enter keeps every stored answer, including read-only: Yes.
+        await observeInteractiveCli(
+          home,
+          ["auth", "login", "--no-keychain"],
+          [
+            { text: "Profile name", input: " prod \r" },
+            { text: "Jenkins URL", input: "\r" },
+            {
+              text: `Open ${url} in your browser? (useful for finding your Jenkins username)`,
+              input: "\r",
+            },
+            { text: "Jenkins username", input: "\r" },
+            {
+              text: `Open ${url}/user/cli-user/security/ in your browser? (useful for creating an API token)`,
+              input: "\r",
+            },
+            {
+              text: "Jenkins API token (leave blank to keep current token)",
+              input: "\r",
+            },
+            { text: "Branch parameter name (default: BRANCH)", input: "\r" },
+            {
+              text: "Make this profile read-only? (blocks builds, cancels, reruns)",
+              input: "\r",
+            },
+            {
+              text: "Credentials are ready. Use --profile 'prod' to target this profile.",
+              input: "",
+            },
+          ],
+        );
+        const config = JSON.parse(
+          readFileSync(
+            join(home, ".config", "jenkins-cli", "jenkins-cli-config.json"),
+            "utf8",
+          ),
+        ) as { profiles: Record<string, { protected?: boolean }> };
+        expect(Object.keys(config.profiles)).toEqual(["prod"]);
+        expect(config.profiles.prod?.protected).toBe(true);
+      });
+    }, 120_000);
+
     // Last: it queues a build that can never start, and cancels it after.
     test("queue shows a queued item's URL and returns to the list", async () => {
       const trigger = await post("/job/cli-always-queued/build");

@@ -512,12 +512,16 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
             if non_interactive {
                 fallback
             } else {
+                // Trimmed before the lookup, as TS does: the save trims the
+                // name, so an untrimmed miss would overwrite the stored profile.
                 prompt_text(Text {
                     message: "Profile name",
                     placeholder: Some(&fallback),
                     default: Some(&fallback),
                     validate: Some(required(None)),
                 })?
+                .trim()
+                .to_string()
             }
         }
     };
