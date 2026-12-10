@@ -1,5 +1,5 @@
 # Text the Rust CLI embeds (include_str!) or compares byte for byte against TS
 # output must stay LF: a CRLF checkout on Windows runners changes help wrapping
 # and breaks the golden comparisons.
-rust/src/**/*.txt text eol=lf
-rust/tests/fixtures/** text eol=lf
+src/**/*.txt text eol=lf
+tests/fixtures/** text eol=lf
