@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { buildSecureStoreAccount } from "../src/secure-store";
+import { keychainAccount } from "./integration/jenkins/keychain-account";
 
 const sourceWorkflowPaths = [
   ".github/workflows/pull-request.yml",
   ".github/workflows/post-merge.yml",
 ];
 
-describe("Windows Jenkins acceptance backend contract", () => {
+describe("Windows Jenkins acceptance contract", () => {
   test.each(sourceWorkflowPaths)(
-    "%s verifies source builds through native-windows",
+    "%s runs the Windows acceptance through the shared CI workflow",
     async (path) => {
       const workflow = await Bun.file(path).text();
       expect(workflow).toContain("uses: ./.github/workflows/ci.yml");
@@ -15,7 +17,7 @@ describe("Windows Jenkins acceptance backend contract", () => {
       expect(sharedWorkflow).toContain("workflow_call:");
       expect(sharedWorkflow).toContain("test-script: test:integration:jenkins");
       expect(sharedWorkflow).toContain(
-        "expected-credential-backend: native-windows",
+        "uses: ./.github/actions/windows-jenkins-acceptance",
       );
     },
   );
@@ -27,16 +29,15 @@ describe("Windows Jenkins acceptance backend contract", () => {
     );
   });
 
-  test("release validation verifies standalone assets through windows", async () => {
+  test("release validation runs the Windows acceptance on the standalone asset", async () => {
     const workflow = await Bun.file(".github/workflows/release.yml").text();
 
-    expect(workflow).toContain("expected-credential-backend: windows");
-    expect(workflow).not.toContain(
-      "expected-credential-backend: native-windows",
+    expect(workflow).toContain(
+      "uses: ./.github/actions/windows-jenkins-acceptance",
     );
   });
 
-  test("the composite action requires and forwards the backend", async () => {
+  test("the composite action checks Credential Manager without the CLI's source", async () => {
     const action = await Bun.file(
       ".github/actions/windows-jenkins-acceptance/action.yml",
     ).text();
@@ -44,11 +45,24 @@ describe("Windows Jenkins acceptance backend contract", () => {
       ".github/actions/windows-jenkins-acceptance/run-acceptance.ps1",
     ).text();
 
-    expect(action).toContain("expected-credential-backend:");
-    expect(action).toContain(
-      "-ExpectedCredentialBackend $env:WINDOWS_ACCEPTANCE_EXPECTED_CREDENTIAL_BACKEND",
-    );
-    expect(acceptance).toContain('[ValidateSet("native-windows", "windows")]');
-    expect(acceptance).toContain("await useBackend(expectedBackend);");
+    for (const text of [action, acceptance]) {
+      expect(text).not.toContain("bun -e");
+      expect(text).not.toContain("./src/");
+      expect(text).not.toContain('from "cross-keychain"');
+    }
+    expect(acceptance).toContain('"jenkins-cli:$secureStoreAccount"');
+    expect(acceptance).toContain('"$secureStoreAccount.jenkins-cli"');
+  });
+
+  test("the harness derives the same keychain account as the CLI", () => {
+    for (const [profile, url] of [
+      ["windows-acceptance", "http://127.0.0.1:8080"],
+      ["  ", "https://Jenkins.Example.com:443/ci//"],
+      ["team", "https://jenkins.example.com/a b/"],
+    ] as const) {
+      expect(keychainAccount(profile, url)).toBe(
+        buildSecureStoreAccount(profile, url),
+      );
+    }
   });
 });

@@ -11,9 +11,6 @@ inputs:
   expected-target:
     description: Bun target expected in the CLI version output
     required: true
-  expected-credential-backend:
-    description: cross-keychain backend expected for this Windows CLI build
-    required: true
   tool-cache:
     description: Directory used to cache the native Jenkins WAR and plugin manager
     required: true
@@ -27,7 +24,6 @@ runs:
         WINDOWS_ACCEPTANCE_CLI_PATH: ${{ inputs.cli-path }}
         WINDOWS_ACCEPTANCE_EXPECTED_VERSION: ${{ inputs.expected-version }}
         WINDOWS_ACCEPTANCE_EXPECTED_TARGET: ${{ inputs.expected-target }}
-        WINDOWS_ACCEPTANCE_EXPECTED_CREDENTIAL_BACKEND: ${{ inputs.expected-credential-backend }}
         WINDOWS_ACCEPTANCE_TOOL_CACHE: ${{ inputs.tool-cache }}
         NO_COLOR: "1"
       run: |
@@ -40,7 +36,6 @@ runs:
             "cli-path" = $env:WINDOWS_ACCEPTANCE_CLI_PATH
             "expected-version" = $env:WINDOWS_ACCEPTANCE_EXPECTED_VERSION
             "expected-target" = $env:WINDOWS_ACCEPTANCE_EXPECTED_TARGET
-            "expected-credential-backend" = $env:WINDOWS_ACCEPTANCE_EXPECTED_CREDENTIAL_BACKEND
             "tool-cache" = $env:WINDOWS_ACCEPTANCE_TOOL_CACHE
           }.GetEnumerator()) {
           if ([string]::IsNullOrWhiteSpace([string]$requiredInput.Value)) {
@@ -57,6 +52,10 @@ runs:
         $ManifestPath = Join-Path $env:RUNNER_TEMP "jenkins-cli-windows-$RunId.json"
         $DownloadDirectory = Join-Path $env:RUNNER_TEMP "jenkins-cli-windows-artifacts-$RunId"
         $ProfileName = "windows-acceptance-$RunId"
+        # A known config dir lets the acceptance read the config file without
+        # asking the CLI's source where it lives.
+        $ConfigDirectory = Join-Path $env:RUNNER_TEMP "jenkins-cli-windows-config-$RunId"
+        $env:JENKINS_CLI_CONFIG_DIR = $ConfigDirectory
         $LoginMarkerPath = Join-Path $env:RUNNER_TEMP "jenkins-cli-windows-login-$RunId"
         $JenkinsProcess = $null
         $runtimeDirectory = $null
@@ -187,7 +186,7 @@ runs:
             -CliExecutable $CliPath `
             -ExpectedVersion $env:WINDOWS_ACCEPTANCE_EXPECTED_VERSION `
             -ExpectedTarget $env:WINDOWS_ACCEPTANCE_EXPECTED_TARGET `
-            -ExpectedCredentialBackend $env:WINDOWS_ACCEPTANCE_EXPECTED_CREDENTIAL_BACKEND `
+            -ConfigDirectory $ConfigDirectory `
             -ManifestPath $ManifestPath `
             -DownloadDirectory $DownloadDirectory `
             -ProfileName $ProfileName `
@@ -232,7 +231,7 @@ runs:
             $JenkinsProcess.Dispose()
           }
 
-          foreach ($path in @($runtimeDirectory, $DownloadDirectory)) {
+          foreach ($path in @($runtimeDirectory, $DownloadDirectory, $ConfigDirectory)) {
             if (-not [string]::IsNullOrWhiteSpace($path)) {
               Remove-Item `
                 -LiteralPath $path `

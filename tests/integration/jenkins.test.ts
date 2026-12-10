@@ -20,17 +20,30 @@ import {
   withCliHome,
 } from "./jenkins/harness";
 
+function isBunBuild(): boolean {
+  if (!integrationEnabled) return false;
+  const version = Bun.spawnSync([integrationCliExecutable, "--version"]);
+  return version.stdout.toString().includes("(bun-");
+}
+
 describe.skipIf(!integrationEnabled)(
   "compiled CLI against real Jenkins",
   () => {
-    test("uses a compiled CLI with the Credential Manager helper embedded", async () => {
-      const binaryText = Buffer.from(
-        await Bun.file(integrationCliExecutable).arrayBuffer(),
-      ).toString("latin1");
+    // Bun inlines cross-keychain's Credential Manager script only when the
+    // bundler sees it; a Rust binary has no such script.
+    // Removal note (2026-12-10): delete at the Rust cutover,
+    // docs/rust-port-plan.md PR 3.
+    test.skipIf(!isBunBuild())(
+      "uses a compiled CLI with the Credential Manager helper embedded",
+      async () => {
+        const binaryText = Buffer.from(
+          await Bun.file(integrationCliExecutable).arrayBuffer(),
+        ).toString("latin1");
 
-      expect(binaryText).toContain("CredMan.CredentialManager");
-      expect(binaryText).not.toContain('"scripts", "credman.ps1"');
-    });
+        expect(binaryText).toContain("CredMan.CredentialManager");
+        expect(binaryText).not.toContain('"scripts", "credman.ps1"');
+      },
+    );
 
     test("covers discovery, authentication, nodes, and empty operational state", async () => {
       await withCliHome(async (home) => {
