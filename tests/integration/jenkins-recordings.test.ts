@@ -9,8 +9,9 @@
  *
  * Scrubbing, the only change made to a recording: absolute URLs of the
  * controller (origin plus context path) become RECORDED_ROOT, only the
- * headers in KEPT_HEADERS are stored, and a recording that contains an API
- * token fails instead of being stored. No recorded exchange carries a crumb.
+ * headers in KEPT_HEADERS are stored, the CSRF crumb Jenkins embeds in its
+ * HTML pages becomes SCRUBBED, and a recording that contains an API token
+ * fails instead of being stored.
  */
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
@@ -53,7 +54,9 @@ function scrub(text: string): string {
       throw new Error("A recording contains an API token.");
     }
   }
-  return text.replaceAll(jenkinsUrl!, RECORDED_ROOT);
+  return text
+    .replaceAll(jenkinsUrl!, RECORDED_ROOT)
+    .replaceAll(/data-crumb-value="[^"]*"/g, 'data-crumb-value="SCRUBBED"');
 }
 
 /** Not every response names the version, so ask the root for it. */
@@ -110,7 +113,9 @@ function shape(value: unknown): unknown {
   return value === null ? "null" : typeof value;
 }
 
-function bodyShape(body: string): unknown {
+/** Only a JSON body has a shape; the CLI reads any other only as not JSON. */
+function bodyShape(body: string, contentType = ""): unknown {
+  if (!contentType.includes("json")) return contentType;
   return body.trim() === "" ? "" : shape(JSON.parse(body));
 }
 
@@ -129,8 +134,13 @@ async function recordOrVerify(name: string, live: Recording): Promise<void> {
   expect(committed.response.headers["content-type"]).toBe(
     live.response.headers["content-type"],
   );
-  expect(bodyShape(committed.response.body)).toEqual(
-    bodyShape(live.response.body),
+  expect(
+    bodyShape(
+      committed.response.body,
+      committed.response.headers["content-type"],
+    ),
+  ).toEqual(
+    bodyShape(live.response.body, live.response.headers["content-type"]),
   );
 }
 
@@ -153,30 +163,46 @@ async function until<T>(read: () => Promise<T | undefined>): Promise<T> {
   throw new Error("Jenkins did not reach the expected state within 60s.");
 }
 
+async function post(path: string, body?: string, type?: string) {
+  const response = await fetch(`${jenkinsUrl}${path}`, {
+    method: "POST",
+    headers: {
+      Authorization: adminAuthorization,
+      ...(type ? { "Content-Type": type } : {}),
+    },
+    body,
+    redirect: "manual",
+  });
+  await response.body?.cancel();
+  return response;
+}
+
+/** Triggers a build with `triggerPath` and returns its URL once it starts. */
+async function startBuild(triggerPath: string): Promise<string> {
+  const trigger = await post(triggerPath);
+  expect(trigger.status).toBe(201);
+  const queueUrl = trigger.headers.get("location")!;
+  return await until(async () => {
+    const item = await json<{ executable?: { url: string } }>(
+      `${queueUrl}api/json`,
+    );
+    return item.executable?.url;
+  });
+}
+
+async function finished(buildUrl: string): Promise<void> {
+  await until(async () => {
+    const build = await json<{ building: boolean }>(
+      `${buildUrl}api/json?tree=building`,
+    );
+    return build.building ? undefined : true;
+  });
+}
+
 describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
   test("a finished build's artifact listing", async () => {
-    const trigger = await fetch(
-      `${jenkinsUrl}/job/cli-smoke/buildWithParameters`,
-      {
-        method: "POST",
-        headers: { Authorization: adminAuthorization },
-        redirect: "manual",
-      },
-    );
-    expect(trigger.status).toBe(201);
-    const queueUrl = trigger.headers.get("location")!;
-    const buildUrl = await until(async () => {
-      const item = await json<{ executable?: { url: string } }>(
-        `${queueUrl}api/json`,
-      );
-      return item.executable?.url;
-    });
-    await until(async () => {
-      const build = await json<{ building: boolean }>(
-        `${buildUrl}api/json?tree=building`,
-      );
-      return build.building ? undefined : true;
-    });
+    const buildUrl = await startBuild("/job/cli-smoke/buildWithParameters");
+    await finished(buildUrl);
     const path = `${new URL(buildUrl).pathname.slice(new URL(jenkinsUrl!).pathname.length)}api/json?tree=artifacts[fileName,relativePath],number`;
     await recordOrVerify("build-artifacts", await capture("GET", path));
   }, 90_000);
@@ -205,19 +231,6 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     // replayed.
     const job = "cli-recording-replay-queue";
     const jobPath = `/job/${job}/`;
-    const post = async (path: string, body?: string, type?: string) => {
-      const response = await fetch(`${jenkinsUrl}${path}`, {
-        method: "POST",
-        headers: {
-          Authorization: adminAuthorization,
-          ...(type ? { "Content-Type": type } : {}),
-        },
-        body,
-        redirect: "manual",
-      });
-      await response.body?.cancel();
-      return response;
-    };
     const config = `<?xml version='1.1' encoding='UTF-8'?>
 <flow-definition>
   <properties>
@@ -239,24 +252,8 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     expect(
       (await post(`/createItem?name=${job}`, config, "application/xml")).status,
     ).toBe(200);
-    const runBuild = async (hold: boolean): Promise<string> => {
-      const trigger = await post(`${jobPath}buildWithParameters?HOLD=${hold}`);
-      expect(trigger.status).toBe(201);
-      const queueUrl = trigger.headers.get("location")!;
-      return await until(async () => {
-        const item = await json<{ executable?: { url: string } }>(
-          `${queueUrl}api/json`,
-        );
-        return item.executable?.url;
-      });
-    };
-    const finished = async (buildUrl: string) =>
-      await until(async () => {
-        const build = await json<{ building: boolean }>(
-          `${buildUrl}api/json?tree=building`,
-        );
-        return build.building ? undefined : true;
-      });
+    const runBuild = (hold: boolean) =>
+      startBuild(`${jobPath}buildWithParameters?HOLD=${hold}`);
     const source = await runBuild(false);
     await finished(source);
     const holding = await runBuild(true);
@@ -301,5 +298,48 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
       ),
     );
     expect((await post(`${jobPath}doDelete`)).status).toBe(302);
+  }, 120_000);
+
+  test("a queue item Jenkins does not know", async () => {
+    // The CLI's queue item lookup (get_queue_item in
+    // rust/src/jenkins/client.rs), for an id no queue item ever had.
+    await recordOrVerify(
+      "queue-item-missing",
+      await capture(
+        "GET",
+        "/queue/item/2147483647/api/json?tree=id,cancelled,task[url],executable[number]",
+      ),
+    );
+  });
+
+  test("a job's whole build history", async () => {
+    // A controller or proxy that ignores the {start,end} range of a history
+    // request answers with every build, so this asks for no range. The
+    // fields are the CLI's (build_history_fields in
+    // rust/src/jenkins/client.rs).
+    const job = "cli-recording-history";
+    expect(
+      (
+        await post(
+          `/createItem?name=${job}`,
+          "<project><builders/></project>",
+          "application/xml",
+        )
+      ).status,
+    ).toBe(200);
+    // One at a time: Jenkins merges a trigger into an identical queued one.
+    for (let run = 0; run < 4; run += 1) {
+      await finished(await startBuild(`/job/${job}/build?delay=0sec`));
+    }
+    const fields =
+      "number,result,building,timestamp,duration,estimatedDuration,actions[parameters[name,value],_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls,causes[shortDescription,userId,userName]]";
+    await recordOrVerify(
+      "history-whole",
+      await capture(
+        "GET",
+        `/job/${job}/api/json?tree=builds[${fields}],lastBuild[number]`,
+      ),
+    );
+    expect((await post(`/job/${job}/doDelete`)).status).toBe(302);
   }, 120_000);
 });
