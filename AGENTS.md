@@ -45,6 +45,8 @@
 - `tests/fixtures/jenkins-recorded/` holds responses recorded from the
   disposable controller by `tests/integration/jenkins-recordings.test.ts`
   (`JENKINS_RECORD_FIXTURES=1` rewrites them). Never hand-edit a recording.
+- `tests/fixtures/github-recorded/` holds GitHub release API responses
+  recorded by `bun scripts/record-github-fixtures.ts`. Same rule.
 
 ## Jenkins API writes
 

@@ -1,0 +1,18 @@
+{
+  "recordedOn": "2026-12-10",
+  "source": {
+    "request": {
+      "method": "GET",
+      "url": "https://api.github.com/repositories/1146710815/releases/tags/v0.0.0-recording-missing",
+      "accept": "application/vnd.github+json"
+    }
+  },
+  "scrubbing": "Recorded by scripts/record-github-fixtures.ts; see its header comment.",
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": "{\"message\":\"Not Found\",\"documentation_url\":\"https://docs.github.com/rest/releases/releases#get-a-release-by-tag-name\",\"status\":\"404\"}"
+  }
+}

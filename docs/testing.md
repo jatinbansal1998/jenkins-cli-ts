@@ -12,8 +12,17 @@ bun run test
 `lint:rust` runs `cargo fmt --check` and `cargo clippy` with warnings as
 errors. `test` runs `cargo test` under `scripts/run-bounded.ts`, which stops
 it after a time limit and caps its memory. The tests in `tests/*.rs` run the
-built binary or call the library; fake-Jenkins tests replay responses recorded
-from the disposable controller (`tests/fixtures/jenkins-recorded/`).
+built binary or call the library. Tests that fake a server replay recorded
+responses, never hand-written ones:
+
+| Fixtures                           | Recorded by                                                                                                                                  | Rerecord                                                               |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `tests/fixtures/jenkins-recorded/` | `tests/integration/jenkins-recordings.test.ts`, against the disposable controller; without the variable it checks the recordings still match | `JENKINS_RECORD_FIXTURES=1 bun run test:integration:jenkins --shard 1` |
+| `tests/fixtures/github-recorded/`  | `scripts/record-github-fixtures.ts`, unauthenticated GETs to GitHub's public release API                                                     | `bun scripts/record-github-fixtures.ts`                                |
+
+Each recorder's header comment says what it scrubs. A test that needs a case
+the server will not produce may change a recording in code, as little as the
+case needs, and says why.
 
 For the harness itself:
 

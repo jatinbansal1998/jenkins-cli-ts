@@ -1,0 +1,18 @@
+{
+  "recordedOn": "2026-12-10",
+  "source": {
+    "request": {
+      "method": "GET",
+      "url": "https://api.github.com/repositories/1146710815/contents/version-policy.json?ref=main",
+      "accept": "application/vnd.github.raw+json"
+    }
+  },
+  "scrubbing": "Recorded by scripts/record-github-fixtures.ts; see its header comment.",
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/vnd.github.raw+json; charset=utf-8"
+    },
+    "body": "{\n  \"minVersion\": \"1.1.0\",\n  \"message\": \"Please update jenkins-cli to continue.\",\n  \"updatedAt\": \"2026-10-23T00:00:00.000Z\"\n}\n"
+  }
+}
