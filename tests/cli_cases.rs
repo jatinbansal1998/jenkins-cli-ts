@@ -333,3 +333,25 @@ fn auth_current_finds_a_tokenless_profile_by_its_trimmed_name() {
     assert_eq!(current["data"]["profile"], "prod", "{current}");
     assert_eq!(current["data"]["tokenPresent"], false, "{current}");
 }
+
+/// JS `decodeURIComponent` throws on `%+A`; Rust's hex parser accepts a
+/// leading `+`. The copy source must be refused before anything is sent.
+#[test]
+fn create_refuses_a_copy_source_with_a_malformed_escape() {
+    let home = TempDir::new().unwrap();
+    let output = cli(&home)
+        .env("JENKINS_URL", "http://127.0.0.1:9")
+        .env("JENKINS_USER", "u")
+        .env("JENKINS_API_TOKEN", "t")
+        .args([
+            "create",
+            "copy",
+            "--copy-from",
+            "http://127.0.0.1:9/job/a%+A/",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["error"]["code"], "JOB_NOT_FOUND", "{error}");
+}
