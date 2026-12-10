@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use reqwest::{Method, StatusCode};
 
 use super::http::{
-    Http, PostRequest, PostSubmission, Redirects, SendRequest, WriteKind, header_text,
+    Http, PostRequest, PostSubmission, Redirects, SendRequest, WriteKind, error_chain, header_text,
     is_gateway_error, is_html_body, is_jenkins_unavailable, join_url, login_redirect_error,
     read_json, url_path, with_base,
 };
@@ -711,11 +711,15 @@ impl JenkinsClient {
         if !response.status().is_success() {
             return Err(self.http.http_error(response, context).await);
         }
-        let body = response.bytes().await.map_err(|_| invalid_json(context))?;
+        let body = response.bytes().await.map_err(|error| {
+            invalid_json(context)
+                .caused_by_detail(format!("reqwest::Error: {}", error_chain(&error)))
+        })?;
         // Not JSON at all is an invalid response; JSON of the wrong shape is
         // malformed change data.
-        serde_json::from_slice::<serde::de::IgnoredAny>(&body)
-            .map_err(|_| invalid_json(context))?;
+        serde_json::from_slice::<serde::de::IgnoredAny>(&body).map_err(|error| {
+            invalid_json(context).caused_by_detail(format!("serde_json::Error: {error}"))
+        })?;
         let payload = parse_build_changes(&body)?;
         Ok(normalize_build_changes(
             &payload,
@@ -769,9 +773,10 @@ impl JenkinsClient {
             .map_err(|error| {
                 CliError::new(
                     ErrorCode::TestReportTransportError,
-                    error.message,
-                    error.hints,
+                    error.message.clone(),
+                    error.hints.clone(),
                 )
+                .caused_by(error)
             })?;
         let status = response.status().as_u16();
         match status {

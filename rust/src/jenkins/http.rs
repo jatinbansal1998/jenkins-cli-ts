@@ -283,7 +283,8 @@ impl Http {
                         tokio::time::sleep(retry_delay()).await;
                         continue;
                     }
-                    self.log_network_error(method, url, &error_chain(&error));
+                    let detail = error_chain(&error);
+                    self.log_network_error(method, url, &detail);
                     return Err(CliError::new(
                         ErrorCode::JenkinsUnreachable,
                         format!("Network error while trying to {context}."),
@@ -291,9 +292,10 @@ impl Http {
                             "Check your network and that {} is reachable.",
                             self.base_url
                         )],
-                    ));
+                    )
+                    .caused_by_detail(format!("reqwest::Error: {detail}")));
                 }
-                Err(_elapsed) => {
+                Err(elapsed) => {
                     self.log_network_error(method, url, "TIMEOUT");
                     return Err(CliError::new(
                         ErrorCode::JenkinsTimeout,
@@ -302,7 +304,8 @@ impl Http {
                             self.timeout.as_millis()
                         ),
                         timeout_hints(&self.base_url),
-                    ));
+                    )
+                    .caused_by_detail(format!("tokio::time::error::Elapsed: {elapsed}")));
                 }
             }
         }
@@ -795,15 +798,19 @@ pub async fn read_json<T: DeserializeOwned>(
     response: Response,
     context: &str,
 ) -> Result<T, CliError> {
-    let invalid = || {
+    let invalid = |detail: String| {
         CliError::new(
             ErrorCode::JenkinsInvalidResponse,
             format!("Invalid JSON response while trying to {context}."),
             vec!["Try again, or verify your Jenkins server is healthy.".to_string()],
         )
+        .caused_by_detail(detail)
     };
-    let bytes = response.bytes().await.map_err(|_| invalid())?;
-    serde_json::from_slice(&bytes).map_err(|_| invalid())
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| invalid(format!("reqwest::Error: {}", error_chain(&error))))?;
+    serde_json::from_slice(&bytes).map_err(|error| invalid(format!("serde_json::Error: {error}")))
 }
 
 pub fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {

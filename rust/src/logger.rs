@@ -11,10 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 
-use crate::error::CliError;
+use crate::error::{CliError, ErrorCause};
 
 const LOG_RETENTION_DAYS: i64 = 7;
 const REDACTED: &str = "<redacted>";
+/// Errors in one chain, the top one included, as `logCliError` caps it.
+const MAX_CAUSE_DEPTH: usize = 8;
 
 pub struct Logger {
     dir: PathBuf,
@@ -74,15 +76,38 @@ impl Logger {
     /// `handleCliError`. Disk failures must not mask the original error.
     pub fn log_cli_error(&self, error: &CliError, now: DateTime<Utc>) {
         let mut entry = format!(
-            "[{}] jenkins-cli {}\nCliError [{}]: {}",
+            "[{}] jenkins-cli {}\nCliError [{}]: {}\n    at {}",
             iso(now),
             self.version,
             error.code.as_str(),
-            error.message
+            error.message,
+            error.location
         );
         for hint in &error.hints {
             entry.push_str("\n  hint: ");
             entry.push_str(hint);
+        }
+        // The cause chain, capped as in TS so a cycle cannot grow the log.
+        let mut cause = error.cause.as_deref();
+        let mut depth = 1;
+        while let Some(next) = cause
+            && depth < MAX_CAUSE_DEPTH
+        {
+            entry.push_str("\nCaused by\n");
+            match next {
+                ErrorCause::Cli(inner) => {
+                    entry.push_str(&format!(
+                        "CliError: {}\n    at {}",
+                        inner.message, inner.location
+                    ));
+                    cause = inner.cause.as_deref();
+                }
+                ErrorCause::Detail(detail) => {
+                    entry.push_str(detail);
+                    cause = None;
+                }
+            }
+            depth += 1;
         }
         entry.push_str("\n\n");
         let _ = self.append("error", &entry, now);
@@ -228,7 +253,10 @@ mod tests {
         let text = fs::read_to_string(dir.path().join("cfg/error-2026-12-10.log")).unwrap();
         assert_eq!(
             text,
-            "[2026-12-10T08:00:00.000Z] jenkins-cli 9.9.9\nCliError [JENKINS_AUTH_ERROR]: bad <redacted> and <redacted>\n  hint: hint <redacted>\n\n"
+            format!(
+                "[2026-12-10T08:00:00.000Z] jenkins-cli 9.9.9\nCliError [JENKINS_AUTH_ERROR]: bad <redacted> and <redacted>\n    at {}\n  hint: hint <redacted>\n\n",
+                error.location
+            )
         );
     }
 
