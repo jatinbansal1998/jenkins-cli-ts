@@ -278,12 +278,14 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
         ]);
         expect(login.exitCode, login.output).toBe(0);
 
-        // Enter keeps every stored answer, including read-only: Yes.
+        // Backspaces clear the name TS prefills (Rust shows it as a default
+        // instead). Enter then keeps every stored answer, including
+        // read-only: Yes.
         await observeInteractiveCli(
           home,
           ["auth", "login", "--no-keychain"],
           [
-            { text: "Profile name", input: " prod \r" },
+            { text: "Profile name", input: `${"\u007f".repeat(8)} prod \r` },
             { text: "Jenkins URL", input: "\r" },
             {
               text: `Open ${url} in your browser? (useful for finding your Jenkins username)`,
