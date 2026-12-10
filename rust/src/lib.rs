@@ -8,6 +8,7 @@ pub mod context;
 pub mod error;
 pub mod format;
 pub mod jenkins;
+pub mod jobs;
 pub mod logger;
 pub mod notify;
 pub mod output;
