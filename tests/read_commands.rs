@@ -285,58 +285,78 @@ async fn a_malformed_build_neither_hides_the_next_page_nor_joins_this_one() {
     assert!(header.ends_with(" (more available)."), "{header}");
 }
 
+/// A recorded GET, mounted for its path and `tree` query with `body`.
+async fn serve_recorded(
+    server: &MockServer,
+    recording: &serde_json::Value,
+    request_path: &str,
+    body: &serde_json::Value,
+    times: Option<u64>,
+) {
+    let (path_only, tree) = request_path.split_once("?tree=").unwrap();
+    let mock = Mock::given(method("GET"))
+        .and(path(path_only))
+        .and(query_param("tree", tree))
+        .respond_with(
+            ResponseTemplate::new(recording["response"]["status"].as_u64().unwrap() as u16)
+                .insert_header(
+                    "content-type",
+                    recording["response"]["headers"]["content-type"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .set_body_string(body.to_string()),
+        );
+    match times {
+        // Mounted first and ranked first, so later reads fall through.
+        Some(times) => mock.up_to_n_times(times).with_priority(1),
+        None => mock,
+    }
+    .mount(server)
+    .await;
+}
+
 /// `wait --job-url` reads the last build as a baseline, then the queue. A
 /// build that leaves the queue between those reads is in neither, so the
 /// last build is read again: waiting on the baseline would report the
 /// previous build. A real controller cannot hold a build at that point, so
-/// the fake answers the first last-build read with #1 and later ones with #2.
+/// the recorded last build answers the first read as #1 and later ones as #2.
 #[tokio::test]
 async fn wait_for_a_job_takes_a_build_that_left_the_queue_after_the_baseline() {
     let server = MockServer::start().await;
-    let job_path = "/job/cli-race/";
-    let last_build = |number: i64| {
-        ResponseTemplate::new(200)
-            .insert_header("content-type", "application/json;charset=utf-8")
-            .set_body_json(serde_json::json!({
-                "lastBuild": {"number": number, "building": false, "result": "SUCCESS"}
-            }))
+    let body = |recording: &serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(recording["response"]["body"].as_str().unwrap()).unwrap()
     };
-    Mock::given(method("GET"))
-        .and(path(format!("{job_path}api/json")))
-        .and(query_param("tree", "lastBuild[number,building,result]"))
-        .respond_with(last_build(1))
-        .up_to_n_times(1)
-        .with_priority(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path(format!("{job_path}api/json")))
-        .and(query_param("tree", "lastBuild[number,building,result]"))
-        .respond_with(last_build(2))
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/queue/api/json"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "application/json;charset=utf-8")
-                .set_body_json(serde_json::json!({"items": []})),
-        )
-        .mount(&server)
-        .await;
-    for number in [1, 2] {
-        Mock::given(method("GET"))
-            .and(path(format!("{job_path}{number}/api/json")))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("content-type", "application/json;charset=utf-8")
-                    .set_body_json(serde_json::json!({
-                        "number": number, "building": false, "result": "SUCCESS"
-                    })),
-            )
-            .mount(&server)
-            .await;
+    let request = |recording: &serde_json::Value| {
+        recording["source"]["request"]["path"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let last_build = recorded("wait-last-build");
+    let last_path = request(&last_build);
+    let job_path = last_path.split_once("api/json").unwrap().0.to_string();
+    for (number, times) in [(1, Some(1)), (2, None)] {
+        let mut answer = body(&last_build);
+        answer["lastBuild"]["number"] = number.into();
+        serve_recorded(&server, &last_build, &last_path, &answer, times).await;
     }
+
+    let queue = recorded("queue-empty");
+    serve_recorded(&server, &queue, &request(&queue), &body(&queue), None).await;
+
+    let status = recorded("build-status");
+    let status_path = request(&status);
+    let (status_build, status_query) = status_path.split_once("api/json").unwrap();
+    assert_eq!(status_build, format!("{job_path}1/"));
+    for number in [1, 2] {
+        let mut answer = body(&status);
+        answer["number"] = number.into();
+        let path = format!("{job_path}{number}/api/json{status_query}");
+        serve_recorded(&server, &status, &path, &answer, None).await;
+    }
+
     let home = TempDir::new().unwrap();
     let job_url = format!("{}{job_path}", server.uri());
     let output = cli(&home, &server)
