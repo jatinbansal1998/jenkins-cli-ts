@@ -1,7 +1,9 @@
 //! Command handlers. Each module is the port of the TS file of the same name
 //! under `src/commands/`.
 
+pub mod artifacts;
 pub mod auth;
+pub mod changes;
 pub mod config;
 pub mod history;
 pub mod list;
@@ -10,6 +12,7 @@ pub mod params;
 pub mod queue;
 pub mod refresh_job_cache;
 pub mod status;
+pub mod tests;
 
 use crate::cli::args::{GlobalArgs, JobArgs};
 use crate::context::Context;

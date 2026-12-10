@@ -190,6 +190,13 @@ async fn run_command(
         Some(Command::Status(status)) => {
             crate::commands::status::run(ctx, &cli.global, status).await
         }
+        Some(Command::Changes(changes)) => {
+            crate::commands::changes::run(ctx, &cli.global, changes).await
+        }
+        Some(Command::Artifacts(artifacts)) => {
+            crate::commands::artifacts::run(ctx, &cli.global, artifacts).await
+        }
+        Some(Command::Tests(tests)) => crate::commands::tests::run(ctx, &cli.global, tests).await,
         Some(Command::History(history)) => {
             crate::commands::history::run(ctx, &cli.global, history).await
         }
