@@ -13,6 +13,9 @@ use console::{Key, Term, measure_text_width};
 pub struct RawMode {
     #[cfg(unix)]
     saved: Option<libc::termios>,
+    /// The console input mode to restore.
+    #[cfg(windows)]
+    saved: Option<u32>,
 }
 
 impl RawMode {
@@ -43,19 +46,49 @@ impl RawMode {
         }
     }
 
-    #[cfg(not(unix))]
+    /// As libuv's raw mode: no line input, no echo, and Ctrl-C a key
+    /// rather than a signal.
+    #[cfg(windows)]
     pub fn enter() -> RawMode {
-        RawMode {}
+        use windows_sys::Win32::System::Console::{
+            ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, GetConsoleMode,
+            GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+        };
+        // SAFETY: reads and sets the mode of the process's own stdin; both
+        // calls fail harmlessly when stdin is not a console.
+        unsafe {
+            let handle = GetStdHandle(STD_INPUT_HANDLE);
+            let mut mode = 0u32;
+            if GetConsoleMode(handle, &mut mode) == 0 {
+                return RawMode { saved: None };
+            }
+            let raw = mode & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT);
+            if SetConsoleMode(handle, raw) == 0 {
+                return RawMode { saved: None };
+            }
+            RawMode { saved: Some(mode) }
+        }
     }
 }
 
-#[cfg(unix)]
 impl Drop for RawMode {
+    #[cfg(unix)]
     fn drop(&mut self) {
         if let Some(saved) = &self.saved {
             // SAFETY: restores the termios read in `enter`.
             unsafe {
                 libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, saved);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode};
+        if let Some(saved) = self.saved {
+            // SAFETY: restores the mode read in `enter`.
+            unsafe {
+                SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), saved);
             }
         }
     }

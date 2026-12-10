@@ -217,10 +217,9 @@ impl Drop for WatchControls {
     }
 }
 
-#[cfg(unix)]
-const READ_POLL_MS: i32 = 50;
+/// How often the reader thread checks whether the watch ended.
+const READ_POLL_MS: u16 = 50;
 
-#[cfg(unix)]
 fn listen_on_stdin() -> Option<WatchControls> {
     let raw = RawMode::enter();
     let state = Arc::new(ControlState {
@@ -239,10 +238,15 @@ fn listen_on_stdin() -> Option<WatchControls> {
     })
 }
 
-/// No controls: the watch runs to the end or to Ctrl-C.
-#[cfg(not(unix))]
-fn listen_on_stdin() -> Option<WatchControls> {
-    None
+/// Records the first key chunk that asks for something.
+fn record_keys(state: &ControlState, chunk: &[u8]) {
+    if let Some(action) = watch_key_action(chunk) {
+        let mut current = state.action.lock().unwrap_or_else(|e| e.into_inner());
+        if current.is_none() {
+            *current = Some(action);
+            state.notify.notify_one();
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -255,7 +259,7 @@ fn read_watch_keys(state: &ControlState) {
             revents: 0,
         };
         // SAFETY: one valid pollfd for the length given.
-        let ready = unsafe { libc::poll(&mut poll, 1, READ_POLL_MS) };
+        let ready = unsafe { libc::poll(&mut poll, 1, i32::from(READ_POLL_MS)) };
         if ready < 0 {
             if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                 continue;
@@ -275,19 +279,111 @@ fn read_watch_keys(state: &ControlState) {
             }
             return;
         }
-        if let Some(action) = watch_key_action(&buffer[..read as usize]) {
-            let mut current = state.action.lock().unwrap_or_else(|e| e.into_inner());
-            if current.is_none() {
-                *current = Some(action);
-                state.notify.notify_one();
-            }
-        }
+        record_keys(state, &buffer[..read as usize]);
     }
+}
+
+/// Waits on the console handle with a timeout, so the thread sees the watch
+/// end between keys, and reads key events as Node's raw mode turned them
+/// into bytes.
+#[cfg(windows)]
+fn read_watch_keys(state: &ControlState) {
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW, STD_INPUT_HANDLE,
+    };
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    // SAFETY: GetStdHandle has no preconditions.
+    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    let mut records = [INPUT_RECORD::default(); 16];
+    while !state.done.load(Ordering::SeqCst) {
+        // SAFETY: waits on the process's own stdin handle.
+        let waited = unsafe { WaitForSingleObject(handle, u32::from(READ_POLL_MS)) };
+        if waited == WAIT_TIMEOUT {
+            continue;
+        }
+        if waited != WAIT_OBJECT_0 {
+            return;
+        }
+        let mut read = 0u32;
+        // SAFETY: reads at most the buffer's length of records into it.
+        let ok = unsafe {
+            ReadConsoleInputW(
+                handle,
+                records.as_mut_ptr(),
+                records.len() as u32,
+                &mut read,
+            )
+        };
+        if ok == 0 {
+            return;
+        }
+        let mut chunk = Vec::new();
+        for record in &records[..read as usize] {
+            if u32::from(record.EventType) != KEY_EVENT {
+                continue;
+            }
+            // SAFETY: the record is a key event, checked above.
+            let key = unsafe { record.Event.KeyEvent };
+            if key.bKeyDown == 0 {
+                continue;
+            }
+            // SAFETY: both union fields are a u16.
+            let unit = unsafe { key.uChar.UnicodeChar };
+            chunk.extend(key_event_bytes(
+                key.wVirtualKeyCode,
+                unit,
+                key.dwControlKeyState,
+            ));
+        }
+        record_keys(state, &chunk);
+    }
+}
+
+/// The bytes libuv's raw console mode emitted for one key press: the
+/// character in UTF-8, after an Esc when Alt is held; for a navigation or
+/// function key, a VT sequence, of which only its leading Esc matters here.
+/// Ctrl-C is the byte 3, a plain key.
+#[cfg(windows)]
+fn key_event_bytes(virtual_key: u16, unit: u16, control_state: u32) -> Vec<u8> {
+    use windows_sys::Win32::System::Console::{LEFT_ALT_PRESSED, RIGHT_ALT_PRESSED};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_CLEAR, VK_DELETE, VK_DOWN, VK_END, VK_F1, VK_F12, VK_HOME, VK_INSERT, VK_LEFT, VK_NEXT,
+        VK_PRIOR, VK_RIGHT, VK_UP,
+    };
+
+    if unit == 0 {
+        let vt_key = matches!(
+            virtual_key,
+            VK_CLEAR
+                | VK_DELETE
+                | VK_DOWN
+                | VK_END
+                | VK_HOME
+                | VK_INSERT
+                | VK_LEFT
+                | VK_NEXT
+                | VK_PRIOR
+                | VK_RIGHT
+                | VK_UP
+        ) || (VK_F1..=VK_F12).contains(&virtual_key);
+        return if vt_key { vec![0x1b] } else { Vec::new() };
+    }
+    let mut bytes = Vec::new();
+    if control_state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED) != 0 {
+        bytes.push(0x1b);
+    }
+    // A lone surrogate half is neither Esc nor `c`, so it is dropped.
+    if let Some(character) = char::from_u32(u32::from(unit)) {
+        let mut buffer = [0u8; 4];
+        bytes.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+    }
+    bytes
 }
 
 /// A chunk of key bytes as TS read it: any Esc byte (arrow keys included)
 /// stops, else any `c` cancels.
-#[cfg(unix)]
 fn watch_key_action(chunk: &[u8]) -> Option<WatchAction> {
     if chunk.contains(&0x1b) {
         Some(WatchAction::Stop)
@@ -374,4 +470,50 @@ pub async fn request_cancellation_for_watch_target(
         "No running or queued build found for the current watch.",
         vec!["The build may have already completed.".to_string()],
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_keys_decode_as_ts_read_them() {
+        let cases: [(&[u8], Option<WatchAction>); 9] = [
+            (b"\x1b", Some(WatchAction::Stop)),
+            // An arrow key's sequence starts with Esc, so it stops too.
+            (b"\x1b[A", Some(WatchAction::Stop)),
+            (b"c", Some(WatchAction::Cancel)),
+            (b"C", Some(WatchAction::Cancel)),
+            (b"xyc", Some(WatchAction::Cancel)),
+            // Esc wins over a `c` in the same chunk.
+            (b"c\x1b", Some(WatchAction::Stop)),
+            // Ctrl-C is a plain key in raw mode, and ignored.
+            (b"\x03", None),
+            (b"q", None),
+            (b"", None),
+        ];
+        for (chunk, expected) in cases {
+            assert_eq!(watch_key_action(chunk), expected, "{chunk:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn console_key_events_become_the_bytes_node_read() {
+        use windows_sys::Win32::System::Console::LEFT_ALT_PRESSED;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            VK_C, VK_CONTROL, VK_ESCAPE, VK_F5, VK_UP,
+        };
+        assert_eq!(key_event_bytes(VK_ESCAPE, 0x1b, 0), b"\x1b");
+        assert_eq!(key_event_bytes(VK_C, u16::from(b'c'), 0), b"c");
+        assert_eq!(key_event_bytes(VK_C, 3, 0), b"\x03");
+        assert_eq!(key_event_bytes(VK_UP, 0, 0), b"\x1b");
+        assert_eq!(key_event_bytes(VK_F5, 0, 0), b"\x1b");
+        assert_eq!(
+            key_event_bytes(VK_C, u16::from(b'c'), LEFT_ALT_PRESSED),
+            b"\x1bc"
+        );
+        assert!(key_event_bytes(VK_CONTROL, 0, 0).is_empty());
+        assert_eq!(key_event_bytes(0, 0xe9, 0), "é".as_bytes());
+    }
 }
