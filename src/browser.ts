@@ -35,7 +35,8 @@ export function browserCommand(
     return ["open", url];
   }
   if (platform === "win32") {
-    return ["cmd", "/c", "start", "", url];
+    // Not `cmd /c start`: cmd would run whatever follows an `&` in the URL.
+    return ["rundll32", "url.dll,FileProtocolHandler", url];
   }
   return ["xdg-open", url];
 }

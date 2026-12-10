@@ -124,12 +124,13 @@ describe("browser launcher", () => {
       "xdg-open",
       "https://example.com",
     ]);
-    expect(browserCommand("https://example.com", "win32")).toEqual([
-      "cmd",
-      "/c",
-      "start",
-      "",
-      "https://example.com",
+    // A URL with `&` reaches the launcher as one argument, never a shell.
+    expect(
+      browserCommand("https://example.com/?a=1&calc.exe", "win32"),
+    ).toEqual([
+      "rundll32",
+      "url.dll,FileProtocolHandler",
+      "https://example.com/?a=1&calc.exe",
     ]);
   });
 
