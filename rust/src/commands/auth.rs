@@ -1,8 +1,6 @@
 //! The `auth` command group. Ported from `src/commands/login.ts`,
 //! `auth-status.ts`, `auth-profile.ts` and `browser.ts`.
 
-use std::process::{Command, Stdio};
-
 use serde::Serialize;
 
 use crate::auth::diagnostics::{
@@ -815,29 +813,12 @@ fn offer_to_open(non_interactive: bool, url: &str, message: &str) -> Result<(), 
     if non_interactive || !prompts::confirm(message, false)?.ok_or_else(operation_cancelled)? {
         return Ok(());
     }
-    if !open_in_browser(url) {
+    if !crate::process::open_in_browser(url) {
         print_hint(&format!(
             "Could not open the browser automatically. Visit {url} manually."
         ));
     }
     Ok(())
-}
-
-fn open_in_browser(url: &str) -> bool {
-    let (program, args): (&str, Vec<&str>) = if cfg!(target_os = "macos") {
-        ("open", vec![url])
-    } else if cfg!(windows) {
-        ("cmd", vec!["/c", "start", "", url])
-    } else {
-        ("xdg-open", vec![url])
-    };
-    Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
 }
 
 /// Quotes a value for copy-paste into a POSIX shell.

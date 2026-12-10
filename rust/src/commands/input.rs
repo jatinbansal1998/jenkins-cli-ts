@@ -1,22 +1,23 @@
 //! `input list|approve|abort`: pending Pipeline `input` steps. Ported from
 //! `src/commands/input.ts`. Every mutation re-reads the action right before
-//! its single POST and reports success only on an accepted response. The
-//! action picker, the confirmation prompt and the menus are PR 2c.
+//! its single POST and reports success only on an accepted response.
 
 use serde::Serialize;
 
-use super::{job_query, non_interactive, not_ported, open_session};
+use super::{job_query, non_interactive, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::{BuildTargetArgs, InputCommand, InputMutationArgs};
 use crate::config::resolve::assert_protected_mutation_allowed;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
+use crate::flows::print_menu_action_error;
 use crate::jenkins::client::{InputOperation, JenkinsClient};
 use crate::jenkins::http::{PostSubmission, RejectionKind};
 use crate::jenkins::models::{PendingInputAction, PendingInputParameter};
 use crate::jenkins::normalize::sanitize_input_text;
 use crate::jenkins::urls::{canonical_job_url, normalize_job_url};
 use crate::output::{emit_json_success, print_line, print_ok};
+use crate::prompts::{self, PromptOption, operation_cancelled};
 use crate::session::Session;
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 
@@ -179,24 +180,261 @@ async fn run_mutation(
         assert_parameterless_approval(&action)?;
     }
     if !yes {
-        return Err(not_ported("the pending input confirmation prompt"));
+        match confirm_settle(operation, &target, &action)? {
+            Some(true) => {}
+            Some(false) => {
+                print_skipped(operation);
+                return Ok(());
+            }
+            None => return Err(operation_cancelled()),
+        }
     }
     let receipt = settle_pending_input(&session.client, operation, &target, &action).await?;
     if global.json {
         emit_json_success(&command, &receipt);
         return Ok(());
     }
-    let done = match operation {
-        InputOperation::Approve => "Approved",
-        InputOperation::Abort => "Aborted",
+    print_settled(&receipt, &target);
+    Ok(())
+}
+
+/// Shows the build and input, then asks; `None` is Esc.
+fn confirm_settle(
+    operation: InputOperation,
+    target: &InputBuild,
+    action: &PendingInputAction,
+) -> Result<Option<bool>, CliError> {
+    let verb = match operation {
+        InputOperation::Approve => "Approve",
+        InputOperation::Abort => "Abort",
+    };
+    print_ok(&format!(
+        "Build: {} ({})",
+        build_label(target),
+        target.build_url
+    ));
+    print_ok(&format!(
+        "Input: {}: {}",
+        display_id(action),
+        display_message(action)
+    ));
+    prompts::confirm(
+        &format!(
+            "{verb} input \"{}\" on {}?",
+            display_id(action),
+            build_label(target)
+        ),
+        false,
+    )
+}
+
+fn print_skipped(operation: InputOperation) {
+    print_ok(match operation {
+        InputOperation::Approve => "Approval skipped.",
+        InputOperation::Abort => "Abort skipped.",
+    });
+}
+
+fn print_settled(receipt: &JsonInputReceipt, target: &InputBuild) {
+    let done = match receipt.disposition {
+        "approved" => "Approved",
+        _ => "Aborted",
     };
     print_ok(&format!(
         "{done} input \"{}\" on {}.",
         sanitize_input_text(&receipt.action.id),
-        build_label(&target)
+        build_label(target)
     ));
     print_ok(&format!("Build URL: {}", target.build_url));
+}
+
+const BACK_VALUE: &str = "__jenkins_cli_input_back__";
+const APPROVE_VALUE: &str = "approve";
+const ABORT_VALUE: &str = "abort";
+
+/// What a menu knows about the build to act on.
+pub struct PendingInputsTarget<'a> {
+    /// The job the menu was opened from; every build acted on must belong to it.
+    pub job_url: &'a str,
+    pub job_label: Option<&'a str>,
+    pub build_url: Option<&'a str>,
+    /// A build the caller triggered that may not have left the queue yet.
+    pub queue_url: Option<&'a str>,
+}
+
+/// The sub-menu the list, build, status and history menus open: the build's
+/// pending inputs, then an operation, a confirmation and the submission.
+/// Back, Esc, a declined confirmation or a failed submission return to the
+/// inputs; listing and selecting never submit anything.
+pub async fn run_pending_inputs_menu(
+    ctx: &Context,
+    session: &Session,
+    opened_from: PendingInputsTarget<'_>,
+) -> Result<(), CliError> {
+    let client = &session.client;
+    let mut build_url = opened_from.build_url.map(str::to_string);
+    if build_url.is_none()
+        && let Some(queue_url) = opened_from.queue_url
+    {
+        // Never fall back to the job's latest build for a queued trigger:
+        // that could be the previous run. Wait for the queue item to start.
+        let Some(started) = client
+            .get_queue_build(queue_url)
+            .await?
+            .and_then(|queued| queued.build_url)
+        else {
+            print_ok(&format!(
+                "{} is still queued; pending inputs appear once the build starts.",
+                opened_from.job_label.unwrap_or(queue_url)
+            ));
+            return Ok(());
+        };
+        build_url = Some(started);
+    }
+    let selector = match build_url {
+        Some(url) => SelectorArgs {
+            build_url: Some(assert_build_belongs_to_job(
+                &url,
+                opened_from.job_url,
+                opened_from.job_label,
+            )?),
+            ..SelectorArgs::default()
+        },
+        None => SelectorArgs {
+            job_url: Some(opened_from.job_url.to_string()),
+            ..SelectorArgs::default()
+        },
+    };
+    let mut target = resolve_input_build(session, &selector, true).await?;
+    if let Some(label) = opened_from.job_label {
+        target.job_label = label.to_string();
+    }
+    loop {
+        let actions = client.list_pending_input_actions(&target.build_url).await?;
+        if actions.is_empty() {
+            print_ok(&format!(
+                "No pending input actions for {}.",
+                build_label(&target)
+            ));
+            return Ok(());
+        }
+        let mut options: Vec<PromptOption> = actions
+            .iter()
+            .map(|action| PromptOption::new(&action.id, action_label(action)))
+            .collect();
+        options.push(PromptOption::new(BACK_VALUE, "Back"));
+        let message = format!("Pending inputs for {}", build_label(&target));
+        let Some(selected) = prompts::select(&message, &options, None)? else {
+            return Ok(());
+        };
+        if selected == BACK_VALUE {
+            return Ok(());
+        }
+        let Some(action) = actions.iter().find(|action| action.id == selected) else {
+            continue;
+        };
+        // Only what Jenkins returned a usable link for. A parameterized
+        // approval stays visible, labelled unsupported, so the user gets the
+        // stable error and the Jenkins link instead of a missing option.
+        let mut operations = Vec::new();
+        if action.proceed_url.is_some() {
+            operations.push(PromptOption::new(APPROVE_VALUE, approve_label(action)));
+        }
+        if action.abort_url.is_some() {
+            operations.push(PromptOption::new(ABORT_VALUE, "Abort"));
+        }
+        operations.push(PromptOption::new(BACK_VALUE, "Back"));
+        let message = format!(
+            "Input \"{}\" on {}: {}",
+            display_id(action),
+            build_label(&target),
+            display_message(action)
+        );
+        let operation = match prompts::select(&message, &operations, None)?.as_deref() {
+            Some(APPROVE_VALUE) => InputOperation::Approve,
+            Some(ABORT_VALUE) => InputOperation::Abort,
+            _ => continue,
+        };
+        // Stay on this build's inputs so the user can retry or pick another.
+        if let Err(error) = settle_from_menu(session, operation, &target, action).await {
+            print_menu_action_error(ctx, &error);
+        }
+    }
+}
+
+async fn settle_from_menu(
+    session: &Session,
+    operation: InputOperation,
+    target: &InputBuild,
+    action: &PendingInputAction,
+) -> Result<(), CliError> {
+    assert_protected_mutation_allowed(&session.env)?;
+    if operation == InputOperation::Approve {
+        assert_parameterless_approval(action)?;
+    }
+    match confirm_settle(operation, target, action)? {
+        None => {
+            print_ok("Operation cancelled.");
+            return Ok(());
+        }
+        Some(false) => {
+            print_skipped(operation);
+            return Ok(());
+        }
+        Some(true) => {}
+    }
+    let receipt = settle_pending_input(&session.client, operation, target, action).await?;
+    print_settled(&receipt, target);
     Ok(())
+}
+
+/// Menus hand over build URLs that came from Jenkins (queue items, history
+/// entries, status). Only a numeric build directly under the originating job
+/// is accepted, so a stray URL can never move the action to another job.
+fn assert_build_belongs_to_job(
+    build_url: &str,
+    job_url: &str,
+    job_label: Option<&str>,
+) -> Result<String, CliError> {
+    let job_prefix = format!("{}/", normalize_job_url(job_url));
+    let normalized = build_url.trim().trim_end_matches('/');
+    match normalized.strip_prefix(&job_prefix) {
+        Some(rest) if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) => {
+            Ok(format!("{job_prefix}{rest}/"))
+        }
+        _ => Err(CliError::new(
+            ErrorCode::PipelineInputInvalidResponse,
+            format!(
+                "Build URL {} does not belong to {}.",
+                sanitize_input_text(build_url),
+                job_label.unwrap_or(job_url)
+            ),
+            vec!["Pending inputs are only acted on for builds of the selected job.".to_string()],
+        )),
+    }
+}
+
+fn action_label(action: &PendingInputAction) -> String {
+    format!("{}: {}", display_id(action), display_message(action))
+}
+
+fn approve_label(action: &PendingInputAction) -> String {
+    match &action.parameters {
+        None => "Approve (parameter metadata unavailable)".to_string(),
+        Some(parameters) if !parameters.is_empty() => format!(
+            "Approve (requires {} parameter{}, unsupported)",
+            parameters.len(),
+            if parameters.len() == 1 { "" } else { "s" }
+        ),
+        Some(_) => match action
+            .proceed_text
+            .as_deref()
+            .filter(|text| !text.is_empty())
+        {
+            Some(text) => format!("Approve ({})", sanitize_input_text(text)),
+            None => "Approve".to_string(),
+        },
+    }
 }
 
 async fn resolve_input_build(
@@ -323,7 +561,21 @@ async fn select_pending_input(
             vec![pending_ids()],
         ));
     }
-    Err(not_ported("the pending input picker"))
+    let options: Vec<PromptOption> = actions
+        .iter()
+        .map(|action| PromptOption::new(&action.id, action_label(action)))
+        .collect();
+    let selected = prompts::select(
+        &format!("Select a pending input on {label}"),
+        &options,
+        None,
+    )?
+    .ok_or_else(operation_cancelled)?;
+    let index = actions
+        .iter()
+        .position(|action| action.id == selected)
+        .ok_or_else(operation_cancelled)?;
+    Ok(actions.swap_remove(index))
 }
 
 /// Refreshes the action, submits once through the Jenkins-provided URL, and
