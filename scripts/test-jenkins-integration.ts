@@ -36,6 +36,8 @@ const shardArgument = readArgumentValue("--shard");
 // the build-errors probes leave builds queued, so they run last.
 const INTEGRATION_SHARDS = [
   [
+    "tests/integration/jenkins-recordings.test.ts",
+    "tests/integration/jenkins-crumbs.test.ts",
     "tests/integration/jenkins-network.test.ts",
     "tests/integration/jenkins.test.ts",
   ],
