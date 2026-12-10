@@ -10,5 +10,5 @@
 
 ## Testing
 
-- [ ] `bun run verify`
+- [ ] `bun run lint:rust` and `bun run test`
 - [ ] `bun run test:integration:jenkins` (or why it is not needed)
