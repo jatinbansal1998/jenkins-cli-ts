@@ -572,7 +572,7 @@ impl Http {
     }
 
     async fn fetch_crumb(&self) -> Result<Option<Crumb>, CliError> {
-        let url = with_base(&self.base_url, "crumbIssuer/api/json");
+        let url = join_url(&self.base_url, "crumbIssuer/api/json");
         let response = self.get(&url, "fetch crumb").await?;
         let status = response.status();
         if !status.is_success() {
@@ -878,11 +878,6 @@ pub fn url_path(value: &str, base: Option<&str>) -> Option<String> {
     Some(parsed.path().to_string())
 }
 
-/// `new URL(path, base + "/")`: `path` relative to the controller root.
-pub fn with_base(base_url: &str, path: &str) -> String {
-    join_url(base_url, path)
-}
-
 /// `new URL(path, dir)` where `dir` gets a trailing slash first.
 pub fn join_url(dir: &str, path: &str) -> String {
     let base = if dir.ends_with('/') {
@@ -1084,10 +1079,6 @@ mod tests {
         assert_eq!(
             join_url("https://ci/job/a", "api/json"),
             "https://ci/job/a/api/json"
-        );
-        assert_eq!(
-            with_base("https://ci/jenkins", "queue/item/4/"),
-            "https://ci/jenkins/queue/item/4/"
         );
         assert_eq!(
             url_path("/job/a/", Some("https://ci/job/a/build")).as_deref(),

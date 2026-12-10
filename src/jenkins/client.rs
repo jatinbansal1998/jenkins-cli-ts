@@ -15,7 +15,7 @@ use reqwest::{Method, StatusCode};
 use super::http::{
     Http, PostRequest, PostSubmission, Redirects, SendRequest, WriteKind, error_chain, header_text,
     is_gateway_error, is_html_body, is_jenkins_unavailable, join_url, login_redirect_error,
-    read_json, url_path, with_base,
+    read_json, url_path,
 };
 use super::models::*;
 use super::normalize::*;
@@ -110,7 +110,7 @@ impl JenkinsClient {
     }
 
     fn with_base(&self, path: &str) -> String {
-        with_base(self.http.base_url(), path)
+        join_url(self.http.base_url(), path)
     }
 
     /// `value` resolved against the controller root; unparsable stays as-is.
