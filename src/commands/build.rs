@@ -1113,13 +1113,6 @@ struct WatchStart {
     interval_ms: Option<u64>,
 }
 
-fn result_or_unknown(result: Option<&str>) -> String {
-    result
-        .filter(|result| !result.is_empty())
-        .unwrap_or("UNKNOWN")
-        .to_string()
-}
-
 /// What a poll leaves the watch loop to do.
 enum Step {
     /// Poll again at once: the queue item became a build.
@@ -1267,11 +1260,7 @@ async fn follow_build(
                 let status = client.get_build_status(&url).await?;
                 outage.recovered(&mut |message| report_outage(spinner.as_mut(), prompt, message));
                 let number = status.build_number.or(build_number);
-                let result = if status.building {
-                    "RUNNING".to_string()
-                } else {
-                    result_or_unknown(status.result.as_deref())
-                };
+                let result = status.result_label();
                 let message = format!(
                     "{job_label}: {}",
                     format_compact_status(number, &result, &status, known_total_stages)

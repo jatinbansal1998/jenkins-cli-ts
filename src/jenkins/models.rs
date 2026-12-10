@@ -753,6 +753,25 @@ pub struct BuildStatus {
     pub failure: Option<BuildFailure>,
 }
 
+impl BuildStatus {
+    /// Jenkins' result, or `UNKNOWN` when it reported none.
+    pub fn result_or_unknown(&self) -> String {
+        self.result
+            .clone()
+            .filter(|result| !result.is_empty())
+            .unwrap_or_else(|| "UNKNOWN".to_string())
+    }
+
+    /// `RUNNING` while building, else [`Self::result_or_unknown`].
+    pub fn result_label(&self) -> String {
+        if self.building {
+            "RUNNING".to_string()
+        } else {
+            self.result_or_unknown()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtifactEntry {
