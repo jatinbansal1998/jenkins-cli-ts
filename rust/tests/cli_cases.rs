@@ -104,7 +104,7 @@ fn usage_errors_are_logged_to_the_error_log() {
         .expect("an error log");
     let contents = std::fs::read_to_string(home.path().join("config").join(error_log)).unwrap();
     assert!(
-        contents.contains("CliError [INVALID_USAGE]: Unknown argument: bogus"),
+        contents.contains("CliError: Unknown argument: bogus"),
         "{contents}"
     );
 }

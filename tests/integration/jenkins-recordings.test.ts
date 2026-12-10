@@ -276,17 +276,23 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     // started (find_replayed_build in rust/src/jenkins/client.rs).
     const causes = "actions[causes[_class,shortDescription,userId]]";
     const queuePath = `/queue/api/json?tree=items[id,task[url],${causes}]`;
-    await until(async () => {
-      const queue = await json<{ items: unknown[] }>(
+    const queueId = await until(async () => {
+      const queue = await json<{ items: { id: number }[] }>(
         `${jenkinsUrl}${queuePath}`,
       );
-      return queue.items.length === 1 ? true : undefined;
+      return queue.items.length === 1 ? queue.items[0]!.id : undefined;
     });
     await recordOrVerify("replay-queued", await capture("GET", queuePath));
 
     // Releasing build 2 lets the queued replay run as build 3.
     expect((await post(`${jobPath}2/stop`)).status).toBe(302);
-    await finished(`${jenkinsUrl}${jobPath}3/`);
+    const replayed = await until(async () => {
+      const item = await json<{ executable?: { url: string } }>(
+        `${jenkinsUrl}/queue/item/${queueId}/api/json`,
+      );
+      return item.executable?.url;
+    });
+    await finished(replayed);
     await recordOrVerify(
       "replay-builds",
       await capture(
