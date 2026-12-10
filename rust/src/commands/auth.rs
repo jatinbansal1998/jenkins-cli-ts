@@ -585,7 +585,9 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
         .as_ref()
         .is_some_and(|profile| profile.protected);
 
-    let no_keychain = flag(args.keychain, args.no_keychain) == Some(false);
+    // `--keychain` defaults to true, and `overrides_with` resets it to that
+    // default when `--no-keychain` follows, so only the negative flag says.
+    let no_keychain = args.no_keychain;
     let plan = plan_token_persistence(
         ctx,
         &keychain,
