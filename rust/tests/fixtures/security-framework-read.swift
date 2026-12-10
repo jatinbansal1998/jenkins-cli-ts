@@ -3,6 +3,12 @@
 import Foundation
 import Security
 
+// The CI item lives in a file-based keychain, where kSecUseAuthenticationUIFail
+// does not stop the access dialog: with nobody to answer it, the query waited
+// until the job timed out. With interaction off, the same ACL check fails at
+// once with errSecInteractionNotAllowed (-25308).
+SecKeychainSetUserInteractionAllowed(false)
+
 let query: [String: Any] = [
     kSecClass as String: kSecClassGenericPassword,
     kSecAttrService as String: "jenkins-cli",

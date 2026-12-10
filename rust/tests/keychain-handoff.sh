@@ -7,6 +7,14 @@
 set -euo pipefail
 
 old_cli="$1"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+# macOS has no GNU `timeout`. run-bounded stops a stalled step, names it and
+# fails the run, instead of the job hanging until its own timeout.
+bounded() {
+  local minutes="$1"
+  shift
+  bun "$script_dir/../../scripts/run-bounded.ts" --minutes "$minutes" --memory 4G -- "$@"
+}
 # Under RUNNER_TEMP on CI: Git Bash's /tmp is a POSIX path the native
 # Windows binaries cannot open.
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/jenkins-cli-handoff.XXXXXX")"
@@ -20,7 +28,7 @@ JENKINS_HANDOFF_TOKEN="handoff-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 export JENKINS_HANDOFF_TOKEN
 
 # 1.1.1 takes the token only as a flag. It is random and dies with this run.
-"$old_cli" auth login \
+bounded 1 "$old_cli" auth login \
   --profile "$JENKINS_HANDOFF_PROFILE" \
   --url "https://jenkins.handoff.invalid" \
   --user handoff \
@@ -31,15 +39,16 @@ export JENKINS_HANDOFF_TOKEN
 grep -q '"jenkinsApiToken": "@keychain"' "$JENKINS_CLI_CONFIG_DIR/jenkins-cli-config.json" ||
   { echo "1.1.1 did not store the token in the keychain" >&2; exit 1; }
 
-script_dir="$(cd "$(dirname "$0")" && pwd)"
-cargo test --manifest-path "$script_dir/../Cargo.toml" --test keychain_handoff -- --ignored
+bounded 10 cargo test --manifest-path "$script_dir/../Cargo.toml" --test keychain_handoff -- --ignored
 
 # The macOS negative control: the item's ACL trusts /usr/bin/security only,
 # so a direct Security.framework read from another binary must be refused
 # (errSecInteractionNotAllowed, -25308). That is why the Rust build reads
 # through /usr/bin/security instead of the keyring crate.
+# Compiled first, so a slow compile and a stalled query fail as separate steps.
 if [ "$(uname -s)" = "Darwin" ]; then
-  status="$(swift "$script_dir/fixtures/security-framework-read.swift")"
+  bounded 5 swiftc -o "$work/security-framework-read" "$script_dir/fixtures/security-framework-read.swift"
+  status="$(bounded 1 "$work/security-framework-read")"
   echo "Direct Security.framework read status: $status"
   [ "$status" = "-25308" ] || { echo "expected -25308" >&2; exit 1; }
 fi
