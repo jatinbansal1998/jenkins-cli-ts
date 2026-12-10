@@ -49,6 +49,15 @@ async function finishedBuild(job: string): Promise<string> {
   return buildUrl;
 }
 
+/** A finished build of `cli-pipeline`, which takes a BRANCH parameter. */
+async function finishedPipelineBuild(): Promise<string> {
+  const buildUrl = await startedBuildAt(
+    "/job/cli-pipeline/buildWithParameters?delay=0sec",
+  );
+  expect(await finishedResult(buildUrl)).toBe("SUCCESS");
+  return buildUrl;
+}
+
 function pipelineConfig(script: string): string {
   const escaped = script
     .replaceAll("&", "&amp;")
@@ -137,7 +146,7 @@ stage('Test') {
   }, 120_000);
 
   test("logs --tail counts the lines --plain and --grep keep", async () => {
-    const buildUrl = await finishedBuild("cli-pipeline");
+    const buildUrl = await finishedPipelineBuild();
     await withCliHome(async (home) => {
       const logs = (args: string[]) =>
         runCli(home, ["logs", "--build-url", buildUrl, "--no-follow", ...args]);
@@ -157,7 +166,7 @@ stage('Test') {
   }, 120_000);
 
   test("piped logs drop Jenkins console notes, and --grep sees the clean text", async () => {
-    const buildUrl = await finishedBuild("cli-pipeline");
+    const buildUrl = await finishedPipelineBuild();
     await withCliHome(async (home) => {
       const logs = await runCli(home, [
         "logs",
