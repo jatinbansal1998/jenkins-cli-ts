@@ -6,10 +6,10 @@ inputs:
     description: Absolute path to the Windows Jenkins CLI executable
     required: true
   expected-version:
-    description: Package version expected in the CLI version output
+    description: Cargo.toml version expected in the CLI version output
     required: true
   expected-target:
-    description: Bun target expected in the CLI version output
+    description: Build target expected in the CLI version output, such as windows-x64
     required: true
   tool-cache:
     description: Directory used to cache the native Jenkins WAR and plugin manager
