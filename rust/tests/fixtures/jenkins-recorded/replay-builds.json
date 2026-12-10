@@ -1,0 +1,19 @@
+{
+  "recordedOn": "2026-12-10",
+  "source": {
+    "controller": "jenkins/jenkins:lts-jdk21 started by scripts/test-jenkins-integration.ts",
+    "jenkinsVersion": "2.568.1",
+    "request": {
+      "method": "GET",
+      "path": "/job/cli-recording-replay-queue/api/json?tree=builds[number,actions[causes[_class,shortDescription,userId]]]{0,20}"
+    }
+  },
+  "scrubbing": "Recorded by tests/integration/jenkins-recordings.test.ts; see its header comment.",
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json;charset=utf-8"
+    },
+    "body": "{\"_class\":\"org.jenkinsci.plugins.workflow.job.WorkflowJob\",\"builds\":[{\"_class\":\"org.jenkinsci.plugins.workflow.job.WorkflowRun\",\"actions\":[{},{\"_class\":\"hudson.model.CauseAction\",\"causes\":[{\"_class\":\"hudson.model.Cause$UserIdCause\",\"shortDescription\":\"Started by user integration-test\",\"userId\":\"integration-test\"},{\"_class\":\"org.jenkinsci.plugins.workflow.cps.replay.ReplayCause\",\"shortDescription\":\"Replayed #1\"}]},{\"_class\":\"hudson.model.ParametersAction\"},{\"_class\":\"org.jenkinsci.plugins.workflow.libs.LibrariesAction\"},{},{},{},{\"_class\":\"org.jenkinsci.plugins.displayurlapi.actions.RunDisplayAction\"},{\"_class\":\"org.jenkinsci.plugins.pipeline.modeldefinition.actions.RestartDeclarativePipelineAction\"},{},{\"_class\":\"org.jenkinsci.plugins.workflow.job.views.FlowGraphAction\"},{},{}],\"number\":3},{\"_class\":\"org.jenkinsci.plugins.workflow.job.WorkflowRun\",\"actions\":[{\"_class\":\"hudson.model.ParametersAction\"},{\"_class\":\"hudson.model.CauseAction\",\"causes\":[{\"_class\":\"hudson.model.Cause$UserIdCause\",\"shortDescription\":\"Started by user integration-test\",\"userId\":\"integration-test\"}]},{\"_class\":\"org.jenkinsci.plugins.workflow.libs.LibrariesAction\"},{\"_class\":\"org.jenkinsci.plugins.workflow.support.steps.input.InputAction\"},{\"_class\":\"jenkins.model.InterruptedBuildAction\",\"causes\":[{\"_class\":\"jenkins.model.CauseOfInterruption$UserInterruption\",\"shortDescription\":\"Aborted by integration-test\"}]},{},{},{},{\"_class\":\"org.jenkinsci.plugins.displayurlapi.actions.RunDisplayAction\"},{\"_class\":\"org.jenkinsci.plugins.pipeline.modeldefinition.actions.RestartDeclarativePipelineAction\"},{},{\"_class\":\"org.jenkinsci.plugins.workflow.job.views.FlowGraphAction\"},{},{}],\"number\":2},{\"_class\":\"org.jenkinsci.plugins.workflow.job.WorkflowRun\",\"actions\":[{\"_class\":\"hudson.model.ParametersAction\"},{\"_class\":\"hudson.model.CauseAction\",\"causes\":[{\"_class\":\"hudson.model.Cause$UserIdCause\",\"shortDescription\":\"Started by user integration-test\",\"userId\":\"integration-test\"}]},{\"_class\":\"org.jenkinsci.plugins.workflow.libs.LibrariesAction\"},{},{},{},{\"_class\":\"org.jenkinsci.plugins.displayurlapi.actions.RunDisplayAction\"},{\"_class\":\"org.jenkinsci.plugins.pipeline.modeldefinition.actions.RestartDeclarativePipelineAction\"},{},{\"_class\":\"org.jenkinsci.plugins.workflow.job.views.FlowGraphAction\"},{},{}],\"number\":1}]}"
+  }
+}

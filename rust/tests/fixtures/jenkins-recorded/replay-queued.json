@@ -1,0 +1,19 @@
+{
+  "recordedOn": "2026-12-10",
+  "source": {
+    "controller": "jenkins/jenkins:lts-jdk21 started by scripts/test-jenkins-integration.ts",
+    "jenkinsVersion": "2.568.1",
+    "request": {
+      "method": "GET",
+      "path": "/queue/api/json?tree=items[id,task[url],actions[causes[_class,shortDescription,userId]]]"
+    }
+  },
+  "scrubbing": "Recorded by tests/integration/jenkins-recordings.test.ts; see its header comment.",
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json;charset=utf-8"
+    },
+    "body": "{\"_class\":\"hudson.model.Queue\",\"items\":[{\"_class\":\"hudson.model.Queue$BlockedItem\",\"actions\":[{},{\"_class\":\"hudson.model.CauseAction\",\"causes\":[{\"_class\":\"hudson.model.Cause$UserIdCause\",\"shortDescription\":\"Started by user integration-test\",\"userId\":\"integration-test\"},{\"_class\":\"org.jenkinsci.plugins.workflow.cps.replay.ReplayCause\",\"shortDescription\":\"Replayed #1\"}]},{\"_class\":\"hudson.model.ParametersAction\"}],\"id\":5,\"task\":{\"_class\":\"org.jenkinsci.plugins.workflow.job.WorkflowJob\",\"url\":\"http://jenkins.invalid/job/cli-recording-replay-queue/\"}}]}"
+  }
+}

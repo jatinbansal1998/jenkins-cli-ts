@@ -4,15 +4,11 @@
 //! `tests/integration/jenkins-crumbs.test.ts`, `X-Error` details by
 //! `jenkins-build-errors.test.ts`.
 //!
-//! The lost-response cases move to `jenkins-network.test.ts` ("retries an
-//! idempotent queue cancellation…", "does not repeat a build…") once `cancel`
-//! and `build` run on the Rust binary (PR 2b); delete them then (noted
-//! 2026-12-10).
+//! Lost responses are proven by `jenkins-network.test.ts`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use indexmap::IndexMap;
 use jenkins_cli::error::ErrorCode;
 use jenkins_cli::jenkins::client::{InputOperation, JenkinsClient};
 use jenkins_cli::jenkins::http::{Http, HttpOptions, PostSubmission, RejectionKind};
@@ -22,13 +18,13 @@ use tokio::net::TcpListener;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn client(base_url: &str, retries: u64, user: &str) -> JenkinsClient {
+fn client(base_url: &str, user: &str) -> JenkinsClient {
     let http = Http::new(HttpOptions {
         base_url: base_url.to_string(),
         user: user.to_string(),
         token: Box::new(|| Ok("secret-token".to_string())),
         timeout_ms: Some(2_000),
-        transport_retries: Some(retries),
+        transport_retries: Some(0),
         use_crumb: false,
         extra_ca_files: vec![],
         logger: Arc::new(Logger::new(
@@ -40,23 +36,6 @@ fn client(base_url: &str, retries: u64, user: &str) -> JenkinsClient {
     JenkinsClient::new(http, user, None)
 }
 
-/// Reads each request, then closes without answering: Jenkins may have
-/// committed, but the response is lost in transit. Counts the connections.
-async fn losing_server() -> (String, Arc<AtomicUsize>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let accepted = Arc::new(AtomicUsize::new(0));
-    let counter = accepted.clone();
-    tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            counter.fetch_add(1, Ordering::SeqCst);
-            let mut buffer = [0u8; 4096];
-            let _ = socket.read(&mut buffer).await;
-        }
-    });
-    (base, accepted)
-}
-
 /// A response recorded from the disposable controller by
 /// `tests/integration/jenkins-recordings.test.ts`.
 fn recorded(name: &str) -> serde_json::Value {
@@ -65,29 +44,6 @@ fn recorded(name: &str) -> serde_json::Value {
         env!("CARGO_MANIFEST_DIR")
     );
     serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
-}
-
-#[tokio::test]
-async fn an_idempotent_write_is_resent_after_a_lost_response() {
-    let (base, accepted) = losing_server().await;
-    let error = client(&base, 1, "alice")
-        .stop_build(&format!("{base}/job/app/1/"))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::JenkinsUnreachable);
-    assert_eq!(accepted.load(Ordering::SeqCst), 2);
-}
-
-#[tokio::test]
-async fn a_build_trigger_is_never_resent_after_a_lost_response() {
-    let (base, accepted) = losing_server().await;
-    let error = client(&base, 3, "alice")
-        .trigger_build(&format!("{base}/job/app/"), &IndexMap::new())
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::JenkinsUnreachable);
-    // A second POST would start a second build.
-    assert_eq!(accepted.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -107,7 +63,7 @@ async fn a_redirect_answering_a_config_write_is_reported_as_a_login_redirect() {
         .expect(1)
         .mount(&server)
         .await;
-    let error = client(&server.uri(), 0, "alice")
+    let error = client(&server.uri(), "alice")
         .update_job_config_xml(&format!("{}/job/app/", server.uri()), "<project/>")
         .await
         .unwrap_err();
@@ -321,7 +277,7 @@ async fn replay_controller(server: &MockServer) -> (String, String, i64) {
 async fn a_replay_build_from_before_the_post_is_not_taken_for_the_new_one() {
     let server = MockServer::start().await;
     let (job_url, user, _) = replay_controller(&server).await;
-    let client = client(&server.uri(), 0, &user);
+    let client = client(&server.uri(), &user);
     let found = client
         .find_replayed_build(&job_url, 1, 2, i64::MAX)
         .await
@@ -338,7 +294,7 @@ async fn a_replay_build_from_before_the_post_is_not_taken_for_the_new_one() {
 async fn a_queued_replay_from_before_the_post_is_not_taken_for_the_new_one() {
     let server = MockServer::start().await;
     let (job_url, user, queue_id) = replay_controller(&server).await;
-    let client = client(&server.uri(), 0, &user);
+    let client = client(&server.uri(), &user);
     let found = client
         .find_replayed_build(&job_url, 1, 3, queue_id - 1)
         .await
