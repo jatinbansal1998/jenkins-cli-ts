@@ -18,14 +18,13 @@ bounded() {
 # Under RUNNER_TEMP on CI: Git Bash's /tmp is a POSIX path the native
 # Windows binaries cannot open.
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/jenkins-cli-handoff.XXXXXX")"
+export JENKINS_CLI_CONFIG_DIR="$work/config"
+export JENKINS_HANDOFF_PROFILE="handoff"
 # Removes what this run put in the real keychain, so a local run leaves
-# nothing behind. Logout touches only this run's throwaway config and profile;
-# the profile is set after the config dir, so an early exit skips logout
-# rather than reach the user's own config.
+# nothing behind. Installed after the exports above, so logout only ever sees
+# this run's throwaway config and profile.
 cleanup() {
-  if [ -n "${JENKINS_HANDOFF_PROFILE:-}" ]; then
-    "$old_cli" auth logout --profile "$JENKINS_HANDOFF_PROFILE" --non-interactive >/dev/null 2>&1 || true
-  fi
+  bounded 1 "$old_cli" auth logout --profile "$JENKINS_HANDOFF_PROFILE" --non-interactive >/dev/null 2>&1 || true
   if [ "$(uname -s)" = "Darwin" ]; then
     security delete-generic-password -s jenkins-cli-control -a control >/dev/null 2>&1 || true
   fi
@@ -33,8 +32,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-export JENKINS_CLI_CONFIG_DIR="$work/config"
-export JENKINS_HANDOFF_PROFILE="handoff"
 # A throwaway value for a controller that does not exist; login stores it
 # without contacting Jenkins.
 JENKINS_HANDOFF_TOKEN="handoff-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
