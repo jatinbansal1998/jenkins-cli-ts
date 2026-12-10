@@ -6,7 +6,8 @@ import Security
 // The CI item lives in a file-based keychain, where kSecUseAuthenticationUIFail
 // does not stop the access dialog: with nobody to answer it, the query waited
 // until the job timed out. With interaction off, the same ACL check fails at
-// once with errSecInteractionNotAllowed (-25308).
+// once: errSecInteractionNotAllowed (-25308), or errSecAuthFailed (-25293) as
+// GitHub's macOS runners report it.
 SecKeychainSetUserInteractionAllowed(false)
 
 let query: [String: Any] = [

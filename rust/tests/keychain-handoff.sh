@@ -42,13 +42,19 @@ grep -q '"jenkinsApiToken": "@keychain"' "$JENKINS_CLI_CONFIG_DIR/jenkins-cli-co
 bounded 10 cargo test --manifest-path "$script_dir/../Cargo.toml" --test keychain_handoff -- --ignored
 
 # The macOS negative control: the item's ACL trusts /usr/bin/security only,
-# so a direct Security.framework read from another binary must be refused
-# (errSecInteractionNotAllowed, -25308). That is why the Rust build reads
+# so a direct Security.framework read from another binary must be refused.
+# With user interaction off, macOS reports the refused ACL check as
+# errSecInteractionNotAllowed (-25308) or, as on GitHub's macOS runners,
+# errSecAuthFailed (-25293). 0 would mean the read needs no approval, and
+# -25300 (not found) would mean the query missed the item. That is why the Rust build reads
 # through /usr/bin/security instead of the keyring crate.
 # Compiled first, so a slow compile and a stalled query fail as separate steps.
 if [ "$(uname -s)" = "Darwin" ]; then
   bounded 5 swiftc -o "$work/security-framework-read" "$script_dir/fixtures/security-framework-read.swift"
   status="$(bounded 1 "$work/security-framework-read")"
   echo "Direct Security.framework read status: $status"
-  [ "$status" = "-25308" ] || { echo "expected -25308" >&2; exit 1; }
+  case "$status" in
+    -25308 | -25293) ;;
+    *) echo "expected a refused read (-25308 or -25293)" >&2; exit 1 ;;
+  esac
 fi
