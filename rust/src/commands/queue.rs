@@ -2,12 +2,11 @@
 
 use chrono::Utc;
 
-use super::{menu_action_not_ported, non_interactive, open_session};
+use super::{cancel, command_args, non_interactive, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::QueueArgs;
 use crate::context::Context;
 use crate::error::CliError;
-use crate::flows::MenuAction;
 use crate::format::json::{JsonQueueItem, json_queue_item, queue_state};
 use crate::format::{format_table, truncate_cell};
 use crate::jenkins::models::QueueItemSummary;
@@ -29,7 +28,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &QueueArgs) -> Result
         .unwrap_or_default()
         .to_string();
     if !global.json && !non_interactive(global) {
-        return run_menu(&session, &filter).await;
+        return run_menu(ctx, &session, global, &filter).await;
     }
     let items = load_queue_items(&session, &filter).await?;
     if global.json {
@@ -43,7 +42,12 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &QueueArgs) -> Result
 
 /// Show the queue, act on a picked item, show it again; ends on an empty
 /// queue, Back or Esc.
-async fn run_menu(session: &Session, filter: &str) -> Result<(), CliError> {
+async fn run_menu(
+    ctx: &Context,
+    session: &Session,
+    global: &GlobalArgs,
+    filter: &str,
+) -> Result<(), CliError> {
     loop {
         let items = load_queue_items(session, filter).await?;
         render_queue(&items, filter);
@@ -72,12 +76,17 @@ async fn run_menu(session: &Session, filter: &str) -> Result<(), CliError> {
             return Ok(());
         }
         if let Some(item) = items.iter().find(|item| item.id.to_string() == selection) {
-            run_item_action(session, item)?;
+            run_item_action(ctx, session, global, item).await?;
         }
     }
 }
 
-fn run_item_action(session: &Session, item: &QueueItemSummary) -> Result<(), CliError> {
+async fn run_item_action(
+    ctx: &Context,
+    session: &Session,
+    global: &GlobalArgs,
+    item: &QueueItemSummary,
+) -> Result<(), CliError> {
     let job_name = item.job_name.as_deref().unwrap_or("unknown job");
     print_ok(&format!(
         "Queue item #{} for {job_name} ({}), queued {}.",
@@ -96,7 +105,10 @@ fn run_item_action(session: &Session, item: &QueueItemSummary) -> Result<(), Cli
     let message = format!("Queue item #{} ({job_name})", item.id);
     match prompts::select(&message, &options, None)?.as_deref() {
         Some(URL_VALUE) => print_ok(&format!("Queue item URL: {}", item.queue_url)),
-        Some(CANCEL_VALUE) => return Err(menu_action_not_ported(&session.env, MenuAction::Cancel)),
+        Some(CANCEL_VALUE) => {
+            let args = command_args(&[format!("--queue-url={}", item.queue_url)]);
+            cancel::run_with(ctx, session, global, &args).await?;
+        }
         _ => {}
     }
     Ok(())

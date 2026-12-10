@@ -100,7 +100,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ReplayArgs) -> Resul
             );
             return Ok(0);
         }
-        let (target, result) = wait_for_replay(&session, &replay).await?;
+        let (target, result) = wait_for_replay(ctx, &session, &replay).await?;
         let code = if result == "SUCCESS" {
             0
         } else {
@@ -495,6 +495,7 @@ async fn follow_replay(session: &Session, replay: &Replay) -> Result<u8, CliErro
 }
 
 async fn wait_for_replay(
+    ctx: &Context,
     session: &Session,
     replay: &Replay,
 ) -> Result<(TriggerBuildResult, String), CliError> {
@@ -502,6 +503,7 @@ async fn wait_for_replay(
         return Err(not_found_to_follow(&replay.source));
     };
     let waited = wait_for_build(
+        ctx,
         session,
         WaitTarget {
             job_url: Some(replay.source.job_url.clone()),

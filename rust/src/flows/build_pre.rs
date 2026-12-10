@@ -21,7 +21,7 @@ use crate::jobs::state::{
 use crate::output::{print_error, print_hint};
 use crate::prompts::{self, PromptOption, Text};
 
-const BRANCH_REMOVE_VALUE: &str = "__jenkins_cli_remove_branch__";
+pub const BRANCH_REMOVE_VALUE: &str = "__jenkins_cli_remove_branch__";
 const BUILD_WITH_PARAMS_VALUE: &str = "__jenkins_cli_build_with_params__";
 const BUILD_WITH_CUSTOM_PARAMS_VALUE: &str = "__jenkins_cli_build_with_custom_params__";
 const BUILD_WITHOUT_PARAMS_VALUE: &str = "__jenkins_cli_build_without_params__";

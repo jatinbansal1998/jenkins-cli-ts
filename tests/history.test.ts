@@ -355,6 +355,9 @@ describe("runHistory", () => {
     const getJobStatus = mock(async () => ({
       buildNumber: 99,
       buildUrl: "https://jenkins.example.com/job/api/99/",
+    }));
+    const getBuildStatus = mock(async () => ({
+      buildNumber: 99,
       parameters: [
         { name: "BRANCH", value: "release/99" },
         { name: "DEPLOY_ENV", value: "prod" },
@@ -366,6 +369,7 @@ describe("runHistory", () => {
     const client = {
       listBuildHistory,
       getJobStatus,
+      getBuildStatus,
       triggerBuild,
     } as unknown as JenkinsClient;
 

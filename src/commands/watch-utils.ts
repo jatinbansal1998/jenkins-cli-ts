@@ -276,6 +276,9 @@ export async function requestCancellationForWatchTarget(options: {
         message: `Cancelled queue item: ${queueUrl}`,
       };
     }
+    // The job's running build may be someone else's, so it is no stand-in
+    // for the watched queue item.
+    throw queueItemGoneError(queueUrl);
   }
 
   const jobUrl = normalizeOptionalJobUrl(options.jobUrl);
@@ -310,6 +313,14 @@ export async function requestCancellationForWatchTarget(options: {
   throw new CliError(
     "No running or queued build found for the current watch.",
     ["The build may have already completed."],
+    "NO_ACTIVE_BUILD",
+  );
+}
+
+function queueItemGoneError(queueUrl: string): CliError {
+  return new CliError(
+    `Queue item ${queueUrl} is no longer in the queue; nothing was cancelled.`,
+    ["The watch continues. Press c again once the build has started."],
     "NO_ACTIVE_BUILD",
   );
 }

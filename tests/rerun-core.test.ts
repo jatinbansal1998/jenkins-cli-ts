@@ -39,6 +39,9 @@ describe("rerun-core", () => {
     const getJobStatus = mock(async () => ({
       buildNumber: 42,
       buildUrl: `${JOB_URL}42/`,
+    }));
+    const getBuildStatus = mock(async () => ({
+      buildNumber: 42,
       parameters: [
         { name: "BRANCH", value: "release/42" },
         { name: "DEPLOY_ENV", value: "staging" },
@@ -49,6 +52,7 @@ describe("rerun-core", () => {
     }));
     const client = {
       getJobStatus,
+      getBuildStatus,
       triggerBuild,
     } as unknown as JenkinsClient;
 
@@ -77,6 +81,34 @@ describe("rerun-core", () => {
       BRANCH: "release/42",
       DEPLOY_ENV: "staging",
     });
+  });
+
+  test("rerunLastBuildForJob triggers nothing when the last build's parameters cannot be read", async () => {
+    // The job status leaves parameters out when its best-effort details
+    // read fails, which must not read as a build without parameters.
+    const getJobStatus = mock(async () => ({
+      buildNumber: 42,
+      buildUrl: `${JOB_URL}42/`,
+    }));
+    const getBuildStatus = mock(async () => {
+      throw new Error("Jenkins returned 500 for build details.");
+    });
+    const triggerBuild = mock(async () => ({}));
+    const client = {
+      getJobStatus,
+      getBuildStatus,
+      triggerBuild,
+    } as unknown as JenkinsClient;
+
+    await expect(
+      rerunLastBuildForJob({
+        client,
+        env: TEST_ENV,
+        jobUrl: JOB_URL,
+        jobLabel: "api",
+      }),
+    ).rejects.toThrow("Jenkins returned 500 for build details.");
+    expect(triggerBuild).not.toHaveBeenCalled();
   });
 
   test("rerunLastBuildForJob errors when the job has no previous build", async () => {

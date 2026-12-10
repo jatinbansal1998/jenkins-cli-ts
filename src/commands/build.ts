@@ -513,6 +513,10 @@ export async function runBuild(options: BuildOptions): Promise<BuildRunResult> {
             branch: tipParams.branch,
             defaultBranch: tipParams.defaultBranch,
             customParams: tipParams.customParams,
+            sensitiveParameterNames: rerunSensitiveNames(
+              preBuildSelection.sensitiveParameterNames,
+              params,
+            ),
             branchParam,
           });
           return "action_ok";
@@ -546,6 +550,10 @@ export async function runBuild(options: BuildOptions): Promise<BuildRunResult> {
             branch: tipParams.branch,
             defaultBranch: tipParams.defaultBranch,
             customParams: tipParams.customParams,
+            sensitiveParameterNames: rerunSensitiveNames(
+              preBuildSelection.sensitiveParameterNames,
+              rerun.params,
+            ),
             branchParam,
           });
           return "action_ok";
@@ -890,6 +898,23 @@ function resolveCancelTarget(activeBuild: {
   return {};
 }
 
+/**
+ * A rerun tip redacts what the selection marked sensitive and, since the last
+ * build's parameters may not be the selection's, any name that looks secret.
+ */
+function rerunSensitiveNames(
+  selectionNames: Set<string>,
+  params: Record<string, string>,
+): Set<string> {
+  const names = new Set(selectionNames);
+  for (const name of Object.keys(params)) {
+    if (isLikelySensitiveParameterName(name)) {
+      names.add(name);
+    }
+  }
+  return names;
+}
+
 function printNonInteractiveBuildTip(options: {
   scriptName: string;
   jobUrl: string;
@@ -929,7 +954,13 @@ function formatNonInteractiveBuildCommand(options: {
       parts.push("--without-params");
     }
   } else {
-    parts.push("--branch", shellEscape(trimmedBranch));
+    // A job may define its branch parameter as a password.
+    const renderedBranch = options.sensitiveParameterNames?.has(
+      options.branchParam,
+    )
+      ? "<redacted>"
+      : trimmedBranch;
+    parts.push("--branch", shellEscape(renderedBranch));
     if (options.branchParam && options.branchParam !== "BRANCH") {
       parts.push("--branch-param", shellEscape(options.branchParam));
     }

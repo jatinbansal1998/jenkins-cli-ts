@@ -26,38 +26,37 @@ pub mod watch_output;
 pub mod watch_utils;
 
 use crate::cli::args::{GlobalArgs, JobArgs};
-use crate::config::resolve::{EnvConfig, assert_protected_mutation_allowed};
 use crate::context::Context;
-use crate::error::{CliError, ErrorCode};
-use crate::flows::MenuAction;
+use crate::error::CliError;
+use crate::jenkins::models::TriggerBuildResult;
 use crate::session::{Session, is_interactive};
 
-/// The error for a prompt path not yet wired into a write command.
-pub fn not_ported(feature: &str) -> CliError {
-    CliError::new(
-        ErrorCode::UnexpectedError,
-        format!("'{feature}' is not ported to Rust yet."),
-        vec!["Pass --non-interactive with the needed flags.".to_string()],
-    )
+/// The build a menu's later actions follow: what a trigger returned, then
+/// whatever a watch or the history browser moved on to.
+#[derive(Debug, Clone, Default)]
+pub struct ActiveBuild {
+    pub build_url: Option<String>,
+    pub build_number: Option<i64>,
+    pub queue_url: Option<String>,
 }
 
-/// A menu action that runs a write command (build, rerun, cancel, wait,
-/// input) whose interactive wiring is a follow-up to PR 2c. Those commands
-/// refuse a protected profile before anything else, so that check runs here
-/// as it will there; then the not-ported error. Remove when that wiring
-/// lands (noted 2026-12-10).
-pub fn menu_action_not_ported(env: &EnvConfig, action: MenuAction) -> CliError {
-    let command = match action {
-        MenuAction::Watch => return not_ported("watch (it runs `wait`)"),
-        MenuAction::PendingInputs => return not_ported("pending inputs (it runs `input`)"),
-        MenuAction::Build => "build",
-        MenuAction::Cancel => "cancel",
-        MenuAction::Rerun | MenuAction::RerunLast => "rerun",
-        other => return not_ported(other.value()),
-    };
-    match assert_protected_mutation_allowed(env) {
-        Err(error) => error,
-        Ok(()) => not_ported(command),
+impl ActiveBuild {
+    pub fn triggered(result: &TriggerBuildResult) -> ActiveBuild {
+        ActiveBuild {
+            build_url: result.build_url.clone(),
+            build_number: result.build_number,
+            queue_url: result.queue_url.clone(),
+        }
+    }
+
+    /// The build once known, else its queue item, else the job.
+    pub fn target_flag(&self, job_url: &str) -> String {
+        let present = |url: &Option<String>| url.clone().filter(|url| !url.trim().is_empty());
+        match (present(&self.build_url), present(&self.queue_url)) {
+            (Some(url), _) => format!("--build-url={url}"),
+            (None, Some(url)) => format!("--queue-url={url}"),
+            (None, None) => format!("--job-url={job_url}"),
+        }
     }
 }
 

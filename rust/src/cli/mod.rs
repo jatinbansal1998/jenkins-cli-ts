@@ -179,9 +179,9 @@ async fn run_command(cli: &Cli, args: &[String], ctx: &Context) -> Result<u8, Cl
         Some(Command::Auth { command }) => {
             crate::commands::auth::run(ctx, &cli.global, command).await
         }
-        None => crate::commands::list::run(ctx, &cli.global, &cli.list).await,
+        None => return crate::commands::list::run(ctx, &cli.global, &cli.list).await,
         Some(Command::List(list)) => {
-            crate::commands::list::run(ctx, &cli.global, &list.options).await
+            return crate::commands::list::run(ctx, &cli.global, &list.options).await;
         }
         Some(Command::Status(status)) => {
             return crate::commands::status::run(ctx, &cli.global, status).await;

@@ -1,6 +1,7 @@
 //! `rerun`: trigger a job again with a build's recorded parameters. Ported
 //! from `src/commands/rerun.ts` and `rerun-core.ts`.
 
+use indexmap::IndexMap;
 use serde::Serialize;
 
 use super::{job_query, non_interactive, open_session};
@@ -15,7 +16,9 @@ use crate::jenkins::normalize::{extract_branch_from_params, to_param_record};
 use crate::jobs::state::{record_branch_selection, record_recent_job};
 use crate::output::{emit_json_success, print_ok};
 use crate::session::Session;
-use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
+use crate::targets::{
+    ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector, resolve_job_target,
+};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,8 +35,10 @@ struct RerunReceipt {
     target: JsonMutationTarget,
 }
 
-struct Rerun {
-    result: TriggerBuildResult,
+/// A triggered rerun and the build it copied.
+pub struct Rerun {
+    pub params: IndexMap<String, String>,
+    pub result: TriggerBuildResult,
     source_build_url: Option<String>,
     source_build_number: Option<i64>,
 }
@@ -44,6 +49,15 @@ pub async fn run(
     args: &BuildTargetArgs,
 ) -> Result<(), CliError> {
     let session = open_session(ctx, global, "rerun")?;
+    run_with(&session, global, args).await
+}
+
+/// `run` on an open session, as the interactive menus call it.
+pub async fn run_with(
+    session: &Session,
+    global: &GlobalArgs,
+    args: &BuildTargetArgs,
+) -> Result<(), CliError> {
     let selector = SelectorArgs {
         job: job_query(&args.job)?,
         job_url: args.job.job_url.clone(),
@@ -53,7 +67,7 @@ pub async fn run(
     };
     assert_protected_mutation_allowed(&session.env)?;
     let target =
-        resolve_build_selector(&session, &selector, non_interactive(global) || global.json).await?;
+        resolve_build_selector(session, &selector, non_interactive(global) || global.json).await?;
     let (rerun, job_label, job_url, source) = match target {
         ResolvedTarget::Queue { .. } => {
             return Err(CliError::usage(
@@ -71,7 +85,7 @@ pub async fn run(
             let source_url = status.build_url.clone().unwrap_or(build_url);
             let source_number = status.build_number.unwrap_or(build_number as i64);
             let rerun = trigger_with_recorded_params(
-                &session,
+                session,
                 &job_url,
                 &status,
                 Some(source_url),
@@ -97,7 +111,7 @@ pub async fn run(
                 .get_build_status(&last_failed.build_url)
                 .await?;
             let rerun = trigger_with_recorded_params(
-                &session,
+                session,
                 &target.job_url,
                 &status,
                 Some(last_failed.build_url),
@@ -124,6 +138,40 @@ pub async fn run(
     Ok(())
 }
 
+/// The menus' "Rerun last build": the job's last build, whatever its result.
+pub async fn run_rerun_last(session: &Session, job_url: &str) -> Result<(), CliError> {
+    assert_protected_mutation_allowed(&session.env)?;
+    let target = resolve_job_target(session, None, Some(job_url), false).await?;
+    let rerun = rerun_last_build(session, &target.job_url, &target.job_label).await?;
+    print_rerun_result(&target.job_label, &target.job_url, "last build", &rerun);
+    Ok(())
+}
+
+/// Triggers the job again with its last build's parameters.
+pub async fn rerun_last_build(
+    session: &Session,
+    job_url: &str,
+    job_label: &str,
+) -> Result<Rerun, CliError> {
+    let status = session.client.get_job_status(job_url).await?;
+    if status.build_number.is_none() && status.build_url.is_none() {
+        return Err(CliError::new(
+            ErrorCode::NoBuilds,
+            format!("No previous build found for {job_label}."),
+            vec!["Run a build first, then rerun once a previous build exists.".to_string()],
+        ));
+    }
+    let source_url = status.build_url.clone();
+    let source_number = status.build_number;
+    // The job status reads the build's details best effort; a failed read
+    // there would rerun with the job's defaults instead of what it recorded.
+    let recorded = match &source_url {
+        Some(url) => session.client.get_build_status(url).await?,
+        None => status,
+    };
+    trigger_with_recorded_params(session, job_url, &recorded, source_url, source_number).await
+}
+
 async fn trigger_with_recorded_params(
     session: &Session,
     job_url: &str,
@@ -145,13 +193,14 @@ async fn trigger_with_recorded_params(
         .await;
     }
     Ok(Rerun {
+        params,
         result,
         source_build_url,
         source_build_number,
     })
 }
 
-fn print_rerun_result(job_label: &str, job_url: &str, source: &str, rerun: &Rerun) {
+pub fn print_rerun_result(job_label: &str, job_url: &str, source: &str, rerun: &Rerun) {
     let reference = match (&rerun.source_build_number, &rerun.source_build_url) {
         (Some(number), _) => format!("{source} #{number}"),
         (None, Some(url)) => format!("{source} {url}"),

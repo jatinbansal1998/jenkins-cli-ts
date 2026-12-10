@@ -36,11 +36,16 @@ export async function rerunLastBuildForJob(
     );
   }
 
+  // The job status reads the build's details best effort; a failed read
+  // there would rerun with the job's defaults instead of what it recorded.
+  const recorded = status.buildUrl
+    ? await options.client.getBuildStatus(status.buildUrl)
+    : status;
   return await triggerBuildWithRecordedParams({
     client: options.client,
     env: options.env,
     jobUrl: options.jobUrl,
-    status,
+    status: recorded,
     sourceBuildUrl: status.buildUrl,
     sourceBuildNumber: status.buildNumber,
   });
