@@ -2,6 +2,7 @@
 //! picked jobs and a follow-up menu. Ported from `src/commands/status.ts`.
 //! `--watch` then runs `wait`.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use chrono::Utc;
@@ -101,9 +102,7 @@ pub async fn run_with(
     }
     if !non_interactive {
         let job_url = args.job.job_url.clone();
-        return run_interactive(ctx, session, global, job, job_url, watch, interval)
-            .await
-            .map(|()| 0);
+        return run_interactive(ctx, session, global, job, job_url, watch, interval).await;
     }
 
     let target = resolve_job_target(
@@ -179,7 +178,8 @@ async fn watch_build(
 }
 
 /// Picked jobs' statuses in pick order, then the follow-up menu for a
-/// single job, until the user stops checking jobs.
+/// single job, until the user stops checking jobs. Exits with the code the
+/// last failed build watched from "Build" set.
 async fn run_interactive(
     ctx: &Context,
     session: &Session,
@@ -189,7 +189,8 @@ async fn run_interactive(
     // `--watch`: wait on each shown job, as TS does.
     watch: bool,
     interval: Option<&str>,
-) -> Result<(), CliError> {
+) -> Result<u8, CliError> {
+    let exit_code = Cell::new(0);
     let mut job_url = match normalize_optional_job_url(job_url.as_deref()) {
         Some(url) => Some(normalize_controller_target_url(
             &url,
@@ -288,14 +289,17 @@ async fn run_interactive(
                 let shown = displayed_build_urls
                     .get(&target.job_url)
                     .map(String::as_str);
-                let result =
-                    run_menu_action(ctx, session, global, action, target, shown, interval).await;
+                let result = if action == MenuAction::Build {
+                    build::run_from_menu(ctx, session, global, &target.job_url, &exit_code).await
+                } else {
+                    run_menu_action(ctx, session, global, action, target, shown, interval).await
+                };
                 menu_action_result(ctx, result)
             },
         )
         .await?;
         if terminal != Terminal::Repeat {
-            return Ok(());
+            return Ok(exit_code.get());
         }
         job_url = None;
         job_query.clear();
@@ -343,9 +347,6 @@ async fn run_menu_action(
             rerun::run_with(session, global, &command_args(&[job_url])).await?;
         }
         MenuAction::RerunLast => rerun::run_rerun_last(session, &target.job_url).await?,
-        MenuAction::Build => {
-            return build::run_from_menu(ctx, session, global, &target.job_url).await;
-        }
         _ => return Ok(ActionEffect::Error),
     }
     Ok(ActionEffect::Ok)

@@ -2,6 +2,7 @@
 //! `src/commands/build.ts`: interactively, the job picker, branch and
 //! parameter prompts, the watch question and the follow-up menu.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -104,13 +105,6 @@ struct InteractiveBuild {
     return_to_caller: bool,
 }
 
-struct InteractiveOutcome {
-    /// The exit code a watched build's result set.
-    code: u8,
-    /// A follow-up action failed, so the calling menu goes back to its start.
-    root_requested: bool,
-}
-
 /// A finished watch: the result and the build it was for.
 struct Watched {
     result: String,
@@ -166,7 +160,8 @@ pub async fn run(
     let interval_ms = parse_watch_interval_ms(args.interval.interval.as_deref())?;
     let watch = flag(args.watch, args.no_watch);
     if !non_interactive {
-        let outcome = run_interactive(
+        let exit_code = Cell::new(0);
+        run_interactive(
             ctx,
             &session,
             global,
@@ -180,9 +175,10 @@ pub async fn run(
                 interval_ms,
                 return_to_caller: false,
             },
+            &exit_code,
         )
         .await?;
-        return Ok(outcome.code);
+        return Ok(exit_code.get());
     }
     let request = BuildRequest {
         job,
@@ -203,16 +199,19 @@ pub async fn run(
 }
 
 /// The menus' "Build": the interactive build of one job, then control goes
-/// back to the menu. `Root` sends that menu back to its start.
+/// back to the menu. `Root` sends that menu back to its start. A failed
+/// watched build sets `exit_code`, which the menu's command exits with, as
+/// TS's `process.exitCode` outlived the return to the menu.
 pub async fn run_from_menu(
     ctx: &Context,
     session: &Session,
     global: &GlobalArgs,
     job_url: &str,
+    exit_code: &Cell<u8>,
 ) -> Result<ActionEffect, CliError> {
     assert_protected_mutation_allowed(&session.env)?;
     let branch_param = normalize_branch_param(&session.env.branch_param_default)?;
-    let outcome = run_interactive(
+    let root_requested = run_interactive(
         ctx,
         session,
         global,
@@ -226,9 +225,10 @@ pub async fn run_from_menu(
             interval_ms: None,
             return_to_caller: true,
         },
+        exit_code,
     )
     .await?;
-    Ok(if outcome.root_requested {
+    Ok(if root_requested {
         ActionEffect::Root
     } else {
         ActionEffect::Ok
@@ -587,22 +587,19 @@ async fn finish_watch(ctx: &Context, display: &str, watched: &Watched) -> Option
 }
 
 /// Pick the job and its parameters, trigger, optionally watch, then the
-/// follow-up menu, until the user stops triggering builds.
+/// follow-up menu, until the user stops triggering builds. Each failed
+/// watched build sets `exit_code`. Returns whether the calling menu goes
+/// back to its start.
 async fn run_interactive(
     ctx: &Context,
     session: &Session,
     global: &GlobalArgs,
     mut request: InteractiveBuild,
-) -> Result<InteractiveOutcome, CliError> {
-    let mut code = 0;
+    exit_code: &Cell<u8>,
+) -> Result<bool, CliError> {
     loop {
         let selection = match resolve_interactive_build_selection(session, &request).await {
-            Err(error) if error.code == ErrorCode::OperationCancelled => {
-                return Ok(InteractiveOutcome {
-                    code,
-                    root_requested: false,
-                });
-            }
+            Err(error) if error.code == ErrorCode::OperationCancelled => return Ok(false),
             selection => selection?,
         };
         let job_url = selection.job_url.clone();
@@ -651,7 +648,7 @@ async fn run_interactive(
             let watched =
                 watch_build_status(ctx, session, &display, start, ctx.stdout_is_tty).await?;
             if let Some(failed) = finish_watch(ctx, &display, &watched).await {
-                code = failed;
+                exit_code.set(failed);
             }
         }
 
@@ -683,7 +680,7 @@ async fn run_interactive(
                         Ok(watched) if watched.cancelled => ActionEffect::WatchCancelled,
                         Ok(watched) => {
                             if let Some(failed) = finish_watch(ctx, &display, &watched).await {
-                                code = failed;
+                                exit_code.set(failed);
                             }
                             ActionEffect::Ok
                         }
@@ -711,18 +708,8 @@ async fn run_interactive(
                     ..request
                 };
             }
-            Terminal::ReturnToCallerRoot => {
-                return Ok(InteractiveOutcome {
-                    code,
-                    root_requested: true,
-                });
-            }
-            _ => {
-                return Ok(InteractiveOutcome {
-                    code,
-                    root_requested: false,
-                });
-            }
+            Terminal::ReturnToCallerRoot => return Ok(true),
+            _ => return Ok(false),
         }
     }
 }
