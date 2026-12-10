@@ -4,6 +4,8 @@
 
 use std::path::PathBuf;
 
+use crate::secret::Secret;
+
 /// The operating systems the CLI ships for. Path rules differ per OS, and
 /// tests exercise every OS's rules on any host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +33,7 @@ impl Platform {
 pub struct EnvSnapshot {
     pub jenkins_url: Option<String>,
     pub jenkins_user: Option<String>,
-    pub jenkins_api_token: Option<String>,
+    pub jenkins_api_token: Option<Secret>,
     pub jenkins_branch_param: Option<String>,
     pub jenkins_use_crumb: Option<String>,
     pub jenkins_timeout_ms: Option<String>,
@@ -60,7 +62,7 @@ impl EnvSnapshot {
         EnvSnapshot {
             jenkins_url: var("JENKINS_URL"),
             jenkins_user: var("JENKINS_USER"),
-            jenkins_api_token: var("JENKINS_API_TOKEN"),
+            jenkins_api_token: var("JENKINS_API_TOKEN").map(Secret::from),
             jenkins_branch_param: var("JENKINS_BRANCH_PARAM"),
             jenkins_use_crumb: var("JENKINS_USE_CRUMB"),
             jenkins_timeout_ms: var("JENKINS_TIMEOUT_MS"),

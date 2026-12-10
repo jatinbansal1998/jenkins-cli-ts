@@ -1,0 +1,13 @@
+{
+  "profiles": {
+    "b": { "jenkinsUrl": "https://b", "jenkinsUser": "u", "jenkinsApiToken": "t" },
+    "10": { "jenkinsUrl": "https://10", "jenkinsUser": "u", "jenkinsApiToken": "t" },
+    " 2": { "jenkinsUrl": "https://space-2", "jenkinsUser": "u", "jenkinsApiToken": "t" },
+    "2": { "jenkinsUrl": "https://2", "jenkinsUser": "u", "jenkinsApiToken": "t" },
+    "01": { "jenkinsUrl": "https://01", "jenkinsUser": "u", "jenkinsApiToken": "t" },
+    "4294967295": { "jenkinsUrl": "https://max", "jenkinsUser": "u", "jenkinsApiToken": "t" },
+    "a": { "jenkinsUrl": "https://a", "jenkinsUser": "u", "jenkinsApiToken": "t" },
+    "\u0085nel": { "jenkinsUrl": "https://nel", "jenkinsUser": "u", "jenkinsApiToken": "t" },
+    "\ufeffbom": { "jenkinsUrl": "https://bom", "jenkinsUser": "u", "jenkinsApiToken": "t" }
+  }
+}

@@ -91,3 +91,24 @@ fn catalog_covers_every_visible_command() {
         help_catalog(&context()).commands.len()
     );
 }
+
+/// cliui gives some columns zero width on a terminal this narrow; TS still
+/// prints, so Rust must not divide by that width.
+#[test]
+fn help_on_a_narrow_terminal_matches_typescript() {
+    for columns in [8, 9] {
+        let path = format!(
+            "{}/tests/fixtures/ts-golden/help-status-{columns}-columns.txt",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let ctx = HelpContext {
+            width: columns,
+            ..context()
+        };
+        assert_eq!(
+            format!("{}\n", render_help(&["status"], &ctx)),
+            std::fs::read_to_string(path).unwrap(),
+            "{columns} columns"
+        );
+    }
+}

@@ -32,6 +32,8 @@ pub struct StartupFlags {
     pub full: bool,
     pub help: bool,
     pub version: bool,
+    /// The last positional before any `--` is `help` (`status help`).
+    pub trailing_help: bool,
     /// `--no-color` (or `--color=false`) was the last word on color.
     pub no_color: bool,
 }
@@ -49,6 +51,7 @@ impl StartupFlags {
                 continue;
             }
             if token == "--" {
+                flags.trailing_help = flags.positionals.last().is_some_and(|last| last == "help");
                 rest = true;
                 continue;
             }
@@ -68,17 +71,37 @@ impl StartupFlags {
                 }
                 continue;
             }
-            let shorts: Vec<char> = token[1..].chars().collect();
+            // `-v=false`: the value belongs to the last letter.
+            let (letters, inline) = match token[1..].split_once('=') {
+                Some((letters, value)) => (letters, Some(value)),
+                None => (&token[1..], None),
+            };
+            let shorts: Vec<char> = letters.chars().collect();
             for (position, short) in shorts.iter().enumerate() {
                 let name = short.to_string();
+                let last = position == shorts.len() - 1;
                 if BOOLEANS.contains(&name.as_str()) {
-                    flags.set(&name, true, false);
-                } else if position == shorts.len() - 1
+                    let value = match inline {
+                        Some(value) if last => Some(value),
+                        None if last => {
+                            let next = args.get(index).map(String::as_str);
+                            let value = next.filter(|next| *next == "true" || *next == "false");
+                            index += usize::from(value.is_some());
+                            value
+                        }
+                        _ => None,
+                    };
+                    flags.set(&name, value != Some("false"), value == Some("false"));
+                } else if last
+                    && inline.is_none()
                     && args.get(index).is_some_and(|next| !is_flag(next))
                 {
                     index += 1;
                 }
             }
+        }
+        if !rest {
+            flags.trailing_help = flags.positionals.last().is_some_and(|last| last == "help");
         }
         flags
     }
@@ -136,5 +159,20 @@ mod tests {
     fn short_version_flag_counts() {
         assert!(scan(&["-v"]).version);
         assert!(!scan(&["-x", "v"]).version);
+        assert!(scan(&["-v", "true"]).version);
+        assert!(!scan(&["-v", "false", "--bogus"]).version);
+        assert!(!scan(&["-v=false"]).version);
+        assert_eq!(scan(&["-v", "false", "list"]).positionals, ["list"]);
+    }
+
+    #[test]
+    fn a_trailing_help_word_before_any_dashdash_asks_for_help() {
+        assert!(scan(&["status", "help"]).trailing_help);
+        assert!(scan(&["status", "a", "help", "--json"]).trailing_help);
+        assert!(scan(&["status", "help", "--", "x"]).trailing_help);
+        assert!(!scan(&["status", "--", "help"]).trailing_help);
+        assert!(!scan(&["status", "help", "job"]).trailing_help);
+        assert!(!scan(&["status", "--profile", "help"]).trailing_help);
+        assert!(!scan(&["list", "--bogus", "help"]).trailing_help);
     }
 }

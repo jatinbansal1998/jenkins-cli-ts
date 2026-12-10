@@ -12,6 +12,8 @@
 
 use clap::Args;
 
+use crate::secret::Secret;
+
 /// `Some(true)` for `--x`, `Some(false)` for `--no-x`, `None` for neither.
 /// `overrides_with` already cleared the earlier of the two.
 pub fn flag(on: bool, off: bool) -> Option<bool> {
@@ -27,7 +29,9 @@ pub fn flag(on: bool, off: bool) -> Option<bool> {
 /// yargs `type: "number"` coerces with `Number()`, so a non-number becomes NaN
 /// and the command reports it ("Invalid --limit value.") instead of the parser.
 pub fn yargs_number(value: &str) -> Result<f64, std::convert::Infallible> {
-    Ok(value.trim().parse::<f64>().unwrap_or(f64::NAN))
+    Ok(crate::util::js_trim(value)
+        .parse::<f64>()
+        .unwrap_or(f64::NAN))
 }
 
 pub const JSON_HELP: &str = "Output a single JSON document (implies non-interactive)";
@@ -134,7 +138,7 @@ pub struct GlobalArgs {
         alias = "apiToken",
         help = "One-off Jenkins API token override for this command"
     )]
-    pub token: Option<String>,
+    pub token: Option<Secret>,
 
     #[arg(long, global = true, alias = "folderDepth", value_parser = yargs_number, help = "Folder traversal depth for job discovery (default: 3, from config)")]
     pub folder_depth: Option<f64>,

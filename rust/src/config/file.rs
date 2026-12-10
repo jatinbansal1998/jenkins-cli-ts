@@ -10,7 +10,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::error::{CliError, ErrorCode};
-use crate::util::{normalize_optional_string, parse_boolean_flag};
+use crate::secret::Secret;
+use crate::util::{js_trim, normalize_optional_string, parse_boolean_flag};
 
 pub const DEFAULT_PROFILE_NAME: &str = "default";
 const CONFIG_VERSION: u8 = 2;
@@ -32,7 +33,7 @@ pub enum TokenStorage {
 pub struct ProfileConfig {
     pub jenkins_url: String,
     pub jenkins_user: String,
-    pub jenkins_api_token: String,
+    pub jenkins_api_token: Secret,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch_param: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,7 +101,7 @@ pub struct LoadedConfig {
 }
 
 pub fn normalize_profile_name(name: &str) -> String {
-    name.trim().to_string()
+    js_trim(name).to_string()
 }
 
 /// `Ok(None)` when the file does not exist.
@@ -227,8 +228,10 @@ fn parse_profiles(
             )],
         ));
     };
+    let mut raw_entries: Vec<(&String, &Value)> = raw_profiles.iter().collect();
+    raw_entries.sort_by_key(|(name, _)| js_key_rank(name));
     let mut profiles = IndexMap::new();
-    for (raw_name, raw_profile) in raw_profiles {
+    for (raw_name, raw_profile) in raw_entries {
         let name = normalize_profile_name(raw_name);
         if name.is_empty() {
             continue;
@@ -237,7 +240,20 @@ fn parse_profiles(
             profiles.insert(name, profile);
         }
     }
+    profiles.sort_by_cached_key(|name, _| js_key_rank(name));
     Ok(profiles)
+}
+
+/// A JS object lists integer-like keys ("2", "10") first, ascending, then the
+/// rest in insertion order. TS reads and builds the profiles as objects, so
+/// this order decides which profile is first, and so the default. Both sorts
+/// that use it are stable, which keeps the insertion order of the rest.
+fn js_key_rank(key: &str) -> (bool, u32) {
+    // An array index: the canonical decimal form of a u32 below 2^32 - 1.
+    match key.parse::<u32>() {
+        Ok(index) if index != u32::MAX && index.to_string() == key => (false, index),
+        _ => (true, 0),
+    }
 }
 
 fn pick_string(record: &Map<String, Value>, keys: &[&str]) -> Option<String> {
@@ -269,7 +285,8 @@ fn parse_profile_record(raw: &Value) -> Option<ProfileConfig> {
     let jenkins_api_token = pick_string(
         record,
         &["jenkinsApiToken", "apiToken", "JENKINS_API_TOKEN"],
-    )?;
+    )?
+    .into();
     Some(ProfileConfig {
         jenkins_url,
         jenkins_user,
@@ -304,9 +321,9 @@ fn normalize_config_for_write(config: &JenkinsConfig) -> JenkinsConfig {
         profiles.insert(
             name,
             ProfileConfig {
-                jenkins_url: profile.jenkins_url.trim().to_string(),
-                jenkins_user: profile.jenkins_user.trim().to_string(),
-                jenkins_api_token: profile.jenkins_api_token.trim().to_string(),
+                jenkins_url: js_trim(&profile.jenkins_url).to_string(),
+                jenkins_user: js_trim(&profile.jenkins_user).to_string(),
+                jenkins_api_token: js_trim(profile.jenkins_api_token.expose()).into(),
                 branch_param: normalize_optional_string(profile.branch_param.as_deref()),
                 folder_depth: profile.folder_depth.filter(|depth| *depth >= 1),
                 ..profile.clone()
@@ -399,6 +416,33 @@ mod tests {
         include_str!("../../tests/fixtures/ts-golden/config/legacy-flat.migrated.json");
 
     #[test]
+    fn profiles_are_read_in_typescript_object_order() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Resolved {
+            profiles: Vec<(String, String)>,
+            default_profile: String,
+        }
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/ts-golden/config/profile-order.json");
+        let expected: Resolved = serde_json::from_str(include_str!(
+            "../../tests/fixtures/ts-golden/config/profile-order.resolved.json"
+        ))
+        .unwrap();
+        let config = read_config(&input).unwrap().unwrap().config;
+        let profiles: Vec<(String, String)> = config
+            .profiles
+            .iter()
+            .map(|(name, profile)| (name.clone(), profile.jenkins_url.clone()))
+            .collect();
+        assert_eq!(profiles, expected.profiles);
+        assert_eq!(
+            config.default_profile_name(),
+            Some(expected.default_profile)
+        );
+    }
+
+    #[test]
     fn legacy_flat_file_migrates_to_the_ts_output() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(super::super::paths::CONFIG_FILE_NAME);
@@ -448,7 +492,7 @@ mod tests {
         assert_eq!(config.debug, Some(false));
         let zeta = &config.profiles["zeta"];
         assert_eq!(zeta.token_storage, Some(TokenStorage::Keychain));
-        assert_eq!(zeta.jenkins_api_token, KEYCHAIN_TOKEN_SENTINEL);
+        assert_eq!(zeta.jenkins_api_token.expose(), KEYCHAIN_TOKEN_SENTINEL);
         assert!(zeta.protected);
         let alpha = &config.profiles["alpha"];
         assert_eq!(alpha.use_crumb, None, "a non-boolean useCrumb is ignored");

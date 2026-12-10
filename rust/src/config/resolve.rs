@@ -11,10 +11,11 @@ use super::file::{
     JenkinsConfig, LoadedConfig, ProfileConfig, TokenStorage, migrate_legacy_config_if_needed,
 };
 use super::paths::Paths;
-use crate::auth::keychain::{Keychain, account_for};
+use crate::auth::keychain::{Keychain, KeychainError, account_for};
 use crate::error::{CliError, ErrorCode};
+use crate::secret::Secret;
 use crate::util::{
-    normalize_optional_string, normalize_url, parse_boolean_flag, parse_duration_ms,
+    js_trim, normalize_optional_string, normalize_url, parse_boolean_flag, parse_duration_ms,
 };
 
 const DEFAULT_BRANCH_PARAM: &str = "BRANCH";
@@ -27,7 +28,7 @@ pub struct LoadEnvOptions {
     pub profile: Option<String>,
     pub url: Option<String>,
     pub user: Option<String>,
-    pub api_token: Option<String>,
+    pub api_token: Option<Secret>,
     pub confirm_protected: bool,
     pub timeout: Option<String>,
     pub retries: Option<String>,
@@ -39,7 +40,7 @@ pub struct EnvConfig {
     pub jenkins_url: String,
     pub jenkins_user: String,
     /// The sentinel when `token_storage` is keychain; see `resolve_api_token`.
-    pub jenkins_api_token: String,
+    pub jenkins_api_token: Secret,
     pub profile_name: Option<String>,
     pub branch_param_default: String,
     pub use_crumb: bool,
@@ -76,7 +77,7 @@ pub fn load_env(
 ) -> Result<EnvConfig, CliError> {
     let cli_url = normalize_optional_string(options.url.as_deref());
     let cli_user = normalize_optional_string(options.user.as_deref());
-    let cli_token = normalize_optional_string(options.api_token.as_deref());
+    let cli_token = normalize_optional_string(options.api_token.as_ref().map(Secret::expose));
     let requested_profile = normalize_optional_string(options.profile.as_deref());
     let confirm_protected = options.confirm_protected;
 
@@ -105,7 +106,7 @@ pub fn load_env(
             protected_profile_name: find_protected_profile_for_url(config.as_ref(), &direct_url),
             jenkins_url: direct_url,
             jenkins_user: user,
-            jenkins_api_token: token,
+            jenkins_api_token: token.into(),
             profile_name: None,
             branch_param_default: resolve_branch_param_default(env, None),
             use_crumb: parse_boolean_flag(env.jenkins_use_crumb.as_deref()).unwrap_or(true),
@@ -149,8 +150,8 @@ pub fn load_env(
     }
 
     let config_file = paths.config_file().display().to_string();
-    let required = |raw: &Option<String>, key: &str, what: &str| -> Result<String, CliError> {
-        match raw.as_deref().map(str::trim) {
+    let required = |raw: Option<&str>, key: &str, what: &str| -> Result<String, CliError> {
+        match raw.map(js_trim) {
             Some(value) if !value.is_empty() => Ok(value.to_string()),
             _ => Err(CliError::new(
                 ErrorCode::CredentialsMissing,
@@ -163,17 +164,17 @@ pub fn load_env(
         }
     };
     let url = required(
-        &env.jenkins_url,
+        env.jenkins_url.as_deref(),
         "JENKINS_URL",
         "your Jenkins base URL (e.g., https://jenkins.example.com)",
     )?;
     let user = required(
-        &env.jenkins_user,
+        env.jenkins_user.as_deref(),
         "JENKINS_USER",
         "your Jenkins username or service account",
     )?;
     let token = required(
-        &env.jenkins_api_token,
+        env.jenkins_api_token.as_ref().map(Secret::expose),
         "JENKINS_API_TOKEN",
         "your Jenkins API token",
     )?;
@@ -183,7 +184,7 @@ pub fn load_env(
     Ok(EnvConfig {
         jenkins_url,
         jenkins_user: user,
-        jenkins_api_token: token,
+        jenkins_api_token: token.into(),
         profile_name: None,
         branch_param_default: resolve_branch_param_default(env, None),
         use_crumb: parse_boolean_flag(env.jenkins_use_crumb.as_deref()).unwrap_or(true),
@@ -201,19 +202,26 @@ pub fn load_env(
 /// served from the cache never unlock the keychain.
 pub fn resolve_api_token(env: &EnvConfig, keychain: &Keychain) -> Result<String, CliError> {
     if env.token_storage != Some(TokenStorage::Keychain) {
-        return Ok(env.jenkins_api_token.clone());
+        return Ok(env.jenkins_api_token.expose().to_string());
     }
     let profile = env.profile_name.clone().unwrap_or_default();
     let account = account_for(&profile, &env.jenkins_url)?;
+    token_from_keychain(keychain.get_token(&account), keychain.label(), &profile)
+}
+
+/// The keychain's answer as a token, or the auth error with re-login hints.
+fn token_from_keychain(
+    read: Result<Option<String>, KeychainError>,
+    label: &str,
+    profile: &str,
+) -> Result<String, CliError> {
     let relogin = format!("jenkins-cli auth login --profile {profile}");
-    match keychain.get_token(&account) {
-        Ok(Some(token)) => Ok(token),
-        Ok(None) => Err(CliError::new(
+    match read {
+        // 1.x tested the token for truthiness, so an empty one is missing too.
+        Ok(Some(token)) if !token.is_empty() => Ok(token),
+        Ok(_) => Err(CliError::new(
             ErrorCode::JenkinsAuthError,
-            format!(
-                "No Jenkins API token found in the {} for profile \"{profile}\".",
-                keychain.label()
-            ),
+            format!("No Jenkins API token found in the {label} for profile \"{profile}\"."),
             vec![
                 format!("Run `{relogin}` to store the token again."),
                 format!("Or run `{relogin} --no-keychain` to store it in the config file."),
@@ -221,10 +229,7 @@ pub fn resolve_api_token(env: &EnvConfig, keychain: &Keychain) -> Result<String,
         )),
         Err(detail) => Err(CliError::new(
             ErrorCode::JenkinsAuthError,
-            format!(
-                "Unable to read the Jenkins API token from the {}.",
-                keychain.label()
-            ),
+            format!("Unable to read the Jenkins API token from the {label}."),
             vec![
                 detail.0,
                 "Ensure your login keychain / keyring is unlocked and accessible.".to_string(),
@@ -339,7 +344,7 @@ fn parse_timeout_ms(value: &str, label: &str) -> Result<u64, CliError> {
 }
 
 fn parse_retries(value: &str, label: &str) -> Result<u64, CliError> {
-    let trimmed = value.trim();
+    let trimmed = js_trim(value);
     let invalid = || {
         CliError::usage(
             format!("Invalid {label} value \"{value}\"."),
@@ -417,7 +422,7 @@ mod tests {
         EnvSnapshot {
             jenkins_url: Some("https://env.example.com".to_string()),
             jenkins_user: Some("e".to_string()),
-            jenkins_api_token: Some("et".to_string()),
+            jenkins_api_token: Some("et".into()),
             ..EnvSnapshot::default()
         }
     }
@@ -429,7 +434,7 @@ mod tests {
         let one_off = LoadEnvOptions {
             url: Some("https://flag.example.com/".to_string()),
             user: Some("f".to_string()),
-            api_token: Some("ft".to_string()),
+            api_token: Some("ft".into()),
             ..LoadEnvOptions::default()
         };
         let pick_prod = LoadEnvOptions {
@@ -493,7 +498,7 @@ mod tests {
         let options = LoadEnvOptions {
             url: Some("https://PROD.example.com/".to_string()),
             user: Some("f".to_string()),
-            api_token: Some("ft".to_string()),
+            api_token: Some("ft".into()),
             ..LoadEnvOptions::default()
         };
         let env = load(&fixture, &options, &EnvSnapshot::default()).unwrap();
@@ -601,7 +606,7 @@ mod tests {
         let env = EnvConfig {
             jenkins_url: "https://ci.example.com".to_string(),
             jenkins_user: "u".to_string(),
-            jenkins_api_token: "@keychain".to_string(),
+            jenkins_api_token: "@keychain".into(),
             profile_name: Some("work".to_string()),
             branch_param_default: "BRANCH".to_string(),
             use_crumb: true,
@@ -627,6 +632,20 @@ mod tests {
         assert_eq!(
             resolve_api_token(&plaintext, &Keychain::disabled()).unwrap(),
             "@keychain"
+        );
+    }
+
+    #[test]
+    fn an_empty_keychain_token_is_reported_as_missing() {
+        let error =
+            token_from_keychain(Ok(Some(String::new())), "macOS Keychain", "work").unwrap_err();
+        assert_eq!(
+            error.message,
+            "No Jenkins API token found in the macOS Keychain for profile \"work\"."
+        );
+        assert_eq!(
+            token_from_keychain(Ok(Some("t".to_string())), "macOS Keychain", "work"),
+            Ok("t".to_string())
         );
     }
 }

@@ -316,8 +316,10 @@ fn wrap_line(text: &str, columns: i64) -> String {
         let length = width_of(word);
         if length > columns {
             let remaining = columns - row_length;
-            let breaks_this_line = 1 + (length - remaining - 1).div_euclid(columns);
-            let breaks_next_line = (length - 1).div_euclid(columns);
+            // JS division: a narrow column (cliui passes 0 on an 8-column
+            // terminal) gives Infinity or NaN here instead of a panic.
+            let breaks_this_line = 1.0 + js_floor_div(length - remaining - 1, columns);
+            let breaks_next_line = js_floor_div(length - 1, columns);
             if breaks_next_line < breaks_this_line {
                 rows.push(String::new());
             }
@@ -334,6 +336,10 @@ fn wrap_line(text: &str, columns: i64) -> String {
         .map(|row| trim_spaces_right(row))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn js_floor_div(dividend: i64, divisor: i64) -> f64 {
+    (dividend as f64 / divisor as f64).floor()
 }
 
 /// Splits a word longer than a row across rows, filling the current row first.
@@ -390,6 +396,13 @@ mod tests {
         assert_eq!(wrap("abcdefghij", 4), "abcd\nefgh\nij");
         assert_eq!(wrap("x abcdefghij", 4), "x ab\ncdef\nghij");
         assert_eq!(wrap("", 4), "");
+    }
+
+    #[test]
+    fn wrap_at_zero_or_negative_width_puts_each_character_on_a_row() {
+        assert_eq!(wrap("abc", 0), "\na\nb\nc");
+        assert_eq!(wrap("ab cd", 0), "\na\nb\nc\nd");
+        assert_eq!(wrap("abc", -2), "\na\nb\nc");
     }
 
     #[test]

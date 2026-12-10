@@ -150,5 +150,5 @@ CLI in `src/` stays the released product until then.
 - Output goes through `rust/src/output.rs` only; clippy rejects `println!`,
   `eprintln!`, `io::stdout()` and `io::stderr()` anywhere else.
 - `rust/tests/fixtures/ts-golden/` holds output captured from the TS CLI by
-  `capture.sh`. Help text and `help --json` must match it exactly; recapture
-  when a TS help string changes.
+  `capture.sh`, which runs on Linux only. Help text and `help --json` must
+  match it exactly; recapture when a TS help string changes.

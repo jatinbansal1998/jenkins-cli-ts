@@ -7,6 +7,7 @@ use super::args::{
     BuildArg, BuildUrlArg, GlobalArgs, IntervalArg, JobArgs, JsonArg, QueueUrlArg, yargs_number,
 };
 use super::help::{BUILD_METADATA_HELP, REPLAY_HELP};
+use crate::secret::Secret;
 
 #[derive(Parser, Debug, Clone, PartialEq)]
 #[command(
@@ -134,7 +135,7 @@ pub struct LoginArgs {
         alias = "apiToken",
         help = "Jenkins API token"
     )]
-    pub token: Option<String>,
+    pub token: Option<Secret>,
     #[arg(
         long,
         alias = "branchParam",

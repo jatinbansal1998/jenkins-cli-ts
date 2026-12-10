@@ -1,0 +1,37 @@
+{
+  "profiles": [
+    [
+      "2",
+      "https://space-2"
+    ],
+    [
+      "10",
+      "https://10"
+    ],
+    [
+      "b",
+      "https://b"
+    ],
+    [
+      "01",
+      "https://01"
+    ],
+    [
+      "4294967295",
+      "https://max"
+    ],
+    [
+      "a",
+      "https://a"
+    ],
+    [
+      "nel",
+      "https://nel"
+    ],
+    [
+      "bom",
+      "https://bom"
+    ]
+  ],
+  "defaultProfile": "2"
+}

@@ -8,4 +8,5 @@ pub mod context;
 pub mod error;
 pub mod logger;
 pub mod output;
+pub mod secret;
 pub mod util;

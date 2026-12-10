@@ -18,6 +18,7 @@ use crate::output::{self, JsonErrorBody, JsonLogEvent};
 use commands::Cli;
 use help::{HelpContext, command_path_supports_json, help_catalog, render_full_help, render_help};
 use startup::StartupFlags;
+use usage::ArgScan;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -92,8 +93,9 @@ async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Resu
     {
         return Err(error);
     }
-    // yargs answers --help and --version before it validates anything else.
-    if startup.help || is_help_command {
+    // yargs answers --help and --version before it validates anything else,
+    // and reads a trailing `help` word as --help.
+    if startup.help || startup.trailing_help || is_help_command {
         let path = help_path(&startup.positionals);
         output::write_stdout_always(&format!("{}\n", render_help(&path, &help_ctx)));
         return Ok(());
@@ -104,12 +106,13 @@ async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Resu
     }
 
     let root = Cli::command();
-    let argv = std::iter::once("jenkins-cli".to_string()).chain(args.iter().cloned());
+    let scan = ArgScan::scan(&root, args);
+    let argv = std::iter::once("jenkins-cli".to_string()).chain(scan.normalized.iter().cloned());
     let cli = root
         .clone()
         .try_get_matches_from(argv)
         .and_then(|matches| Cli::from_arg_matches(&matches))
-        .map_err(|error| usage::usage_error(&error, &root, args))?;
+        .map_err(|error| usage::usage_error(&error, &root, &scan))?;
 
     let debug = match cli.global.debug() {
         Some(debug) => debug,

@@ -47,14 +47,19 @@ pub fn terminal_columns() -> Option<usize> {
 }
 
 /// A closed pipe (`jenkins-cli list | head`) is a normal way for a reader to
-/// stop, so it ends the process with success, as the TS CLI does.
+/// stop, so it ends the process with success, as the TS CLI does. Any other
+/// failure (a full disk) lost output the caller expected, so it exits 1, as
+/// TS rethrows it as an unexpected error.
 fn write_or_exit(mut sink: impl Write, text: &str) {
-    let result = sink.write_all(text.as_bytes()).and_then(|()| sink.flush());
-    if let Err(error) = result
-        && error.kind() == io::ErrorKind::BrokenPipe
-    {
+    let Err(error) = sink.write_all(text.as_bytes()).and_then(|()| sink.flush()) else {
+        return;
+    };
+    if error.kind() == io::ErrorKind::BrokenPipe {
         std::process::exit(0);
     }
+    // Best effort: stderr may be the stream that failed.
+    let _ = writeln!(io::stderr(), "ERROR: Could not write output: {error}");
+    std::process::exit(i32::from(ErrorCode::UnexpectedError.exit_code()));
 }
 
 /// Writes raw command output to stdout unless `--quiet` is set.

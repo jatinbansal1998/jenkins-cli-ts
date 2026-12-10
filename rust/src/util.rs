@@ -3,9 +3,16 @@
 
 use crate::error::{CliError, ErrorCode};
 
+/// `String.prototype.trim`. Rust's `trim` differs on two characters: it
+/// strips U+0085, which JS keeps, and keeps U+FEFF, which JS strips. Profile
+/// names go into keychain account names, so the difference would lose 1.x tokens.
+pub fn js_trim(value: &str) -> &str {
+    value.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+}
+
 /// Trimmed value, or `None` when missing or blank.
 pub fn normalize_optional_string(value: Option<&str>) -> Option<String> {
-    let trimmed = value?.trim();
+    let trimmed = js_trim(value?);
     if trimmed.is_empty() {
         None
     } else {
@@ -25,7 +32,7 @@ pub fn parse_boolean_flag(value: Option<&str>) -> Option<bool> {
 /// Parses `500ms`, `30s`, `5m`, `1h`; a bare number is milliseconds. `label`
 /// names the source in errors, e.g. `--timeout` or `JENKINS_TIMEOUT_MS`.
 pub fn parse_duration_ms(input: &str, label: &str) -> Result<u64, CliError> {
-    let value = input.trim();
+    let value = js_trim(input);
     if value.is_empty() {
         return Err(CliError::usage(
             format!("Missing {label}."),
@@ -64,7 +71,7 @@ pub fn parse_duration_ms(input: &str, label: &str) -> Result<u64, CliError> {
 /// (the `url` crate follows the same standard as JS `URL`), then trailing
 /// slashes removed.
 pub fn normalize_url(raw_url: &str) -> Result<String, CliError> {
-    let parsed = url::Url::parse(raw_url.trim()).map_err(|_| {
+    let parsed = url::Url::parse(js_trim(raw_url)).map_err(|_| {
         CliError::new(
             ErrorCode::ConfigInvalid,
             "Invalid JENKINS_URL.",

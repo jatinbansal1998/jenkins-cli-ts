@@ -43,5 +43,15 @@
     "profile": "ctl\u0001\u001f",
     "url": "https://bücher.example/jenkins",
     "account": "v1.NlybR5JgkBBrIGNZCZNuP_j6VkooMWD50t9J6Fgg1Kk"
+  },
+  {
+    "profile": "nel",
+    "url": "https://jenkins.example.com",
+    "account": "v1.H7oLNmNuA80v4yYb9O3FXQg8lzbOH8K6dA8bbJdvy4k"
+  },
+  {
+    "profile": "﻿bom﻿",
+    "url": "https://jenkins.example.com",
+    "account": "v1.uajh5f1JAwkrGw_VO6zEfwApSWu1ZRlCyaPBErDfn6U"
   }
 ]

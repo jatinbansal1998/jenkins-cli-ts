@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use super::env::{EnvSnapshot, Platform};
+use crate::util::js_trim;
 
 pub const CONFIG_FILE_NAME: &str = "jenkins-cli-config.json";
 const APP_DIR: &str = "jenkins-cli";
@@ -33,7 +34,7 @@ impl Paths {
 }
 
 fn trimmed(value: &Option<String>) -> Option<&str> {
-    value.as_deref().map(str::trim).filter(|v| !v.is_empty())
+    value.as_deref().map(js_trim).filter(|v| !v.is_empty())
 }
 
 /// `$HOME` wins, except on Windows when it is not a native path (an MSYS or

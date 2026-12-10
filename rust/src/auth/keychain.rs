@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::env::EnvSnapshot;
 use crate::error::CliError;
-use crate::util::normalize_url;
+use crate::util::{js_trim, normalize_url};
 
 pub const SERVICE: &str = "jenkins-cli";
 
@@ -31,7 +31,7 @@ pub struct KeychainError(pub String);
 /// `v1.` + base64url(sha256(JSON.stringify([profile, normalizedUrl]))).
 /// The digest keeps names short and does not reveal the profile or host.
 pub fn account_for(profile_name: &str, jenkins_url: &str) -> Result<String, CliError> {
-    let trimmed = profile_name.trim();
+    let trimmed = js_trim(profile_name);
     let name = if trimmed.is_empty() {
         "default"
     } else {
@@ -91,8 +91,10 @@ impl Keychain {
         }
     }
 
-    /// True when a token can be written without a prompt or a hang. False
-    /// means the token stays in the config file as plaintext, as in 1.x.
+    /// True when the store answers. False means the token stays in the
+    /// config file as plaintext, as in 1.x. True does not promise a write
+    /// succeeds: on Linux a locked collection may still ask to be unlocked,
+    /// so callers handle the `set_token` error.
     pub fn is_available(&self) -> bool {
         self.enabled && os::is_available(self.session_bus_known)
     }
@@ -126,39 +128,52 @@ impl Keychain {
 
 #[cfg(target_os = "macos")]
 mod os {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::time::Duration;
 
-    use super::SERVICE;
+    use super::bounded;
+    use super::{SERVICE, js_trim};
 
     /// By absolute path: a `security` earlier on PATH must never see the token.
     const SECURITY: &str = "/usr/bin/security";
     /// `security` exits 44 (errSecItemNotFound) when there is no such item.
     const NOT_FOUND: i32 = 44;
+    /// cross-keychain's limit in 1.x. A call waiting on an access dialog
+    /// nobody answers then fails, and the caller can print recovery hints.
+    const LIMIT: Duration = Duration::from_secs(10);
+    /// `security -i` reads each command line into a 4096-byte buffer. A
+    /// longer line is cut, and the cut quoted token still parses, so `-U`
+    /// would replace the stored token with its prefix.
+    const MAX_LINE_BYTES: usize = 4095;
 
     /// `show-keychain-info` answers at once, without a dialog, when the
     /// default keychain is locked and no GUI can unlock it. A write would
     /// otherwise wait out a timeout before failing.
     pub fn is_available(_session_bus_known: bool) -> bool {
-        Command::new(SECURITY)
-            .arg("show-keychain-info")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        bounded::run(SECURITY, &["show-keychain-info"], None, LIMIT)
+            .is_ok_and(|output| output.status.success())
     }
 
+    /// 1.x trimmed what it read, so a token stored with surrounding spaces
+    /// reads back as 1.x returned it.
     pub fn get(account: &str) -> Result<Option<String>, String> {
-        let output = Command::new(SECURITY)
-            .args(["find-generic-password", "-s", SERVICE, "-a", account, "-w"])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| error.to_string())?;
+        Ok(read_exact(account)?.map(|token| js_trim(&token).to_string()))
+    }
+
+    /// The stored password without the newline `-w` appends.
+    fn read_exact(account: &str) -> Result<Option<String>, String> {
+        let output = bounded::run(
+            SECURITY,
+            &["find-generic-password", "-s", SERVICE, "-a", account, "-w"],
+            None,
+            LIMIT,
+        )?;
         match output.status.code() {
-            Some(0) => Ok(Some(
-                String::from_utf8_lossy(&output.stdout).trim().to_string(),
-            )),
+            Some(0) => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                Ok(Some(
+                    stdout.strip_suffix('\n').unwrap_or(&stdout).to_string(),
+                ))
+            }
             Some(NOT_FOUND) => Ok(None),
             code => Err(format!(
                 "Keychain operation failed with code {}",
@@ -170,10 +185,12 @@ mod os {
     /// Sends the command on stdin through `security -i`, so the token never
     /// appears in argv where `ps` shows it (1.x passed it as `-w <token>`).
     /// `security -i` exits 0 even when a command fails, so the write is
-    /// confirmed by reading it back.
+    /// confirmed by reading it back exactly.
     pub fn set(account: &str, token: &str) -> Result<(), String> {
-        if token.contains(['\n', '\r']) {
-            return Err("The token contains a line break.".to_string());
+        // `-w` prints a password holding a control character as hex, so such
+        // a token could be stored but never read back as written.
+        if token.chars().any(char::is_control) {
+            return Err("The token contains a control character or line break.".to_string());
         }
         let line = format!(
             "add-generic-password -U -s {} -a {} -w {}\n",
@@ -181,22 +198,11 @@ mod os {
             quote(account),
             quote(token)
         );
-        let mut child = Command::new(SECURITY)
-            .arg("-i")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| error.to_string())?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(line.as_bytes())
-                .map_err(|error| error.to_string())?;
+        if line.len() > MAX_LINE_BYTES {
+            return Err("The token is too long for the macOS Keychain.".to_string());
         }
-        let output = child
-            .wait_with_output()
-            .map_err(|error| error.to_string())?;
-        if get(account)?.as_deref() == Some(token) {
+        let output = bounded::run(SECURITY, &["-i"], Some(&line), LIMIT)?;
+        if read_exact(account)?.as_deref() == Some(token) {
             return Ok(());
         }
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -208,19 +214,111 @@ mod os {
     }
 
     pub fn delete(account: &str) -> bool {
-        Command::new(SECURITY)
-            .args(["delete-generic-password", "-s", SERVICE, "-a", account])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        bounded::run(
+            SECURITY,
+            &["delete-generic-password", "-s", SERVICE, "-a", account],
+            None,
+            LIMIT,
+        )
+        .is_ok_and(|output| output.status.success())
     }
 
     /// `security -i` splits its input line like a shell: double quotes group
     /// a word, and a backslash escapes the next character inside them.
     fn quote(value: &str) -> String {
         format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
+/// A child process with a deadline. Used by the macOS backend; compiled for
+/// tests on every Unix so Linux CI checks the deadline too.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod bounded {
+    use std::io::{Read, Write};
+    use std::process::{Command, Output, Stdio};
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
+
+    /// Runs `program`, feeding it `input`, and kills it once `limit` passes.
+    pub fn run(
+        program: &str,
+        args: &[&str],
+        input: Option<&str>,
+        limit: Duration,
+    ) -> Result<Output, String> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        // Drained on their own threads: a child blocked on a full pipe never exits.
+        let stdout = child.stdout.take().map(drain);
+        let stderr = child.stderr.take().map(drain);
+        // Callers keep the input to one short line, well under the pipe
+        // buffer, so this write cannot block. Dropping stdin sends EOF.
+        let written = match (input, child.stdin.take()) {
+            (Some(input), Some(mut stdin)) => stdin.write_all(input.as_bytes()),
+            _ => Ok(()),
+        };
+        let deadline = Instant::now() + limit;
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{program} did not answer within {} s; a keychain access dialog may be waiting.",
+                    limit.as_secs()
+                ));
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        written.map_err(|error| error.to_string())?;
+        Ok(Output {
+            status,
+            stdout: collect(stdout),
+            stderr: collect(stderr),
+        })
+    }
+
+    fn drain(mut pipe: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            bytes
+        })
+    }
+
+    fn collect(reader: Option<JoinHandle<Vec<u8>>>) -> Vec<u8> {
+        reader
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn returns_the_output_of_a_child_that_finishes_in_time() {
+            let output = run("cat", &[], Some("line\n"), Duration::from_secs(10)).unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, b"line\n");
+        }
+
+        #[test]
+        fn kills_a_child_that_outlives_the_limit() {
+            let error = run("sleep", &["30"], None, Duration::from_millis(200)).unwrap_err();
+            assert!(error.contains("did not answer within"), "{error}");
+        }
     }
 }
 
@@ -433,12 +531,22 @@ mod tests {
         assert!(!keychain.delete_token("v1.x"));
     }
 
+    /// Without a bus address, `os::is_available` returns before it connects.
+    #[test]
+    fn no_session_bus_is_known_without_an_address_or_runtime_socket() {
+        let runtime = tempfile::TempDir::new().unwrap();
+        let env = EnvSnapshot {
+            xdg_runtime_dir: Some(runtime.path().display().to_string()),
+            ..EnvSnapshot::default()
+        };
+        assert!(!Keychain::from_env(&env).session_bus_known);
+        std::fs::write(runtime.path().join("bus"), "").unwrap();
+        assert!(Keychain::from_env(&env).session_bus_known);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_without_a_session_bus_is_unavailable_without_connecting() {
-        let keychain = Keychain::from_env(&EnvSnapshot::default());
-        let started = std::time::Instant::now();
-        assert!(!keychain.is_available());
-        assert!(started.elapsed() < std::time::Duration::from_millis(100));
+    fn linux_without_a_session_bus_is_unavailable() {
+        assert!(!Keychain::from_env(&EnvSnapshot::default()).is_available());
     }
 }
