@@ -15,8 +15,8 @@ lists everything since the previous stable release, including its prereleases.
 - 2.0.0: the CLI is rewritten in Rust. Commands, flags, `--json` / `--jsonl`
   shapes, exit codes, the config file and keychain entries are unchanged, and
   release asset names stay the same, so `jenkins-cli update` and
-  `brew upgrade` move 1.x installs onto it. Each binary is a few MB instead of
-  about 100 MB. Help text, prompt styling and some parser edge cases differ
+  `brew upgrade` move 1.x installs onto it. The Linux x64 binary is about
+  12 MB instead of about 100 MB. Help text, prompt styling and some parser edge cases differ
   slightly, hence the major version.
 - `--version` names the release asset without the Bun prefix, for example
   `2.0.0 (linux-x64-musl)` instead of `1.1.1 (bun-linux-x64-musl)`.
