@@ -51,7 +51,7 @@ pub fn build_target() -> String {
 pub async fn run(args: &[String], ctx: &Context) -> u8 {
     let startup = StartupFlags::scan(args);
     match execute(args, &startup, ctx).await {
-        Ok(()) => 0,
+        Ok(code) => code,
         Err(error) => {
             report_error(&error, &startup, ctx);
             error.exit_code()
@@ -59,13 +59,15 @@ pub async fn run(args: &[String], ctx: &Context) -> u8 {
     }
 }
 
-async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Result<(), CliError> {
+/// `Ok` carries the exit code of a command that finished without an error,
+/// such as `logs` stopped by Ctrl-C.
+async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Result<u8, CliError> {
     // The detached policy worker must bypass the startup gate below, or it
     // would spawn another worker and could be blocked by the very policy it
     // refreshes.
     if args.first().map(String::as_str) == Some(policy::REFRESH_COMMAND) {
         policy::refresh(ctx, VERSION).await;
-        return Ok(());
+        return Ok(0);
     }
     if startup.quiet && (startup.json || startup.jsonl) {
         return Err(CliError::usage(
@@ -86,11 +88,11 @@ async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Resu
     }
     if is_help_command && startup.json {
         output::write_stdout_always(&output::json_success_line("help", &help_catalog(&help_ctx)));
-        return Ok(());
+        return Ok(0);
     }
     if is_help_command && startup.full {
         output::write_stdout_always(&format!("{}\n", render_full_help(&help_ctx)));
-        return Ok(());
+        return Ok(0);
     }
     // Help was explicitly asked for, so --quiet only silences what follows.
     output::set_quiet(startup.quiet);
@@ -119,7 +121,7 @@ async fn dispatch(
     ctx: &Context,
     help_ctx: &HelpContext,
     is_help_command: bool,
-) -> Result<(), CliError> {
+) -> Result<u8, CliError> {
     // The `help` command takes no positionals, so in strict mode yargs
     // rejects `help status` instead of showing that command's help.
     if is_help_command
@@ -133,11 +135,11 @@ async fn dispatch(
     if startup.help || startup.trailing_help || is_help_command {
         let path = help_path(&startup.positionals);
         output::write_stdout_always(&format!("{}\n", render_help(&path, help_ctx)));
-        return Ok(());
+        return Ok(0);
     }
     if startup.version {
         output::write_stdout_always(&format!("{VERSION} ({})\n", build_target()));
-        return Ok(());
+        return Ok(0);
     }
 
     let root = Cli::command();
@@ -178,8 +180,8 @@ async fn run_command(
     command_name: &str,
     args: &[String],
     ctx: &Context,
-) -> Result<(), CliError> {
-    match &cli.command {
+) -> Result<u8, CliError> {
+    let result = match &cli.command {
         Some(Command::Auth { command }) => {
             crate::commands::auth::run(ctx, &cli.global, command).await
         }
@@ -216,12 +218,16 @@ async fn run_command(
         Some(Command::Update(update_args)) => {
             run_update_command(ctx, update_args, cli.global.json).await
         }
+        Some(Command::Logs(logs)) => {
+            return crate::commands::logs::run(ctx, &cli.global, logs).await;
+        }
         _ => Err(CliError::new(
             ErrorCode::UnexpectedError,
             format!("'{command_name}' is not ported to Rust yet."),
             vec![],
         )),
-    }
+    };
+    result.map(|()| 0)
 }
 
 async fn run_update_command(ctx: &Context, args: &UpdateArgs, json: bool) -> Result<(), CliError> {

@@ -7,12 +7,14 @@ pub mod changes;
 pub mod config;
 pub mod history;
 pub mod list;
+pub mod logs;
 pub mod nodes;
 pub mod params;
 pub mod queue;
 pub mod refresh_job_cache;
 pub mod status;
 pub mod tests;
+pub mod watch_utils;
 
 use crate::cli::args::{GlobalArgs, JobArgs};
 use crate::context::Context;
