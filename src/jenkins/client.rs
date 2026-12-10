@@ -318,7 +318,7 @@ impl JenkinsClient {
 
     pub async fn get_job_config_xml(&self, job_url: &str) -> Result<String, CliError> {
         let context = "fetch job config";
-        let headers = vec![("Authorization".to_string(), self.authorization()?)];
+        let headers = vec![("Authorization".to_string(), self.http.authorization()?)];
         let response = self
             .http
             .send(&SendRequest {
@@ -863,7 +863,7 @@ impl JenkinsClient {
         let encoded: Vec<String> = relative_path.split('/').map(encode_uri_component).collect();
         let url = join_url(build_url, &format!("artifact/{}", encoded.join("/")));
         let context = format!("download artifact {relative_path}");
-        let headers = vec![("Authorization".to_string(), self.authorization()?)];
+        let headers = vec![("Authorization".to_string(), self.http.authorization()?)];
         let mut response = self
             .http
             .send(&SendRequest {
@@ -1121,7 +1121,7 @@ impl JenkinsClient {
         let context = "open the replay page";
         let replay_url = join_url(build_url, "replay/");
         let headers = vec![
-            ("Authorization".to_string(), self.authorization()?),
+            ("Authorization".to_string(), self.http.authorization()?),
             ("Accept".to_string(), "text/html".to_string()),
         ];
         // A login redirect must surface as such, not as a page without scripts.
@@ -1408,7 +1408,7 @@ impl JenkinsClient {
             }
         }
         let headers = vec![
-            ("Authorization".to_string(), self.authorization()?),
+            ("Authorization".to_string(), self.http.authorization()?),
             ("Accept".to_string(), "text/plain".to_string()),
         ];
         let response = self
@@ -1537,14 +1537,6 @@ impl JenkinsClient {
     /// The token, resolved on first use.
     pub fn resolve_api_token(&self) -> Result<String, CliError> {
         self.http.api_token()
-    }
-
-    fn authorization(&self) -> Result<String, CliError> {
-        let token = self.http.api_token()?;
-        Ok(format!(
-            "Basic {}",
-            super::http::basic_credentials(&self.user, &token)
-        ))
     }
 
     /// Best effort: `None` on any failure.

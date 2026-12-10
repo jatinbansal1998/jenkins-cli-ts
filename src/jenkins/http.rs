@@ -225,7 +225,7 @@ impl Http {
         Ok(token)
     }
 
-    fn authorization(&self) -> Result<String, CliError> {
+    pub(crate) fn authorization(&self) -> Result<String, CliError> {
         let token = self.api_token()?;
         Ok(format!("Basic {}", basic_credentials(&self.user, &token)))
     }
