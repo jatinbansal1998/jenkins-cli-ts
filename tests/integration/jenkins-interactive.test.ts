@@ -16,42 +16,10 @@ import {
   runCli,
   withCliHome,
 } from "./jenkins/harness";
+import { jenkinsJson, post, until } from "./jenkins-rest";
 
 const down = "\u001b[B";
 const esc = "\u001b";
-const adminAuthorization = `Basic ${Buffer.from(
-  `${process.env.JENKINS_INTEGRATION_USER}:${process.env.JENKINS_INTEGRATION_TOKEN}`,
-).toString("base64")}`;
-
-async function jenkinsJson<T>(url: string): Promise<T> {
-  const response = await fetch(url, {
-    headers: { Authorization: adminAuthorization },
-  });
-  expect(response.status, url).toBe(200);
-  return (await response.json()) as T;
-}
-
-async function post(path: string): Promise<Response> {
-  const response = await fetch(`${jenkinsUrl}${path}`, {
-    method: "POST",
-    headers: { Authorization: adminAuthorization },
-    redirect: "manual",
-  });
-  await response.body?.cancel();
-  return response;
-}
-
-/** Polls Jenkins until `read` returns a value; Jenkins state is the signal. */
-async function until<T>(read: () => Promise<T | undefined>): Promise<T> {
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    const value = await read();
-    if (value !== undefined) return value;
-    await Bun.sleep(250);
-  }
-  throw new Error("Jenkins did not reach the expected state within 60s.");
-}
-
 /** Triggers `job` and waits for that build to finish; returns its number. */
 async function finishedBuild(job: string, query = ""): Promise<number> {
   const endpoint = query ? `buildWithParameters${query}` : "build";
