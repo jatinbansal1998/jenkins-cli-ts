@@ -147,7 +147,9 @@ pub async fn load_jobs(
     let Some(cache) = read_job_cache(cache_dir, &env.jenkins_url) else {
         return fetch_and_cache_jobs(client, env, cache_dir).await;
     };
-    if !cache_matches_env(&cache, env) {
+    // An empty list matches nothing, so every command would end in a fetch
+    // or a "no jobs" error until the cache expires.
+    if cache.jobs.is_empty() || !cache_matches_env(&cache, env) {
         return fetch_and_cache_jobs(client, env, cache_dir).await;
     }
     // An unparsable date reads as fresh, as JS's NaN comparison did.

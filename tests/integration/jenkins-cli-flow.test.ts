@@ -5,7 +5,7 @@
  * idle and reads no other scenario's state.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -244,6 +244,26 @@ stage('Test') {
       } finally {
         await deleteItem(job);
       }
+    });
+  }, 60_000);
+
+  test("an empty cached job list is fetched again before a match", async () => {
+    await withCliHome(async (home) => {
+      await runCli(home, ["list", "--json"]);
+      // What a cache filled before the controller had any jobs holds.
+      const [cachePath] = [
+        ...new Bun.Glob("**/jobs-*.json").scanSync({
+          cwd: join(home, ".cache"),
+          absolute: true,
+          dot: true,
+        }),
+      ];
+      const cache = JSON.parse(readFileSync(cachePath!, "utf8")) as object;
+      writeFileSync(cachePath!, JSON.stringify({ ...cache, jobs: [] }));
+      const status = parseJson<{ data: { job: string } }>(
+        await runCli(home, ["status", "--job", "cli-no-params", "--json"]),
+      );
+      expect(status.data.job).toBe("cli-no-params");
     });
   }, 60_000);
 
