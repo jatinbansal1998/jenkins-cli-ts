@@ -3,13 +3,18 @@
 
 pub mod auth;
 pub mod cli;
+pub mod commands;
 pub mod config;
 pub mod context;
 pub mod error;
+pub mod format;
+pub mod jenkins;
+pub mod jobs;
 pub mod logger;
 pub mod notify;
 pub mod output;
 pub mod process;
 pub mod secret;
+pub mod session;
 pub mod update;
 pub mod util;

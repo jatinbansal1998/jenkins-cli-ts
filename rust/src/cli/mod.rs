@@ -168,15 +168,26 @@ async fn dispatch(
             vec![],
         ));
     }
-    if let Some(Command::Update(update_args)) = &cli.command {
-        return run_update_command(ctx, update_args, cli.global.json).await;
+    run_command(&cli, &command_name, ctx).await
+}
+
+/// Runs the parsed command. Commands not yet ported keep the stub error,
+/// removed command by command (plan: PR 2b onwards).
+async fn run_command(cli: &Cli, command_name: &str, ctx: &Context) -> Result<(), CliError> {
+    match &cli.command {
+        Some(Command::Auth { command }) => {
+            crate::commands::auth::run(ctx, &cli.global, command).await
+        }
+        Some(Command::RefreshJobCache) => crate::commands::refresh_job_cache::run(ctx).await,
+        Some(Command::Update(update_args)) => {
+            run_update_command(ctx, update_args, cli.global.json).await
+        }
+        _ => Err(CliError::new(
+            ErrorCode::UnexpectedError,
+            format!("'{command_name}' is not ported to Rust yet."),
+            vec![],
+        )),
     }
-    // Removed command by command as each is ported (plan: PR 2 onwards).
-    Err(CliError::new(
-        ErrorCode::UnexpectedError,
-        format!("'{command_name}' is not ported to Rust yet."),
-        vec![],
-    ))
 }
 
 async fn run_update_command(ctx: &Context, args: &UpdateArgs, json: bool) -> Result<(), CliError> {

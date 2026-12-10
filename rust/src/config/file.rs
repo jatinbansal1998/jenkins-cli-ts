@@ -120,6 +120,72 @@ pub fn read_config(config_file: &Path) -> Result<Option<LoadedConfig>, CliError>
     parse_config_contents(&contents, config_file).map(Some)
 }
 
+/// The config as `auth status` and `auth current` see it: also profiles
+/// with a controller and user but no usable token, so the report can say the
+/// token is missing instead of that the profile does not exist.
+pub fn read_auth_config(config_file: &Path) -> Result<Option<JenkinsConfig>, CliError> {
+    let Some(loaded) = read_config(config_file)? else {
+        return Ok(None);
+    };
+    let mut config = loaded.config;
+    let Ok(text) = fs::read_to_string(config_file) else {
+        return Ok(Some(config));
+    };
+    let Ok(Value::Object(record)) = serde_json::from_str::<Value>(&text) else {
+        return Ok(Some(config));
+    };
+    let Some(Value::Object(raw_profiles)) = record.get("profiles") else {
+        return Ok(Some(config));
+    };
+    for (raw_name, raw_profile) in raw_profiles {
+        let name = raw_name.trim().to_string();
+        if name.is_empty() || config.profiles.contains_key(&name) {
+            continue;
+        }
+        if let Some(profile) = parse_incomplete_auth_profile(raw_profile) {
+            config.profiles.insert(name, profile);
+        }
+    }
+    let requested_default =
+        normalize_optional_string(record.get("defaultProfile").and_then(Value::as_str));
+    if let Some(name) = requested_default
+        && config.profiles.contains_key(&name)
+    {
+        config.default_profile = Some(name);
+    }
+    Ok(Some(config))
+}
+
+fn parse_incomplete_auth_profile(raw: &Value) -> Option<ProfileConfig> {
+    let Value::Object(record) = raw else {
+        return None;
+    };
+    let jenkins_url = pick_string(record, &["jenkinsUrl", "JENKINS_URL"])?;
+    let jenkins_user = pick_string(record, &["jenkinsUser", "accountName", "JENKINS_USER"])?;
+    // The first key holding a string wins even when blank, as in TS.
+    let token = ["jenkinsApiToken", "apiToken", "JENKINS_API_TOKEN"]
+        .iter()
+        .find_map(|key| record.get(*key).and_then(Value::as_str))
+        .map(|token| token.trim().to_string())
+        .unwrap_or_default();
+    Some(ProfileConfig {
+        jenkins_url,
+        jenkins_user,
+        jenkins_api_token: Secret::from(token),
+        branch_param: None,
+        use_crumb: None,
+        folder_depth: None,
+        timeout_ms: None,
+        retries: None,
+        token_storage: match record.get("tokenStorage").and_then(Value::as_str) {
+            Some("keychain") => Some(TokenStorage::Keychain),
+            _ => None,
+        },
+        secure_storage_opt_out: false,
+        protected: false,
+    })
+}
+
 /// Rewrites a legacy flat file in the v2 format. Best effort, as in TS: a
 /// failed write keeps using the parsed legacy data.
 pub fn migrate_legacy_config_if_needed(

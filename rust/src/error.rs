@@ -3,6 +3,8 @@
 //! can branch on either without parsing text. Ported from `src/error-codes.ts`
 //! and `CliError` in `src/cli.ts`; the README documents the exit code table.
 
+use std::panic::Location;
+
 use serde::Serialize;
 
 pub const EXIT_SUCCESS: u8 = 0;
@@ -230,16 +232,44 @@ pub struct CliError {
     pub message: String,
     pub hints: Vec<String>,
     pub details: Option<ErrorDetails>,
+    /// What failed underneath, as the TS `cause`. Only the error log shows it.
+    pub cause: Option<Box<ErrorCause>>,
+    /// Where the error was created. The error log prints it where TS printed
+    /// the JS stack, so a report points at the code that failed.
+    pub location: &'static Location<'static>,
+}
+
+/// The `cause` of a `CliError`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErrorCause {
+    /// A wrapped CLI error, such as a timeout behind a test-report error.
+    Cli(CliError),
+    /// A library error that has no `CliError` of its own (a reset
+    /// connection, a JSON syntax error), as its display text.
+    Detail(String),
 }
 
 impl CliError {
+    #[track_caller]
     pub fn new(code: ErrorCode, message: impl Into<String>, hints: Vec<String>) -> CliError {
         CliError {
             code,
             message: message.into(),
             hints,
             details: None,
+            cause: None,
+            location: Location::caller(),
         }
+    }
+
+    pub fn caused_by(mut self, cause: CliError) -> CliError {
+        self.cause = Some(Box::new(ErrorCause::Cli(cause)));
+        self
+    }
+
+    pub fn caused_by_detail(mut self, detail: impl Into<String>) -> CliError {
+        self.cause = Some(Box::new(ErrorCause::Detail(detail.into())));
+        self
     }
 
     pub fn with_details(mut self, details: ErrorDetails) -> CliError {
@@ -247,6 +277,7 @@ impl CliError {
         self
     }
 
+    #[track_caller]
     pub fn usage(message: impl Into<String>, hints: Vec<String>) -> CliError {
         CliError::new(ErrorCode::InvalidUsage, message, hints)
     }

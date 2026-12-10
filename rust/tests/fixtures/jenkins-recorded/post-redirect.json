@@ -1,0 +1,19 @@
+{
+  "recordedOn": "2026-12-10",
+  "source": {
+    "controller": "jenkins/jenkins:lts-jdk21 started by scripts/test-jenkins-integration.ts",
+    "jenkinsVersion": "2.568.1",
+    "request": {
+      "method": "POST",
+      "path": "/job/cli-recording-copy/submitDescription"
+    }
+  },
+  "scrubbing": "Recorded by tests/integration/jenkins-recordings.test.ts; see its header comment.",
+  "response": {
+    "status": 302,
+    "headers": {
+      "location": "/jenkins/job/cli-recording-copy/"
+    },
+    "body": ""
+  }
+}
