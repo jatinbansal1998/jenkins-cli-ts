@@ -38,7 +38,7 @@ const CAUSE_FIELDS: &str = "_class,shortDescription,userId,userName,upstreamProj
 const REPLAY_CAUSE_FIELDS: &str = "_class,shortDescription,userId";
 /// Newest builds searched for a replay; it starts right after the POST.
 const REPLAY_SEARCH_DEPTH: u64 = 20;
-const BUILD_ACTION_FIELDS: &str = "parameters[name,value],_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls,causes[shortDescription,userId,userName]";
+const BUILD_ACTION_FIELDS: &str = "parameters[_class,name,value],_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls,causes[shortDescription,userId,userName]";
 const BUILD_POLL_FIELDS: &str = "number,result,building,timestamp,duration,estimatedDuration,actions[_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls]";
 const FOLDER_LEAF_FIELDS: &str = "_class,name,fullName,url,disabled,lastBuild[number,url,result,building,timestamp,duration,estimatedDuration]";
 const RUNNING_BUILD_LEAF_FIELDS: &str = "_class,name,fullName,url,lastBuild[number,url,building]";
@@ -1469,7 +1469,10 @@ impl JenkinsClient {
     }
 
     /// Triggering is not idempotent: a transport retry after Jenkins queued
-    /// the build would queue it twice.
+    /// the build would queue it twice. Without parameters to send, the job's
+    /// definitions pick the endpoint: Jenkins answers a bare `build` POST for
+    /// a parameterized job with 400 "This page expects a form submission",
+    /// while `buildWithParameters` applies the defaults.
     pub async fn trigger_build(
         &self,
         job_url: &str,
@@ -1482,10 +1485,15 @@ impl JenkinsClient {
                 filtered.insert(key.to_string(), value.clone());
             }
         }
-        let path = if filtered.is_empty() {
-            "build"
-        } else {
+        let parameterized = !filtered.is_empty()
+            || !self
+                .get_job_parameter_definitions(job_url)
+                .await?
+                .is_empty();
+        let path = if parameterized {
             "buildWithParameters"
+        } else {
+            "build"
         };
         let mut url = parse_url(&join_url(job_url, path))?;
         url.query_pairs_mut().append_pair("delay", "0sec");
@@ -1688,7 +1696,9 @@ impl JenkinsClient {
             .stages
             .iter()
             .flatten()
-            .find(|stage| is_failure_status(stage.status.as_deref()))
+            .filter_map(|stage| Some((failure_rank(stage.status.as_deref())?, stage)))
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, stage)| stage)
         else {
             return Ok(None);
         };

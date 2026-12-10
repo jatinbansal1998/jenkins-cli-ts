@@ -7,7 +7,7 @@ use crate::flows::job_picker::{JobPickerResult, pick_jobs};
 use crate::jenkins::models::{BuildPermalink, JenkinsJob};
 use crate::jenkins::urls::{normalize_job_url, normalize_optional_job_url};
 use crate::jobs::fuzzy::{job_display_name, resolve_job_match};
-use crate::jobs::load_jobs;
+use crate::jobs::{load_jobs, resolve_job_match_refreshing};
 use crate::prompts::operation_cancelled;
 use crate::session::Session;
 
@@ -164,7 +164,16 @@ pub async fn resolve_job_targets(
         ));
     }
     let selected = if non_interactive {
-        vec![resolve_job_match(query, &jobs)?]
+        vec![
+            resolve_job_match_refreshing(
+                &session.client,
+                &session.job_cache_env(),
+                &session.cache_dir,
+                query,
+                &jobs,
+            )
+            .await?,
+        ]
     } else {
         // An unclear query opens the picker over every job, searching for it.
         // Only a query that matched skips the picker: a one-job cache must

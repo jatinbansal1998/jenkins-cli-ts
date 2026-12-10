@@ -124,6 +124,8 @@ pub struct ApiJobsResponse {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ApiBuildParameter {
+    #[serde(rename = "_class", default, deserialize_with = "lenient")]
+    pub class: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub name: Option<String>,
     /// Any JSON: password parameters report an object, booleans a bool.
@@ -600,6 +602,10 @@ pub struct ApiPendingInputAction {
 pub struct BuildParameter {
     pub name: String,
     pub value: String,
+    /// Jenkins does not report the value (a password parameter), so `value`
+    /// is a placeholder, not what the build ran with.
+    #[serde(skip)]
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -49,7 +49,7 @@ pub async fn run_with(
 ) -> Result<Option<ActiveBuild>, CliError> {
     let job = job_query(&args.job)?;
     let limit = parse_limit(Some(args.limit))?.map_or(HISTORY_PAGE_SIZE, |limit| limit as u64);
-    let non_interactive = non_interactive(global) || global.json;
+    let non_interactive = non_interactive(ctx, global) || global.json;
     if job.as_deref().is_some_and(|job| !job.is_empty())
         && args
             .job

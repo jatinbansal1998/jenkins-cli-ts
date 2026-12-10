@@ -14,11 +14,12 @@ use crate::targets::resolve_job_target;
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ParamsArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "params")?;
-    run_with(&session, global, args).await
+    run_with(ctx, &session, global, args).await
 }
 
 /// `run` on an open session, as the interactive menus call it.
 pub async fn run_with(
+    ctx: &Context,
     session: &Session,
     global: &GlobalArgs,
     args: &ParamsArgs,
@@ -40,7 +41,7 @@ pub async fn run_with(
         session,
         job.as_deref(),
         args.job.job_url.as_deref(),
-        non_interactive(global) || global.json,
+        non_interactive(ctx, global) || global.json,
     )
     .await?;
     let definitions = session

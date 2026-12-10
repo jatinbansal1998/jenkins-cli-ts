@@ -164,6 +164,32 @@ pub async fn load_jobs(
     Ok(cache.jobs)
 }
 
+/// [`fuzzy::resolve_job_match`] over `jobs`, fetching the list again once
+/// on a miss: a job created after the cache was filled, or a new
+/// multibranch branch, would otherwise stay unknown until the cache expires.
+pub async fn resolve_job_match_refreshing(
+    client: &JenkinsClient,
+    env: &JobCacheEnv,
+    cache_dir: &Path,
+    query: &str,
+    jobs: &[JenkinsJob],
+) -> Result<JenkinsJob, CliError> {
+    match fuzzy::resolve_job_match(query, jobs) {
+        Err(error) if error.code == ErrorCode::JobNotFound => {
+            let jobs = fetch_and_cache_jobs(client, env, cache_dir).await?;
+            fuzzy::resolve_job_match(query, &jobs)
+        }
+        matched => matched,
+    }
+}
+
+/// Drops the controller's cached job list, so the next command fetches one
+/// that includes an item just created. Best effort: the item exists either
+/// way, and a miss refetches the list anyway.
+pub fn invalidate_job_cache(cache_dir: &Path, jenkins_url: &str) {
+    let _ = fs::remove_file(job_cache_path(cache_dir, jenkins_url));
+}
+
 pub fn read_job_cache(cache_dir: &Path, jenkins_url: &str) -> Option<JobCache> {
     let text = fs::read_to_string(job_cache_path(cache_dir, jenkins_url)).ok()?;
     let mut cache: JobCache = serde_json::from_str(&text).ok()?;

@@ -42,7 +42,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ArtifactsArgs) -> Re
             vec!["Remove --download, --dest, --artifact, and --force.".to_string()],
         ));
     }
-    let non_interactive = non_interactive(global) || global.json;
+    let non_interactive = non_interactive(ctx, global) || global.json;
     let selector = SelectorArgs {
         job: job_query(&args.job)?,
         job_url: args.job.job_url.clone(),

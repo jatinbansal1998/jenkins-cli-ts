@@ -28,8 +28,9 @@ use crate::watch::output::{
     WatchSpinner, emit_watch_message, persist_watch_message, report_outage,
 };
 use crate::watch::{
-    JenkinsOutage, WatchAction, WatchCancel, WatchControls, find_watched_build, next_watch_poll_ms,
-    parse_watch_interval_ms, request_cancellation_for_watch_target, wait_for_poll_interval,
+    JenkinsOutage, WatchAction, WatchCancel, WatchControls, find_queue_item_for_job,
+    find_watched_build, next_watch_poll_ms, parse_watch_interval_ms,
+    request_cancellation_for_watch_target, wait_for_poll_interval,
 };
 
 /// What a wait ended with. `status` is the finished build, when one was read.
@@ -99,7 +100,7 @@ struct WaitJson {
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &WaitArgs) -> Result<u8, CliError> {
     let started_at = Instant::now();
     let session = Session::open(ctx, global, "wait", is_interactive(ctx, global, false))?;
-    let non_interactive = non_interactive(global) || global.json;
+    let non_interactive = non_interactive(ctx, global) || global.json;
     let result = run_wait(
         ctx,
         &session,
@@ -411,7 +412,17 @@ pub async fn wait_for_build(
                 return Ok(Poll::Build(Box::new(status), url));
             }
             if let Some(job_url) = job_url.as_deref() {
-                if let Some(last) = client.get_last_build(job_url).await? {
+                // A queued build is the one to wait for: the job's last build
+                // ran before it. The last build is read first, so a build
+                // leaving the queue in between is newer than the baseline.
+                let last = client.get_last_build(job_url).await?;
+                let items = client.list_queue_items().await?;
+                if let Some(queued) = find_queue_item_for_job(&items, job_url) {
+                    queue_url = Some(queued.queue_url.clone());
+                    baseline = Some(last);
+                    return Ok(Poll::Again);
+                }
+                if let Some(last) = last {
                     build_number = Some(last.build_number);
                     build_url = Some(last.build_url);
                     return Ok(Poll::Again);

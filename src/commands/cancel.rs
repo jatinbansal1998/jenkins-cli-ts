@@ -77,7 +77,7 @@ pub async fn run_with(
     if global.json {
         return run_json(session, &selector).await;
     }
-    let non_interactive = non_interactive(global);
+    let non_interactive = non_interactive(ctx, global);
     let mut targets = resolve_cancel_targets(session, &selector, non_interactive).await?;
     if targets.len() > 1 {
         return cancel_build_batch(ctx, session, &targets, non_interactive).await;

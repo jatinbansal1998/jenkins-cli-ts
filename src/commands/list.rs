@@ -48,7 +48,7 @@ pub async fn run(
         })
         .collect();
     let search = options.search.as_deref().map(str::trim).unwrap_or_default();
-    if !global.json && !non_interactive(global) {
+    if !global.json && !non_interactive(ctx, global) {
         return run_menu(ctx, &session, global, &jobs, search).await;
     }
     let mut matches = filtered_jobs(&jobs, search);
@@ -132,7 +132,7 @@ async fn run_action(
             return build::run_from_menu(ctx, session, global, &job.url, exit_code).await;
         }
         MenuAction::ViewParams => {
-            params::run_with(session, &quiet_global, &command_args(&job_url)).await?;
+            params::run_with(ctx, session, &quiet_global, &command_args(&job_url)).await?;
         }
         MenuAction::Status => {
             status::run_with(ctx, session, &quiet_global, &command_args(&job_url)).await?;
@@ -163,7 +163,7 @@ async fn run_action(
             cancel::run_with(ctx, session, global, &command_args(&job_url)).await?;
         }
         MenuAction::Rerun => {
-            rerun::run_with(session, global, &command_args(&job_url)).await?;
+            rerun::run_with(ctx, session, global, &command_args(&job_url)).await?;
         }
         MenuAction::RerunLast => rerun::run_rerun_last(session, &job.url).await?,
         MenuAction::Search | MenuAction::Exit | MenuAction::Done => {

@@ -29,6 +29,37 @@ lists everything since the previous stable release, including its prereleases.
   `SSL_CERT_FILE` or `NODE_EXTRA_CA_CERTS`.
 - State-file locks are `<file>.flock` OS file locks instead of `<file>.lock`
   directories.
+- Without a terminal (stdin or stdout not a TTY) every command runs as with
+  `--non-interactive`, as `logs` already did. `status --job X` or
+  `build --job X` from a script or agent used to fail with "Interactive
+  prompt failed". This includes `cancel`, which then cancels without asking.
+- When stdout is not a terminal, `logs` (text and `--jsonl` chunks) and
+  `replay --follow` drop Jenkins' hidden console notes
+  (`ESC[8mha:////…ESC[0m` in front of `[Pipeline]` lines), and `--grep`
+  matches the text without them. A terminal still gets the raw log.
+- `logs --tail N` counts the lines `--plain` and `--grep` keep, so it prints
+  N lines rather than whatever of the last N raw lines survived the filter.
+- `logs --failed` finds `UNSTABLE` and `ABORTED` stages, which `history`
+  already named as failed, instead of exiting 4. With several, both pick
+  an error first, then test failures (`UNSTABLE`), then an abort.
+
+### Fixed
+
+These bugs were in 1.x too; 2.0.0 fixes them on purpose because scripts and
+agents hit them often.
+
+- `build` of a parameterized job without `--param` (also `--without-params`
+  and `--job-url`) failed with HTTP 400 "This page expects a form
+  submission". It now triggers `buildWithParameters`, so Jenkins applies the
+  defaults.
+- `wait --job X` right after `build` reported the queued:true build's
+  predecessor. It now waits for the job's queued build.
+- A job created after the job cache was filled, or a new multibranch branch,
+  gave `JOB_NOT_FOUND` until `list --refresh`. A miss now fetches the job
+  list once and retries, and `create` drops the cached list.
+- `rerun` of a build with a password parameter sent it empty, because
+  Jenkins does not report its value. The parameter is now left out, so the
+  job's default applies.
 
 ## [1.1.0-rc.4] - 2026-10-19
 

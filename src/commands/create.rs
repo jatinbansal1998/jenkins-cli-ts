@@ -12,6 +12,7 @@ use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::jenkins::client::CreateItemSource;
 use crate::jenkins::urls::job_url_to_full_name;
+use crate::jobs::invalidate_job_cache;
 use crate::output::{emit_json_success, print_ok, print_warning};
 use crate::session::Session;
 use crate::targets::{UrlFlag, normalize_controller_target_url, resolve_job_target};
@@ -30,7 +31,9 @@ struct CreatedItem {
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &CreateArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "create")?;
-    let created = perform_create(&session, args, non_interactive(global) || global.json).await?;
+    let created =
+        perform_create(&session, args, non_interactive(ctx, global) || global.json).await?;
+    invalidate_job_cache(&session.cache_dir, &session.env.jenkins_url);
     if global.json {
         emit_json_success("create", &created);
     } else {

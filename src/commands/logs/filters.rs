@@ -1,5 +1,5 @@
-//! Line-level log filters for `logs`: `--tail`, `--since`, `--plain` and
-//! `--no-timestamps`. Ported from `src/log-filters.ts`.
+//! Line-level log filters for `logs`: `--tail`, `--since`, `--plain`,
+//! `--no-timestamps` and console-note stripping. Ported from `src/log-filters.ts`.
 //!
 //! Line breaks are `\r\n`, `\n` or a lone `\r`, as in the TS regexes. Byte
 //! counts are UTF-8 bytes, matching Jenkins' log offsets.
@@ -209,16 +209,26 @@ pub fn strip_line_ending(line: &str) -> &str {
         .unwrap_or(line)
 }
 
-/// `None` drops the line (`--plain` hides Pipeline framing).
-pub fn transform_log_line(line: &str, plain: bool, no_timestamps: bool) -> Option<String> {
+/// `None` drops the line (`--plain` hides Pipeline framing). `strip_notes`
+/// removes only Jenkins' console notes, which `--plain` removes too.
+pub fn transform_log_line(
+    line: &str,
+    plain: bool,
+    strip_notes: bool,
+    no_timestamps: bool,
+) -> Option<String> {
     let body = strip_line_ending(line);
     let ending = &line[body.len()..];
     let mut transformed = body.to_string();
+    // The concealed-metadata replace must run before the ANSI strip: it
+    // needs the ESC[8m…ESC[0m framing intact to find the ha:// payload.
+    if plain || strip_notes {
+        transformed = CONCEALED_JENKINS_METADATA
+            .replace_all(&transformed, "")
+            .into_owned();
+    }
     if plain {
-        // The concealed-metadata replace must run before the ANSI strip: it
-        // needs the ESC[8m…ESC[0m framing intact to find the ha:// payload.
-        let without_metadata = CONCEALED_JENKINS_METADATA.replace_all(&transformed, "");
-        transformed = ANSI.replace_all(&without_metadata, "").into_owned();
+        transformed = ANSI.replace_all(&transformed, "").into_owned();
         if PIPELINE_FRAMING.is_match(&strip_log_timestamp(&transformed)) {
             return None;
         }
@@ -283,13 +293,20 @@ mod tests {
     #[test]
     fn plain_drops_metadata_ansi_and_pipeline_framing() {
         let line = "\u{1b}[8mha:////abc\u{1b}[0m\u{1b}[32mok\u{1b}[0m\n";
-        assert_eq!(transform_log_line(line, true, false).unwrap(), "ok\n");
         assert_eq!(
-            transform_log_line("[12:00:01] [Pipeline] sh\n", true, false),
+            transform_log_line(line, true, false, false).unwrap(),
+            "ok\n"
+        );
+        assert_eq!(
+            transform_log_line(line, false, true, false).unwrap(),
+            "\u{1b}[32mok\u{1b}[0m\n"
+        );
+        assert_eq!(
+            transform_log_line("[12:00:01] [Pipeline] sh\n", true, false, false),
             None
         );
         assert_eq!(
-            transform_log_line("[2026-01-01T00:00:00.000Z]  hi\r\n", false, true).unwrap(),
+            transform_log_line("[2026-01-01T00:00:00.000Z]  hi\r\n", false, false, true).unwrap(),
             "hi\r\n"
         );
     }
