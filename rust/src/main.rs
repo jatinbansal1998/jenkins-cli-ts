@@ -17,8 +17,7 @@ async fn main() -> ExitCode {
     let ctx = Context::from_process();
     let code = tokio::select! {
         code = cli::run(&args, &ctx) => code,
-        // Ctrl-C exits like a shell-killed process (128 + SIGINT), as the TS CLI did.
-        _ = tokio::signal::ctrl_c() => jenkins_cli::error::EXIT_INTERRUPTED,
+        () = jenkins_cli::interrupt::unhandled_ctrl_c() => jenkins_cli::error::EXIT_INTERRUPTED,
     };
     ctx.logger.prune_old_logs(Utc::now());
     ExitCode::from(code)

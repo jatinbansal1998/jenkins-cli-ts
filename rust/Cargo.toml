@@ -21,6 +21,7 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6", features = ["derive"] }
 console = { version = "0.16", default-features = false, features = ["std", "unicode-width", "ansi-parsing"] }
+fancy-regex = "0.21.0"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 indexmap = { version = "2", features = ["serde"] }
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
@@ -31,7 +32,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "process", "rt", "signal", "time"] }
+tokio = { version = "1", features = ["macros", "process", "rt", "signal", "sync", "time"] }
 url = "2"
 
 [target.'cfg(unix)'.dependencies]
