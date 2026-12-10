@@ -45,6 +45,55 @@ download_asset() {
   wget -qO "$out" "$url"
 }
 
+# Prints the SHA-256 of a file in lowercase hex.
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d ' ' -f 1
+  else
+    shasum -a 256 "$1" | cut -d ' ' -f 1
+  fi
+}
+
+ensure_sha256_tool() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v shasum >/dev/null 2>&1; then
+    return 0
+  fi
+  print "ERROR: sha256sum or shasum is required to verify the download."
+  exit 1
+}
+
+# Checks the download against the release's checksums.txt, which must list the
+# asset exactly once. This catches a corrupted, truncated or swapped download;
+# it does not prove who built the release.
+verify_checksum() {
+  local file="$1"
+  local asset="$2"
+  local checksums="$3"
+  local expected count actual
+
+  # A name may carry sha256sum's binary-mode "*" prefix.
+  expected="$(awk -v name="$asset" '{ n = $2; sub(/^\*/, "", n) } n == name { print tolower($1) }' "$checksums")"
+  count="$(printf '%s' "$expected" | grep -c . || true)"
+  if [ "$count" -eq 0 ]; then
+    print "ERROR: checksums.txt has no checksum for $asset."
+    exit 1
+  fi
+  if [ "$count" -gt 1 ]; then
+    print "ERROR: checksums.txt lists $asset more than once."
+    exit 1
+  fi
+  actual="$(sha256_of "$file")"
+  if [ "$actual" != "$expected" ]; then
+    print "ERROR: Checksum mismatch for $asset (expected $expected, got $actual)."
+    print "The download was corrupted or altered. Nothing was installed."
+    exit 1
+  fi
+  print "Verified SHA-256 checksum of $asset."
+}
+
 detect_asset() {
   local os arch os_str arch_str libc_suffix
 
@@ -95,8 +144,10 @@ detect_asset() {
 print "Jenkins CLI installer"
 
 ensure_downloader
+ensure_sha256_tool
 
-base_url="https://github.com/jatinbansal1998/jenkins-cli/releases/latest/download"
+# Overridable for a mirror, and for tests that serve a fake release.
+base_url="${JENKINS_CLI_RELEASE_BASE_URL:-https://github.com/jatinbansal1998/jenkins-cli/releases/latest/download}"
 
 asset_name="$(detect_asset)"
 
@@ -110,6 +161,13 @@ if ! download_asset "$url" "$tmp_file"; then
   print "HINT: Download from GitHub Releases."
   exit 1
 fi
+
+checksums_file="$tmp_dir/checksums.txt"
+if ! download_asset "$base_url/checksums.txt" "$checksums_file"; then
+  print "ERROR: Failed to download checksums.txt from $base_url"
+  exit 1
+fi
+verify_checksum "$tmp_file" "$asset_name" "$checksums_file"
 
 default_install_dir="$HOME/.local/bin"
 install_dir="${JENKINS_CLI_INSTALL_DIR:-$default_install_dir}"
