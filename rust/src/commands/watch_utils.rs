@@ -287,6 +287,7 @@ fn read_watch_keys(state: &ControlState) {
 
 /// A chunk of key bytes as TS read it: any Esc byte (arrow keys included)
 /// stops, else any `c` cancels.
+#[cfg(unix)]
 fn watch_key_action(chunk: &[u8]) -> Option<WatchAction> {
     if chunk.contains(&0x1b) {
         Some(WatchAction::Stop)
