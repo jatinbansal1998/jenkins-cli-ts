@@ -18,14 +18,16 @@ use tokio::net::TcpListener;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn client(base_url: &str, user: &str) -> JenkinsClient {
+/// The logger stays silent: debug is off and the client never logs errors
+/// itself, so its directory is never created.
+fn client_with(base_url: &str, user: &str, timeout_ms: u64, use_crumb: bool) -> JenkinsClient {
     let http = Http::new(HttpOptions {
         base_url: base_url.to_string(),
         user: user.to_string(),
         token: Box::new(|| Ok("secret-token".to_string())),
-        timeout_ms: Some(2_000),
+        timeout_ms: Some(timeout_ms),
         transport_retries: Some(0),
-        use_crumb: false,
+        use_crumb,
         extra_ca_files: vec![],
         logger: Arc::new(Logger::new(
             std::env::temp_dir().join("jenkins-cli-client-tests"),
@@ -34,6 +36,10 @@ fn client(base_url: &str, user: &str) -> JenkinsClient {
     })
     .unwrap();
     JenkinsClient::new(http, user, None)
+}
+
+fn client(base_url: &str, user: &str) -> JenkinsClient {
+    client_with(base_url, user, 2_000, false)
 }
 
 /// A response recorded from the disposable controller by
@@ -94,21 +100,7 @@ async fn a_crumb_body_that_never_arrives_times_out_before_the_write_is_sent() {
             held.push(socket);
         }
     });
-    let http = Http::new(HttpOptions {
-        base_url: base.clone(),
-        user: "alice".to_string(),
-        token: Box::new(|| Ok("secret-token".to_string())),
-        timeout_ms: Some(300),
-        transport_retries: Some(0),
-        use_crumb: true,
-        extra_ca_files: vec![],
-        logger: Arc::new(Logger::new(
-            std::env::temp_dir().join("jenkins-cli-client-tests"),
-            "test",
-        )),
-    })
-    .unwrap();
-    let error = JenkinsClient::new(http, "alice", None)
+    let error = client_with(&base, "alice", 300, true)
         .stop_build(&format!("{base}/job/app/1/"))
         .await
         .unwrap_err();
@@ -135,21 +127,7 @@ async fn stalling_server(head: &'static [u8]) -> String {
 }
 
 async fn abort_input_against(base: &str, use_crumb: bool) -> PostSubmission {
-    let http = Http::new(HttpOptions {
-        base_url: base.to_string(),
-        user: "alice".to_string(),
-        token: Box::new(|| Ok("secret-token".to_string())),
-        timeout_ms: Some(300),
-        transport_retries: Some(0),
-        use_crumb,
-        extra_ca_files: vec![],
-        logger: Arc::new(Logger::new(
-            std::env::temp_dir().join("jenkins-cli-client-tests"),
-            "test",
-        )),
-    })
-    .unwrap();
-    JenkinsClient::new(http, "alice", None)
+    client_with(base, "alice", 300, use_crumb)
         .submit_pending_input(
             &format!("{base}/job/app/1/input/Gate/abort"),
             InputOperation::Abort,
