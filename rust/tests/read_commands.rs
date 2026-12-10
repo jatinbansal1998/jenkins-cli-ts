@@ -20,6 +20,11 @@ fn cli(home: &TempDir, server: &MockServer) -> Command {
         .env("JENKINS_URL", server.uri())
         .env("JENKINS_USER", "ci")
         .env("JENKINS_API_TOKEN", "synthetic-token");
+    // Winsock cannot load its provider without SystemRoot, so on Windows a
+    // cleared environment turns every connect into a network error.
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
     command
 }
 
