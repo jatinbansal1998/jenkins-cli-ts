@@ -32,6 +32,21 @@ where
     Ok(Some(serde_json::from_value(value).ok()))
 }
 
+/// For the job cache's `lastBuild`: `null` is `Some(None)` (never built), and
+/// a value of the wrong shape is `None` (unknown), as `normalizeCachedLastBuild`
+/// in TS. A wrong shape must not read as "never built".
+pub fn nullable_or_unknown<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(Some(None));
+    }
+    Ok(serde_json::from_value(value).ok().map(Some))
+}
+
 /// A list whose entries of the wrong shape are dropped one by one.
 pub fn lenient_list<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
 where
@@ -713,7 +728,7 @@ pub struct JenkinsJob {
     pub disabled: Option<bool>,
     #[serde(
         default,
-        deserialize_with = "lenient_nullable",
+        deserialize_with = "nullable_or_unknown",
         skip_serializing_if = "Option::is_none"
     )]
     pub last_build: Option<Option<JobLastBuild>>,

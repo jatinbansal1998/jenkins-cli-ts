@@ -398,7 +398,10 @@ mod tests {
             &path,
             r#"{"jenkinsUrl":"https://ci","user":"u","fetchedAt":"2026-01-01T00:00:00.000Z","folderDepth":3,
                 "jobs":[{"name":"a","url":"https://ci/job/a/ ","lastBuild":{"number":-1,"url":"x"}},
-                        {"name":"b","url":"https://ci/job/b","disabled":"yes","lastBuild":null}]}"#,
+                        {"name":"b","url":"https://ci/job/b","disabled":"yes","lastBuild":null},
+                        {"name":"c","url":"https://ci/job/c","lastBuild":"x"},
+                        {"name":"d","url":"https://ci/job/d","lastBuild":{"url":"x"}},
+                        {"name":"e","url":"https://ci/job/e","lastBuild":{"number":1.5,"url":"x"}}]}"#,
         )
         .unwrap();
         let cache = read_job_cache(dir.path(), "https://ci").unwrap();
@@ -406,5 +409,9 @@ mod tests {
         assert_eq!(cache.jobs[0].last_build, None);
         assert_eq!(cache.jobs[1].last_build, Some(None));
         assert_eq!(cache.jobs[1].disabled, None);
+        // Malformed activity is unknown, not "never built".
+        for job in &cache.jobs[2..] {
+            assert_eq!(job.last_build, None, "{}", job.name);
+        }
     }
 }
