@@ -287,24 +287,43 @@ async fn a_queued_replay_from_before_the_post_is_not_taken_for_the_new_one() {
 
 #[tokio::test]
 async fn rerun_last_build_triggers_nothing_when_its_parameters_cannot_be_read() {
-    // A real controller does not fail a build-details read on demand. The job
-    // status reads those details best effort, so the failure must not read
-    // as a build without parameters and rerun with the job's defaults.
+    // A real controller does not fail a build-details read on demand, so the
+    // recorded job status is served and the details read answers 500. The
+    // job status reads those details best effort, so the failure must not
+    // read as a build without parameters and rerun with the job's defaults.
+    let recording = recorded("job-last-build");
+    let (job_path, tree) = recording["source"]["request"]["path"]
+        .as_str()
+        .unwrap()
+        .split_once("api/json?tree=")
+        .unwrap();
+    let body = recording["response"]["body"].as_str().unwrap();
+    let last_build =
+        serde_json::from_str::<serde_json::Value>(body).unwrap()["lastBuild"]["number"]
+            .as_i64()
+            .unwrap();
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/job/app/api/json"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "lastBuild": { "number": 5, "result": "SUCCESS", "building": false }
-        })))
+        .and(path(format!("{job_path}api/json")))
+        .and(query_param("tree", tree))
+        .respond_with(
+            ResponseTemplate::new(recording["response"]["status"].as_u64().unwrap() as u16)
+                .insert_header(
+                    "content-type",
+                    recording["response"]["headers"]["content-type"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .set_body_string(body),
+        )
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/job/app/5/api/json"))
+        .and(path(format!("{job_path}{last_build}/api/json")))
         .respond_with(ResponseTemplate::new(500))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
-        .and(path("/job/app/build"))
         .respond_with(ResponseTemplate::new(201))
         .expect(0)
         .mount(&server)
@@ -328,9 +347,9 @@ async fn rerun_last_build_triggers_nothing_when_its_parameters_cannot_be_read() 
         client: client(&server.uri(), "ci"),
         cache_dir: cache.path().to_path_buf(),
     };
-    let job_url = format!("{}/job/app/", server.uri());
+    let job_url = format!("{}{job_path}", server.uri());
 
-    let result = jenkins_cli::commands::rerun::rerun_last_build(&session, &job_url, "app").await;
+    let result = jenkins_cli::commands::rerun::rerun_last_build(&session, &job_url, "job").await;
 
     assert!(result.is_err());
 }
