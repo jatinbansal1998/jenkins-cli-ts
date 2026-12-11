@@ -79,11 +79,52 @@ pub struct BuildPreContext {
     pub parameter_definitions: Option<Vec<JobParameterDefinition>>,
     pub parameter_discovery_attempted: bool,
     pub sensitive_parameter_names: BTreeSet<String>,
+    /// Current local git branch, offered first in branch choices when set.
+    pub git_branch: Option<String>,
+}
+
+/// Branch choices with the current git branch first (deduplicated
+/// case-insensitively against cached/default branches).
+pub fn branch_choices_with_git(cached: &[String], git_branch: Option<&str>) -> Vec<String> {
+    let mut combined = Vec::with_capacity(cached.len() + 1);
+    if let Some(branch) = git_branch.map(str::trim).filter(|b| !b.is_empty()) {
+        combined.push(branch.to_string());
+    }
+    combined.extend(cached.iter().cloned());
+    dedupe_case_insensitive(&combined)
+}
+
+/// Builds picker rows, labelling the current git branch while keeping the
+/// raw branch name as the submitted value.
+pub fn branch_picker_options(
+    choices: &[String],
+    removable: &[String],
+    git_branch: Option<&str>,
+) -> Vec<PromptOption> {
+    let git_branch = git_branch.map(str::trim).filter(|b| !b.is_empty());
+    let mut options: Vec<PromptOption> = choices
+        .iter()
+        .map(|branch| {
+            let label = if git_branch.is_some_and(|current| current.eq_ignore_ascii_case(branch)) {
+                format!("{branch} (current git branch)")
+            } else {
+                branch.clone()
+            };
+            PromptOption::new(branch, label)
+        })
+        .collect();
+    if !removable.is_empty() {
+        options.push(PromptOption::new(
+            BRANCH_REMOVE_VALUE,
+            "Remove cached branch",
+        ));
+    }
+    options
 }
 
 /// The job picker's answer.
 pub enum JobPick {
-    Selected(JenkinsJob),
+    Selected(Box<JenkinsJob>),
     /// What was typed, offered again if the picker reopens.
     Cancelled(String),
 }
@@ -209,11 +250,10 @@ impl BuildPreContext {
         if job_url.is_empty() {
             return Step::Go(BuildPreState::Entry);
         }
-        self.branch_choices = dedupe_case_insensitive(&cached_branches(
-            &self.cache_dir,
-            &self.jenkins_url,
-            &job_url,
-        ));
+        self.branch_choices = branch_choices_with_git(
+            &cached_branches(&self.cache_dir, &self.jenkins_url, &job_url),
+            self.git_branch.as_deref(),
+        );
         self.removable_branches = dedupe_case_insensitive(&cached_branch_history(
             &self.cache_dir,
             &self.jenkins_url,
@@ -400,17 +440,11 @@ pub async fn run_build_pre_flow(
                 None => context.leave_build_mode(),
             },
             BranchSelect => {
-                let mut options: Vec<PromptOption> = context
-                    .branch_choices
-                    .iter()
-                    .map(|branch| PromptOption::new(branch, branch))
-                    .collect();
-                if !context.removable_branches.is_empty() {
-                    options.push(PromptOption::new(
-                        BRANCH_REMOVE_VALUE,
-                        "Remove cached branch",
-                    ));
-                }
+                let options = branch_picker_options(
+                    &context.branch_choices,
+                    &context.removable_branches,
+                    context.git_branch.as_deref(),
+                );
                 match prompts::branch_picker(
                     "Branch name (press Esc for build mode)",
                     options,
@@ -518,7 +552,13 @@ async fn remove_branch_choice(context: &mut BuildPreContext, branch: &str) -> Re
     }
     if remove_cached_branch(&context.cache_dir, &context.jenkins_url, &job_url, branch).await? {
         context.removable_branches = remove_branch(&context.removable_branches, branch);
-        context.branch_choices = remove_branch(&context.branch_choices, branch);
+        if !context
+            .git_branch
+            .as_deref()
+            .is_some_and(|current| current.to_lowercase() == branch.to_lowercase())
+        {
+            context.branch_choices = remove_branch(&context.branch_choices, branch);
+        }
     }
     Ok(())
 }
@@ -687,5 +727,43 @@ mod tests {
             Step::Done(Terminal::ExitCommand)
         );
         assert_eq!(ctx.initial_query.as_deref(), Some("ap"));
+    }
+
+    #[test]
+    fn current_git_branch_comes_first_in_branch_choices_with_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = context(dir.path());
+        ctx.git_branch = Some("feature/infer".to_string());
+        ctx.build_mode_prompted = true;
+        ctx.parameter_mode = Some(ParameterMode::Branch);
+        assert_eq!(ctx.after_discovery(), Step::Go(BuildPreState::BranchSelect));
+        assert_eq!(ctx.branch_choices[0], "feature/infer");
+        let options = branch_picker_options(
+            &ctx.branch_choices,
+            &ctx.removable_branches,
+            ctx.git_branch.as_deref(),
+        );
+        assert_eq!(options[0].value, "feature/infer");
+        assert_eq!(options[0].label, "feature/infer (current git branch)");
+        assert_eq!(options[1].value, "development");
+        assert_eq!(options[1].label, "development");
+    }
+
+    #[tokio::test]
+    async fn removing_unicode_case_equivalent_cached_branch_keeps_current_git_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        record_branch_selection(dir.path(), "https://jenkins.example.com", JOB, "äfeature")
+            .await
+            .unwrap();
+        let mut ctx = context(dir.path());
+        ctx.git_branch = Some("Äfeature".to_string());
+        ctx.build_mode_prompted = true;
+        ctx.parameter_mode = Some(ParameterMode::Branch);
+        assert_eq!(ctx.after_discovery(), Step::Go(BuildPreState::BranchSelect));
+        assert_eq!(ctx.branch_choices[0], "Äfeature");
+
+        remove_branch_choice(&mut ctx, "äfeature").await.unwrap();
+        assert_eq!(ctx.branch_choices[0], "Äfeature");
+        assert!(ctx.removable_branches.is_empty());
     }
 }

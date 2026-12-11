@@ -29,10 +29,12 @@ use crate::util::normalize_optional_string;
 pub const JENKINS_READ_LIMIT: usize = 6;
 pub const DEFAULT_FOLDER_DEPTH: u64 = 3;
 const MAX_FOLDER_DEPTH: u64 = 10;
+const MULTIBRANCH_CLASS: &str =
+    "org.jenkinsci.plugins.workflow.multibranch.WorkflowMultiBranchProject";
 /// Container classes whose children are jobs, walked the same way.
 const FOLDER_CLASSES: [&str; 3] = [
     "com.cloudbees.hudson.plugins.folder.Folder",
-    "org.jenkinsci.plugins.workflow.multibranch.WorkflowMultiBranchProject",
+    MULTIBRANCH_CLASS,
     "jenkins.branch.OrganizationFolder",
 ];
 const CAUSE_FIELDS: &str = "_class,shortDescription,userId,userName,upstreamProject,upstreamBuild";
@@ -41,7 +43,7 @@ const REPLAY_CAUSE_FIELDS: &str = "_class,shortDescription,userId";
 const REPLAY_SEARCH_DEPTH: u64 = 20;
 const BUILD_ACTION_FIELDS: &str = "parameters[_class,name,value],_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls,causes[shortDescription,userId,userName]";
 const BUILD_POLL_FIELDS: &str = "number,result,building,timestamp,duration,estimatedDuration,actions[_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls]";
-const FOLDER_LEAF_FIELDS: &str = "_class,name,fullName,url,disabled,lastBuild[number,url,result,building,timestamp,duration,estimatedDuration]";
+const FOLDER_LEAF_FIELDS: &str = "_class,name,fullName,url,disabled,lastBuild[number,url,result,building,timestamp,duration,estimatedDuration,actions[remoteUrls,lastBuiltRevision[branch[name]]]]";
 /// Jenkins reads a config.xml POST as text; without a charset the servlet
 /// container decodes it as ISO-8859-1 and corrupts non-ASCII characters.
 const XML_CONTENT_TYPE: &str = "application/xml; charset=UTF-8";
@@ -183,8 +185,8 @@ impl JenkinsClient {
             .await?;
         let mut jobs = Vec::new();
         let mut seen = HashSet::new();
-        for leaf in leaves {
-            let Some(job) = normalize_job(&leaf) else {
+        for (leaf, is_multibranch) in leaves {
+            let Some(job) = normalize_job(&leaf, is_multibranch) else {
                 output::print_warning(&format!(
                     "Skipping malformed job entry: {}",
                     describe_raw_job(&leaf)
@@ -253,24 +255,27 @@ impl JenkinsClient {
     }
 
     /// Walks folders depth-first, fetching ones Jenkins truncated at the
-    /// folder depth, and returns the leaves in order.
+    /// folder depth, and returns each leaf paired with whether its direct
+    /// parent is a multibranch project.
     async fn collect_folder_items(
         &self,
         items: Vec<ApiJob>,
         leaf_fields: &str,
         label: &str,
-    ) -> Result<Vec<ApiJob>, CliError> {
-        let mut stack: Vec<ApiJob> = items.into_iter().rev().collect();
+    ) -> Result<Vec<(ApiJob, bool)>, CliError> {
+        let mut stack: Vec<(ApiJob, bool)> =
+            items.into_iter().rev().map(|item| (item, false)).collect();
         let mut leaves = Vec::new();
-        while let Some(item) = stack.pop() {
+        while let Some((item, parent_is_multibranch)) = stack.pop() {
             let is_folder = item
                 .class
                 .as_deref()
                 .is_some_and(|class| FOLDER_CLASSES.contains(&class));
             if !is_folder {
-                leaves.push(item);
+                leaves.push((item, parent_is_multibranch));
                 continue;
             }
+            let is_multibranch = item.class.as_deref() == Some(MULTIBRANCH_CLASS);
             let children = if let Some(children) = item.jobs {
                 children
             } else if let Some(folder_url) = &item.url {
@@ -291,7 +296,12 @@ impl JenkinsClient {
             } else {
                 continue;
             };
-            stack.extend(children.into_iter().rev());
+            stack.extend(
+                children
+                    .into_iter()
+                    .rev()
+                    .map(|child| (child, is_multibranch)),
+            );
         }
         Ok(leaves)
     }

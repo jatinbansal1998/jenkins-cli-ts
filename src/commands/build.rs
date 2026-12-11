@@ -17,7 +17,8 @@ use crate::config::resolve::assert_protected_mutation_allowed;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode, exit_code_for_build_result};
 use crate::flows::build_pre::{
-    BRANCH_REMOVE_VALUE, BuildPreContext, BuildPreState, ParameterMode, run_build_pre_flow,
+    BRANCH_REMOVE_VALUE, BuildPreContext, BuildPreState, ParameterMode, branch_choices_with_git,
+    branch_picker_options, run_build_pre_flow,
 };
 use crate::flows::job_parameters::{print_parameter_summary, prompt_for_discovered_parameters};
 use crate::flows::job_picker::pick_job;
@@ -36,13 +37,16 @@ use crate::jobs::state::{
     cached_branch_history, cached_branches, dedupe_case_insensitive, known_stage_total,
     record_known_stage_total, remove_branch, remove_cached_branch,
 };
-use crate::jobs::{load_jobs, resolve_job_match_refreshing};
+use crate::jobs::{load_jobs_checked, resolve_job_match_refreshing};
 use crate::output::{
     emit_json_success, print_error, print_hint, print_line, print_ok, print_warning,
 };
 use crate::prompts::{self, PromptOption, Text, operation_cancelled};
 use crate::session::{OutputMode, Session};
-use crate::targets::{UrlFlag, ensure_valid_url, normalize_controller_target_url};
+use crate::targets::{
+    UrlFlag, ensure_valid_url, infer_job_non_interactive, maybe_refresh_for_git_branch,
+    normalize_controller_target_url, record_repo_recent_for_session,
+};
 use crate::watch::follow::{BuildFollower, FollowEvent, FollowTarget};
 use crate::watch::notify::notify_build_complete;
 use crate::watch::output::{
@@ -370,8 +374,9 @@ fn resolve_trigger_config(
     })
 }
 
-/// `--job-url` as given, else the cached job matching `--job`. Unlike other
-/// commands, build reports which job a name matched.
+/// `--job-url` as given, else the cached job matching `--job`, else repo-aware
+/// git inference. Unlike other commands, build reports which job a `--job`
+/// query matched.
 async fn resolve_build_job(
     session: &Session,
     job: Option<&str>,
@@ -379,15 +384,15 @@ async fn resolve_build_job(
 ) -> Result<(String, String, bool), CliError> {
     if let Some(url) = normalize_optional_job_url(job_url) {
         ensure_valid_url(&url, "job-url")?;
+        record_repo_recent_for_session(session, &url).await;
         return Ok((url.clone(), url, false));
     }
-    let jobs = load_build_jobs(session).await?;
+    let (jobs, freshly_fetched) = load_build_jobs_checked(session).await?;
     let query = job.map(str::trim).unwrap_or_default();
     if query.is_empty() {
-        return Err(CliError::usage(
-            "Missing required --job.",
-            vec!["Pass --job <name> or use --job-url <url>.".to_string()],
-        ));
+        let selected = infer_job_non_interactive(session, &jobs, freshly_fetched).await?;
+        record_repo_recent_for_session(session, &selected.url).await;
+        return Ok((selected.url.clone(), job_display_name(&selected), false));
     }
     let selected = resolve_job_match_refreshing(
         &session.client,
@@ -397,18 +402,19 @@ async fn resolve_build_job(
         &jobs,
     )
     .await?;
+    record_repo_recent_for_session(session, &selected.url).await;
     Ok((selected.url.clone(), job_display_name(&selected), true))
 }
 
-async fn load_build_jobs(session: &Session) -> Result<Vec<JenkinsJob>, CliError> {
-    let jobs = load_jobs(
+async fn load_build_jobs_checked(session: &Session) -> Result<(Vec<JenkinsJob>, bool), CliError> {
+    let (cache, freshly_fetched) = load_jobs_checked(
         &session.client,
         &session.job_cache_env(),
         &session.cache_dir,
         false,
     )
-    .await?
-    .jobs;
+    .await?;
+    let jobs = cache.jobs;
     if jobs.is_empty() {
         return Err(CliError::new(
             ErrorCode::JobCacheEmpty,
@@ -416,7 +422,7 @@ async fn load_build_jobs(session: &Session) -> Result<Vec<JenkinsJob>, CliError>
             vec!["Run `jenkins-cli list --refresh` to fetch jobs from Jenkins.".to_string()],
         ));
     }
-    Ok(jobs)
+    Ok((jobs, freshly_fetched))
 }
 
 async fn run_build_once(
@@ -803,11 +809,19 @@ async fn resolve_interactive_build_selection(
     if let Some(url) = &provided_url {
         ensure_valid_url(url, "job-url")?;
     }
+    let query = request.job.as_deref().map(str::trim).unwrap_or_default();
     let jobs = match provided_url {
         Some(_) => Vec::new(),
-        None => load_build_jobs(session).await?,
+        None => {
+            let (jobs, freshly_fetched) = load_build_jobs_checked(session).await?;
+            if query.is_empty() {
+                maybe_refresh_for_git_branch(session, jobs, freshly_fetched).await?
+            } else {
+                jobs
+            }
+        }
     };
-    let query = request.job.as_deref().map(str::trim).unwrap_or_default();
+    let git_branch = session.git_context().and_then(|git| git.branch.clone());
     let branch = request.branch.clone().unwrap_or_default();
     let parameter_mode = if !branch.is_empty() {
         Some(ParameterMode::Branch)
@@ -827,6 +841,7 @@ async fn resolve_interactive_build_selection(
         branch,
         custom_params: clone_params(&request.custom_params),
         parameter_mode,
+        git_branch: git_branch.clone(),
         ..BuildPreContext::default()
     };
     let start = match provided_url {
@@ -842,6 +857,7 @@ async fn resolve_interactive_build_selection(
                 &session.env.jenkins_url,
                 &jobs,
                 initial_query,
+                session.git_context(),
             )
         },
         async |job_url| session.client.get_job_parameter_definitions(job_url).await,
@@ -852,7 +868,7 @@ async fn resolve_interactive_build_selection(
                 &context.branch_param,
                 &context.branch,
                 &context.custom_params,
-                async || prompt_for_branch(session, &job_url).await,
+                async || prompt_for_branch(session, &job_url, git_branch.as_deref()).await,
             )
             .await
         },
@@ -897,6 +913,7 @@ async fn resolve_interactive_build_selection(
     let Some(job_url) = normalize_optional_job_url(context.selected_job_url.as_deref()) else {
         return Err(CliError::usage("Job name is required.", vec![]));
     };
+    record_repo_recent_for_session(session, &job_url).await;
     let matched_from_search = provided_url
         .as_deref()
         .is_none_or(|provided| !are_same_job_urls(Some(&job_url), Some(provided)));
@@ -923,13 +940,20 @@ async fn resolve_interactive_build_selection(
     })
 }
 
-/// The branch for a job's branch parameter: picked from the cached
-/// branches, or typed. Esc is `OPERATION_CANCELLED`.
-async fn prompt_for_branch(session: &Session, job_url: &str) -> Result<String, CliError> {
+/// The branch for a job's branch parameter: current git branch first (when in
+/// a checkout), then cached branches, or typed. Esc is `OPERATION_CANCELLED`.
+async fn prompt_for_branch(
+    session: &Session,
+    job_url: &str,
+    git_branch: Option<&str>,
+) -> Result<String, CliError> {
     let cache_dir = &session.cache_dir;
     let jenkins_url = &session.env.jenkins_url;
-    let cached = cached_branches(cache_dir, jenkins_url, job_url);
-    if cached.is_empty() {
+    let mut choices = branch_choices_with_git(
+        &cached_branches(cache_dir, jenkins_url, job_url),
+        git_branch,
+    );
+    if choices.is_empty() {
         let answer = prompts::text(Text {
             message: "Branch name",
             placeholder: Some("e.g. main"),
@@ -938,20 +962,10 @@ async fn prompt_for_branch(session: &Session, job_url: &str) -> Result<String, C
         .ok_or_else(operation_cancelled)?;
         return Ok(answer.trim().to_string());
     }
-    let mut choices = dedupe_case_insensitive(&cached);
     let mut removable =
         dedupe_case_insensitive(&cached_branch_history(cache_dir, jenkins_url, job_url));
     loop {
-        let mut options: Vec<PromptOption> = choices
-            .iter()
-            .map(|branch| PromptOption::new(branch, branch))
-            .collect();
-        if !removable.is_empty() {
-            options.push(PromptOption::new(
-                BRANCH_REMOVE_VALUE,
-                "Remove cached branch",
-            ));
-        }
+        let options = branch_picker_options(&choices, &removable, git_branch);
         let response = prompts::branch_picker("Branch name", options, Some("e.g. main"))?
             .ok_or_else(operation_cancelled)?;
         if response == BRANCH_REMOVE_VALUE {
@@ -964,7 +978,11 @@ async fn prompt_for_branch(session: &Session, job_url: &str) -> Result<String, C
             let picked = picked.trim();
             if remove_cached_branch(cache_dir, jenkins_url, job_url, picked).await? {
                 removable = remove_branch(&removable, picked);
-                choices = remove_branch(&choices, picked);
+                if !git_branch
+                    .is_some_and(|current| current.to_lowercase() == picked.to_lowercase())
+                {
+                    choices = remove_branch(&choices, picked);
+                }
             }
             continue;
         }

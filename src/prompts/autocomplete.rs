@@ -43,6 +43,9 @@ pub struct AutocompleteState {
     pub selected: Vec<String>,
     /// Arrow keys were used last, so Space toggles instead of typing.
     pub navigating: bool,
+    /// True only until a non-empty query is entered; erasing a query keeps
+    /// showing that query's matches rather than reverting to git-ranked options.
+    showing_context: bool,
     pub phase: Phase,
 }
 
@@ -72,6 +75,7 @@ impl AutocompleteState {
             options,
             cursor: 0,
             navigating: false,
+            showing_context: initial_input.trim().is_empty(),
             phase: Phase::Active,
         };
         state.input = initial_input.chars().collect();
@@ -186,6 +190,9 @@ impl AutocompleteState {
         if typed == self.filtered_for {
             return;
         }
+        if !typed.trim().is_empty() {
+            self.showing_context = false;
+        }
         self.filtered_for = typed.clone();
         self.options = source(&typed);
         self.cursor = self
@@ -237,7 +244,13 @@ impl AutocompleteState {
         format!(" {before}{}{after}", style(at).reverse())
     }
 
-    fn render(&self, message: &str, max_items: usize, rows: usize) -> String {
+    fn render(
+        &self,
+        message: &str,
+        context_label: Option<&str>,
+        max_items: usize,
+        rows: usize,
+    ) -> String {
         let symbol = match self.phase {
             Phase::Active => style("◆").cyan(),
             Phase::Error(_) => style("▲").yellow(),
@@ -283,12 +296,17 @@ impl AutocompleteState {
         } else {
             style(S_BAR_END).cyan()
         };
-        let mut lines = vec![
-            format!("{gray_bar}"),
-            format!("{symbol}  {message}"),
-            format!("{bar}"),
-            format!("{bar}  {}{}", style("Search:").dim(), self.search_text()),
-        ];
+        let mut lines = vec![format!("{gray_bar}"), format!("{symbol}  {message}")];
+        if let Some(label) = context_label.filter(|_| self.showing_context) {
+            lines.push(format!("{bar}  {}", style(label).dim()));
+        } else {
+            lines.push(format!("{bar}"));
+        }
+        lines.push(format!(
+            "{bar}  {}{}",
+            style("Search:").dim(),
+            self.search_text()
+        ));
         if self.options.is_empty() && !self.input.is_empty() {
             lines.push(format!("{bar}  {}", style("No matches found").yellow()));
         }
@@ -379,12 +397,13 @@ pub fn autocomplete(
     message: &str,
     placeholder: &str,
     initial_input: &str,
+    context_label: Option<&str>,
     max_items: usize,
     source: &mut OptionSource<'_>,
     check: &SelectionCheck<'_>,
 ) -> Result<Option<Vec<String>>, CliError> {
     let state = AutocompleteState::new(false, Some(placeholder), initial_input, source);
-    cancelled_or(run(state, message, max_items, source, check)).map(Option::flatten)
+    cancelled_or(run(state, message, context_label, max_items, source, check)).map(Option::flatten)
 }
 
 /// Picks several options, in the order picked. `Ok(None)`: cancelled.
@@ -403,19 +422,20 @@ pub fn autocomplete_multiselect(
             check(values)
         }
     };
-    cancelled_or(run(state, message, max_items, source, &required)).map(Option::flatten)
+    cancelled_or(run(state, message, None, max_items, source, &required)).map(Option::flatten)
 }
 
 fn run(
     mut state: AutocompleteState,
     message: &str,
+    context_label: Option<&str>,
     max_items: usize,
     source: &mut OptionSource<'_>,
     check: &SelectionCheck<'_>,
 ) -> std::io::Result<Option<Vec<String>>> {
     let mut screen = Screen::open()?;
     loop {
-        screen.draw(&state.render(message, max_items, screen.size().0))?;
+        screen.draw(&state.render(message, context_label, max_items, screen.size().0))?;
         match state.phase {
             Phase::Submit => return Ok(Some(state.selected)),
             Phase::Cancel => return Ok(None),
@@ -505,5 +525,21 @@ mod tests {
         assert_eq!(state.phase, Phase::Active);
         press(&mut state, &[Key::Escape]);
         assert_eq!(state.phase, Phase::Cancel);
+    }
+
+    #[test]
+    fn context_label_stays_hidden_after_erasing_a_typed_search() {
+        let mut state = AutocompleteState::new(false, None, "", &mut jobs);
+        let initial = state.render("Job", Some("from git: acme/app @ main"), 10, 40);
+        assert!(initial.contains("from git: acme/app @ main"));
+
+        press(&mut state, &[Key::Char('b')]);
+        let filtered = state.render("Job", Some("from git: acme/app @ main"), 10, 40);
+        assert!(!filtered.contains("from git: acme/app @ main"));
+
+        press(&mut state, &[Key::Backspace]);
+        assert_eq!(state.user_input(), "");
+        let erased = state.render("Job", Some("from git: acme/app @ main"), 10, 40);
+        assert!(!erased.contains("from git: acme/app @ main"));
     }
 }

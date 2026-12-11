@@ -10,9 +10,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   findJobCachePath,
+  integrationRuntimeDir,
   jenkinsUrl,
   observeInteractiveCli,
   parseJson,
+  pollCli,
   runCli,
   withCliHome,
 } from "./jenkins/harness";
@@ -20,6 +22,18 @@ import { jenkinsJson, post, until } from "./jenkins-rest";
 
 const down = "\u001b[B";
 const esc = "\u001b";
+
+async function runGit(...args: string[]): Promise<void> {
+  const child = Bun.spawn({
+    cmd: ["git", ...args],
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const stderr = await new Response(child.stderr).text();
+  if ((await child.exited) !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${stderr}`);
+  }
+}
 /** Triggers `job` and waits for that build to finish; returns its number. */
 async function finishedBuild(job: string, query = ""): Promise<number> {
   const endpoint = query ? `buildWithParameters${query}` : "build";
@@ -339,6 +353,142 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
         expect(session.output).toContain("Branch selected by the CLI");
       });
     }, 60_000);
+
+    test("job picker opens ranked for the current git repo, module dir, and current git branch", async () => {
+      const checkout = mkdtempSync(
+        join(tmpdir(), "jenkins-cli-infer-interactive-"),
+      );
+      try {
+        await withCliHome(async (home) => {
+          await pollCli(
+            home,
+            ["list", "--refresh", "--json"],
+            (result) =>
+              result.stdout.includes(
+                '"demo-app-multibranch/feature%2Finfer"',
+              ) &&
+              result.stdout.includes('"demo-app-multibranch/main"') &&
+              result.stdout.includes('"demo-app-worker-deploy"'),
+            60_000,
+          );
+          for (const job of [
+            "demo-app-multibranch/feature%2Finfer",
+            "demo-app-multibranch/main",
+            "demo-app-worker-deploy",
+          ]) {
+            await runCli(home, [
+              "build",
+              "--job",
+              job,
+              "--without-params",
+              "--watch",
+            ]);
+          }
+          await runCli(home, ["list", "--refresh", "--json"]);
+          const featureStatus = parseJson<{
+            data: { build: { revisions: Array<{ remoteUrl?: string }> } };
+          }>(
+            await runCli(home, [
+              "status",
+              "--job",
+              "demo-app-multibranch/feature%2Finfer",
+              "--json",
+            ]),
+          );
+          const recordedRemote =
+            featureStatus.data.build.revisions[0]?.remoteUrl;
+          expect(recordedRemote).toBeString();
+
+          await runGit(
+            "clone",
+            join(integrationRuntimeDir!, "demo-app.git"),
+            checkout,
+          );
+          await runGit("-C", checkout, "switch", "feature/infer");
+          await runGit(
+            "-C",
+            checkout,
+            "remote",
+            "set-url",
+            "origin",
+            recordedRemote!,
+          );
+
+          // Repo root on `feature/infer`: picker shows git context label and
+          // highlights the multibranch sub-job first; Enter picks it.
+          const rootPick = await observeInteractiveCli(
+            home,
+            ["params", "--no-banner"],
+            [
+              { text: "from git: demo-app @ feature/infer", input: "" },
+              {
+                text: "● demo-app-multibranch/feature%2Finfer (last: feature/infer)",
+                input: "\r",
+              },
+              {
+                text: "OK: No parameter definitions found for this job.",
+                input: "",
+              },
+            ],
+            {},
+            checkout,
+          );
+          expect(rootPick.output).toContain(
+            "demo-app-multibranch/feature%2Finfer (last: feature/infer)",
+          );
+
+          // From `worker/` on `main`: `demo-app-worker-deploy` is ranked #1.
+          await runGit("-C", checkout, "switch", "main");
+          const workerPick = await observeInteractiveCli(
+            home,
+            ["params", "--no-banner"],
+            [
+              { text: "from git: demo-app @ main", input: "" },
+              {
+                text: "● demo-app-worker-deploy (last: main)",
+                input: "\r",
+              },
+              {
+                text: "OK: No parameter definitions found for this job.",
+                input: "",
+              },
+            ],
+            {},
+            join(checkout, "worker"),
+          );
+          expect(workerPick.output).toContain(
+            "demo-app-worker-deploy (last: main)",
+          );
+
+          // `build` on a parameterized job puts the current git branch first,
+          // labelled "(current git branch)".
+          await runGit("-C", checkout, "switch", "feature/infer");
+          const branchPick = await observeInteractiveCli(
+            home,
+            [
+              "build",
+              "--job-url",
+              `${jenkinsUrl}/job/cli-branch/`,
+              "--no-banner",
+            ],
+            [
+              { text: "Build parameters", input: "\r" },
+              {
+                text: "● feature/infer (current git branch)",
+                input: esc,
+              },
+            ],
+            {},
+            checkout,
+          );
+          expect(branchPick.output).toContain(
+            "feature/infer (current git branch)",
+          );
+        });
+      } finally {
+        rmSync(checkout, { recursive: true, force: true });
+      }
+    }, 180_000);
 
     // Last: it queues a build that can never start, and cancels it after.
     test("queue shows a queued item's URL and returns to the list", async () => {

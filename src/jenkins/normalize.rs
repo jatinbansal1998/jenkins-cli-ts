@@ -7,9 +7,11 @@ use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::Value;
 
+use super::changes::short_branch_name;
 use super::models::*;
 use super::urls::{job_url_to_full_name, origin};
 use crate::error::{CliError, ErrorCode};
+use crate::git::normalize_remote_url;
 use crate::util::normalize_optional_string;
 
 const GIT_BUILD_DATA_CLASS: &str = "hudson.plugins.git.util.BuildData";
@@ -29,10 +31,16 @@ pub fn is_build_number(value: Option<i64>) -> bool {
     value.is_some_and(|number| number > 0)
 }
 
-pub fn normalize_job(job: &ApiJob) -> Option<JenkinsJob> {
+pub fn normalize_job(job: &ApiJob, multibranch: bool) -> Option<JenkinsJob> {
     let (Some(name), Some(url)) = (&job.name, &job.url) else {
         return None;
     };
+    let last_build_actions = job
+        .last_build
+        .as_ref()
+        .and_then(|build| build.as_ref())
+        .and_then(|build| build.actions.as_ref());
+    let (remotes, last_built_branch) = extract_cached_git_info(last_build_actions);
     Some(JenkinsJob {
         name: name.clone(),
         full_name: job.full_name.clone(),
@@ -44,7 +52,52 @@ pub fn normalize_job(job: &ApiJob) -> Option<JenkinsJob> {
             .last_build
             .as_ref()
             .map(|build| build.as_ref().and_then(normalize_job_last_build)),
+        remotes,
+        last_built_branch,
+        multibranch: multibranch.then_some(true),
     })
+}
+
+/// Extracts normalized remote URLs and the short branch name from the actions
+/// returned by the bulk job-list query (which omits `_class` and `SHA1` to
+/// stay compact).
+fn extract_cached_git_info(
+    actions: Option<&Vec<ApiBuildAction>>,
+) -> (Option<Vec<String>>, Option<String>) {
+    let Some(actions) = actions else {
+        return (None, None);
+    };
+    let mut remotes = Vec::new();
+    let mut branch = None;
+    for action in actions {
+        for raw in action
+            .remote_urls
+            .iter()
+            .flatten()
+            .filter_map(|value| value.as_str())
+        {
+            if let Some(normalized) = normalize_remote_url(raw)
+                && !remotes.contains(&normalized)
+            {
+                remotes.push(normalized);
+            }
+        }
+        if branch.is_none()
+            && let Some(raw_branch) = action
+                .last_built_revision
+                .as_ref()
+                .and_then(|revision| revision.branch.as_ref())
+                .and_then(|branches| branches.first())
+                .and_then(|entry| entry.name.as_deref())
+        {
+            let short = short_branch_name(raw_branch).trim();
+            if !short.is_empty() && short != "detached" {
+                branch = Some(short.to_string());
+            }
+        }
+    }
+    let remotes = (!remotes.is_empty()).then_some(remotes);
+    (remotes, branch)
 }
 
 fn normalize_job_last_build(build: &ApiBuild) -> Option<JobLastBuild> {
@@ -1502,5 +1555,44 @@ load</textarea>"#;
         assert_eq!(node.display_name, "(unknown)");
         assert_eq!((node.busy_executors, node.total_executors), (2.0, 2.0));
         assert_eq!(node.offline_cause_reason, None);
+    }
+
+    #[test]
+    fn normalize_job_extracts_git_remotes_short_branch_and_multibranch_flag() {
+        let raw: ApiJob = serde_json::from_str(
+            r#"{
+              "name": "feature%2Finfer",
+              "fullName": "demo-app-multibranch/feature%2Finfer",
+              "url": "https://ci/job/demo-app-multibranch/job/feature%252Finfer/",
+              "disabled": false,
+              "lastBuild": {
+                "number": 3,
+                "url": "https://ci/job/demo-app-multibranch/job/feature%252Finfer/3/",
+                "result": "SUCCESS",
+                "building": false,
+                "actions": [
+                  {},
+                  {
+                    "remoteUrls": ["file:/run/jenkins-cli-integration/demo-app.git/"],
+                    "lastBuiltRevision": { "branch": [{ "name": "refs/remotes/origin/feature/infer" }] }
+                  },
+                  {
+                    "remoteUrls": ["https://github.com/Acme/Shared-Lib.git"]
+                  }
+                ]
+              }
+            }"#,
+        )
+        .unwrap();
+        let job = normalize_job(&raw, true).unwrap();
+        assert_eq!(job.multibranch, Some(true));
+        assert_eq!(job.last_built_branch.as_deref(), Some("feature/infer"));
+        assert_eq!(
+            job.remotes,
+            Some(vec![
+                "/run/jenkins-cli-integration/demo-app".to_string(),
+                "github.com/acme/shared-lib".to_string(),
+            ])
+        );
     }
 }

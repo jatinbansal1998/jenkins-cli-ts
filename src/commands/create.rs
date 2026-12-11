@@ -14,7 +14,7 @@ use crate::jenkins::urls::job_url_to_full_name;
 use crate::jobs::invalidate_job_cache;
 use crate::output::{emit_json_success, print_ok, print_warning};
 use crate::session::{OutputMode, Session};
-use crate::targets::{UrlFlag, normalize_controller_target_url, resolve_job_target};
+use crate::targets::{UrlFlag, normalize_controller_target_url, resolve_job_target_explicit};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,7 +98,7 @@ async fn perform_create(
     let job_url = if url::Url::parse(copy_from).is_ok() {
         normalize_controller_target_url(copy_from, &session.env.jenkins_url, UrlFlag::CopyFrom)?
     } else {
-        resolve_job_target(session, Some(copy_from), None, non_interactive)
+        resolve_job_target_explicit(session, Some(copy_from), None, non_interactive)
             .await?
             .job_url
     };

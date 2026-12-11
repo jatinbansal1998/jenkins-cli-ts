@@ -409,6 +409,7 @@ async function prepareIntegrationFixture(): Promise<string> {
 async function createSyntheticGitRepository(): Promise<void> {
   const source = join(runtimeDir, "demo-app-source");
   const repository = join(runtimeDir, "demo-app.git");
+  const decoyRepository = join(runtimeDir, "decoy-app.git");
   const revisionPipelineRepository = join(
     runtimeDir,
     "pipeline-definitions.git",
@@ -417,7 +418,7 @@ async function createSyntheticGitRepository(): Promise<void> {
   const releaseRepositories = ["release-infra.git", "release-service.git"].map(
     (name) => join(runtimeDir, name),
   );
-  await mkdir(source, { recursive: true });
+  await mkdir(join(source, "worker"), { recursive: true });
   await runChecked(["git", "init", "--initial-branch=main"], { cwd: source });
   await runChecked(["git", "config", "user.name", "Jenkins CLI Integration"], {
     cwd: source,
@@ -429,6 +430,7 @@ async function createSyntheticGitRepository(): Promise<void> {
   await Bun.write(
     join(source, "Jenkinsfile"),
     `node {
+  checkout scm
   echo "synthetic-branch:\${params.BRANCH_TAG}"
   echo "synthetic-test:\${params.Test}"
 }
@@ -438,7 +440,16 @@ async function createSyntheticGitRepository(): Promise<void> {
     join(source, "README.md"),
     "# Synthetic Jenkins CLI integration repository\n",
   );
-  await runChecked(["git", "add", "Jenkinsfile", "README.md"], { cwd: source });
+  await Bun.write(
+    join(source, "worker", "README.md"),
+    "# Synthetic worker module\n",
+  );
+  await runChecked(
+    ["git", "add", "Jenkinsfile", "README.md", "worker/README.md"],
+    {
+      cwd: source,
+    },
+  );
   await runChecked(["git", "commit", "-m", "Add synthetic pipeline"], {
     cwd: source,
   });
@@ -452,8 +463,19 @@ async function createSyntheticGitRepository(): Promise<void> {
     cwd: source,
   });
   await runChecked(["git", "switch", "main"], { cwd: source });
+  await runChecked(["git", "switch", "-c", "feature/infer"], { cwd: source });
+  await Bun.write(
+    join(source, "README.md"),
+    "# Synthetic Jenkins CLI integration repository\n\nFeature infer.\n",
+  );
+  await runChecked(["git", "add", "README.md"], { cwd: source });
+  await runChecked(["git", "commit", "-m", "Add feature infer"], {
+    cwd: source,
+  });
+  await runChecked(["git", "switch", "main"], { cwd: source });
   for (const bareRepository of [
     repository,
+    decoyRepository,
     revisionPipelineRepository,
     revisionApplicationRepository,
     ...releaseRepositories,

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { post } from "./jenkins-rest";
 import {
   cliLogFiles,
   findJobCachePath,
@@ -3157,6 +3159,215 @@ describe.skipIf(!integrationEnabled)(
       },
       120_000,
     );
+
+    test("infers the branch job from a local git checkout, ignores decoys, and respects --job, worker/ and detached HEAD", async () => {
+      const checkout = mkdtempSync(join(tmpdir(), "jenkins-cli-infer-repo-"));
+      try {
+        await withCliHome(async (home) => {
+          // Trigger decoy-app branch indexing on demand (not during init.groovy)
+          // so startup runs only one multibranch scan and shard 1 stays idle.
+          const scan = await post(
+            "/job/decoy-app-multibranch/build?delay=0sec",
+          );
+          expect([200, 201, 302]).toContain(scan.status);
+
+          // Wait for multibranch indexing of both demo-app and decoy-app.
+          await pollCli(
+            home,
+            ["list", "--refresh", "--json"],
+            (result) =>
+              result.stdout.includes(
+                '"demo-app-multibranch/feature%2Finfer"',
+              ) &&
+              result.stdout.includes('"demo-app-multibranch/main"') &&
+              result.stdout.includes(
+                '"decoy-app-multibranch/feature%2Finfer"',
+              ) &&
+              result.stdout.includes('"decoy-app-multibranch/main"') &&
+              result.stdout.includes('"demo-app-worker-deploy"'),
+            60_000,
+          );
+
+          // Build demo-app branches, plain worker deploy job, and decoy
+          // multibranch branches so every job has checkout remoteUrls on
+          // Jenkins. Notice the job cache in `home` still predates these
+          // builds, exercising the one-shot cache refresh on miss too.
+          const featureBuilt = parseJson<{
+            data: { buildNumber: number; result: string };
+          }>(
+            await runCli(home, [
+              "build",
+              "--job",
+              "demo-app-multibranch/feature%2Finfer",
+              "--without-params",
+              "--watch",
+              "--json",
+            ]),
+          );
+          expect(featureBuilt.data.result).toBe("SUCCESS");
+          const featureBuildNumber = featureBuilt.data.buildNumber;
+
+          for (const job of [
+            "demo-app-multibranch/main",
+            "demo-app-worker-deploy",
+            "decoy-app-multibranch/main",
+            "decoy-app-multibranch/feature%2Finfer",
+          ]) {
+            const built = parseJson<{ data: { result: string } }>(
+              await runCli(home, [
+                "build",
+                "--job",
+                job,
+                "--without-params",
+                "--watch",
+                "--json",
+              ]),
+            );
+            expect(built.data.result).toBe("SUCCESS");
+          }
+
+          // Refresh the job cache so it holds remotes and last-built branches
+          // for every job we just built (including `demo-app-worker-deploy`
+          // and the `decoy-app-multibranch` decoys).
+          await runCli(home, ["list", "--refresh", "--json"]);
+
+          const featureStatus = parseJson<{
+            data: { build: { revisions: Array<{ remoteUrl?: string }> } };
+          }>(
+            await runCli(home, [
+              "status",
+              "--job",
+              "demo-app-multibranch/feature%2Finfer",
+              "--json",
+            ]),
+          );
+          const recordedRemote =
+            featureStatus.data.build.revisions[0]?.remoteUrl;
+          expect(recordedRemote).toBeString();
+
+          // Create a temp checkout on `feature/infer` whose origin matches
+          // what Jenkins recorded.
+          await git(
+            "clone",
+            join(integrationRuntimeDir!, "demo-app.git"),
+            checkout,
+          );
+          await git("-C", checkout, "switch", "feature/infer");
+          await git(
+            "-C",
+            checkout,
+            "remote",
+            "set-url",
+            "origin",
+            recordedRemote!,
+          );
+
+          const expectedHint =
+            "HINT: Job demo-app-multibranch » feature/infer (from git: origin, branch feature/infer)";
+
+          // Inferred `status` (also refreshes the stale cache once on miss).
+          const inferredStatus = await runCli(
+            home,
+            ["status", "--json"],
+            {},
+            checkout,
+          );
+          expect(inferredStatus.stderr).toContain(expectedHint);
+          expect(JSON.parse(inferredStatus.stdout)).toMatchObject({
+            ok: true,
+            command: "status",
+            data: {
+              job: "demo-app-multibranch/feature%2Finfer",
+              build: { number: featureBuildNumber },
+            },
+          });
+
+          // Inferred `logs --build <num>` (allowed without --job when inferred).
+          const inferredLogs = await runCli(
+            home,
+            ["logs", "--build", String(featureBuildNumber), "--no-follow"],
+            {},
+            checkout,
+          );
+          expect(inferredLogs.stderr).toContain(expectedHint);
+          expect(inferredLogs.stdout).toContain("synthetic-branch:");
+
+          // Inferred `build --non-interactive` triggers the multibranch sub-job.
+          const inferredBuild = await runCli(
+            home,
+            ["build", "--without-params", "--watch", "--json"],
+            {},
+            checkout,
+          );
+          expect(inferredBuild.stderr).toContain(expectedHint);
+          const buildDoc = JSON.parse(inferredBuild.stdout) as {
+            ok: boolean;
+            data: { job: string; buildNumber: number; result: string };
+          };
+          expect(buildDoc.ok).toBe(true);
+          expect(buildDoc.data.job).toBe(
+            "demo-app-multibranch/feature%2Finfer",
+          );
+          expect(buildDoc.data.buildNumber).toBeGreaterThan(featureBuildNumber);
+          expect(buildDoc.data.result).toBe("SUCCESS");
+
+          // Explicit `--job` always wins over inference and prints no hint.
+          const explicit = parseJson<{ data: { job: string } }>(
+            await runCli(
+              home,
+              ["status", "--job", "cli-no-params", "--json"],
+              {},
+              checkout,
+            ),
+          );
+          expect(explicit.data.job).toBe("cli-no-params");
+
+          // From `worker/` on `main`, `demo-app-worker-deploy` ranks first
+          // ahead of `demo-app-multibranch/main` and non-interactive refuses
+          // to guess (JOB_AMBIGUOUS with worker job listed first).
+          await git("-C", checkout, "switch", "main");
+          const workerAmbiguous = await runCliExpectFailure(
+            home,
+            ["status", "--json"],
+            {},
+            join(checkout, "worker"),
+          );
+          const workerErr = JSON.parse(workerAmbiguous.stdout) as {
+            ok: boolean;
+            error: {
+              code: string;
+              details: { candidates: Array<{ name: string }> };
+            };
+          };
+          expect(workerErr.ok).toBe(false);
+          expect(workerErr.error.code).toBe("JOB_AMBIGUOUS");
+          expect(workerErr.error.details.candidates[0]?.name).toBe(
+            "demo-app-worker-deploy",
+          );
+          expect(
+            workerErr.error.details.candidates.map((c) => c.name),
+          ).not.toContain("decoy-app-multibranch/main");
+
+          // Detached HEAD fails with "Missing required --job." naming the repo.
+          await git("-C", checkout, "checkout", "--detach", "HEAD");
+          const detached = await runCliExpectFailure(
+            home,
+            ["status", "--json"],
+            {},
+            checkout,
+          );
+          const detachedErr = JSON.parse(detached.stdout) as {
+            ok: boolean;
+            error: { code: string; message: string; hints: string[] };
+          };
+          expect(detachedErr.error.code).toBe("INVALID_USAGE");
+          expect(detachedErr.error.message).toBe("Missing required --job.");
+          expect(detachedErr.error.hints.join("\n")).toContain("demo-app");
+        });
+      } finally {
+        rmSync(checkout, { recursive: true, force: true });
+      }
+    }, 180_000);
   },
 );
 

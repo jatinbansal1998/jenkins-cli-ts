@@ -11,7 +11,7 @@ use crate::context::Context;
 use crate::error::CliError;
 use crate::output::{emit_json_success, print_ok, write_stdout};
 use crate::session::{OutputMode, Session};
-use crate::targets::{JobTarget, resolve_job_target};
+use crate::targets::{JobTarget, resolve_job_target_explicit};
 
 #[derive(Debug, Serialize)]
 struct Applied {
@@ -89,7 +89,7 @@ async fn target(
     args: &ConfigArgs,
     non_interactive: bool,
 ) -> Result<JobTarget, CliError> {
-    resolve_job_target(session, job, args.job.job_url.as_deref(), non_interactive).await
+    resolve_job_target_explicit(session, job, args.job.job_url.as_deref(), non_interactive).await
 }
 
 /// A config.xml from a file, or from stdin when `path` is `-`.

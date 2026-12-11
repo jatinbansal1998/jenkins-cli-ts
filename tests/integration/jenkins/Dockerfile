@@ -5,6 +5,7 @@ COPY --chown=jenkins:jenkins plugins.txt /usr/share/jenkins/ref/plugins.txt
 RUN jenkins-plugin-cli --plugin-file /usr/share/jenkins/ref/plugins.txt
 USER root
 RUN git config --system --add safe.directory /run/jenkins-cli-integration/demo-app.git
+RUN git config --system --add safe.directory /run/jenkins-cli-integration/decoy-app.git
 RUN git config --system --add safe.directory /run/jenkins-cli-integration/pipeline-definitions.git
 RUN git config --system --add safe.directory /run/jenkins-cli-integration/backend-api.git
 RUN git config --system --add safe.directory /run/jenkins-cli-integration/release-infra.git

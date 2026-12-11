@@ -9,6 +9,7 @@ pub mod context;
 pub mod error;
 pub mod flows;
 pub mod format;
+pub mod git;
 pub mod interrupt;
 pub mod jenkins;
 pub mod jobs;

@@ -785,6 +785,27 @@ pub struct JenkinsJob {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_build: Option<Option<JobLastBuild>>,
+    /// Normalized git remote URLs seen in the job's builds (job cache only).
+    #[serde(
+        default,
+        deserialize_with = "lenient_list",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub remotes: Option<Vec<String>>,
+    /// Short branch name from the job's last build (job cache only).
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_built_branch: Option<String>,
+    /// True when the job is a direct branch leaf of a multibranch project (job cache only).
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub multibranch: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

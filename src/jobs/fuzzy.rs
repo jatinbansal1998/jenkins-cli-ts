@@ -3,7 +3,6 @@
 //! substring matches, which outrank token overlap.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
 
 use crate::error::{CliError, ErrorCode, ErrorDetails, JobCandidate};
 use crate::format::locale_compare;
@@ -89,6 +88,19 @@ fn job_candidates(job: &JenkinsJob) -> Vec<String> {
         .collect()
 }
 
+/// Highest fuzzy score for `query` against a single job's name / full name.
+pub fn best_job_score(query: &str, job: &JenkinsJob) -> u32 {
+    let normalized_query = normalize_text(query);
+    let query_tokens = tokenize(&normalized_query);
+    job_candidates(job)
+        .iter()
+        .map(|candidate| {
+            score_candidate(&normalized_query, &query_tokens, &normalize_text(candidate))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 pub fn rank_jobs(query: &str, jobs: &[JenkinsJob]) -> Vec<RankedJob> {
     let normalized_query = normalize_text(query);
     let query_tokens = tokenize(&normalized_query);
@@ -129,13 +141,13 @@ fn score_candidate(normalized_query: &str, query_tokens: &[String], candidate: &
     if normalized_query.is_empty() || candidate.is_empty() {
         return 0;
     }
+    if candidate == normalized_query {
+        return SCORE_EXACT;
+    }
     let candidate_tokens: Vec<&str> = candidate.split(' ').collect();
     let Some(credit) = best_token_match_credit(query_tokens, &candidate_tokens) else {
         return 0;
     };
-    if candidate == normalized_query {
-        return SCORE_EXACT;
-    }
     if candidate.starts_with(normalized_query) {
         return SCORE_PREFIX;
     }
@@ -159,57 +171,97 @@ fn score_candidate(normalized_query: &str, query_tokens: &[String], candidate: &
 }
 
 /// The best total credit with each query token matched to a different
-/// candidate token, or `None` when some query token matches nothing.
+/// candidate token, or `None` when some query token cannot be paired.
+/// Solved in O(n^2 * m) with the Hungarian algorithm so long hyphenated
+/// directory or job names never trigger exponential backtracking.
 fn best_token_match_credit(query_tokens: &[String], candidate_tokens: &[&str]) -> Option<f64> {
-    if query_tokens.is_empty() {
+    let n = query_tokens.len();
+    let m = candidate_tokens.len();
+    if n == 0 || n > m {
         return None;
     }
-    let mut options: Vec<Vec<(usize, f64)>> = query_tokens
-        .iter()
-        .map(|query| {
-            candidate_tokens
-                .iter()
-                .enumerate()
-                .filter_map(|(index, candidate)| {
-                    token_match_credit(query, candidate).map(|c| (index, c))
-                })
-                .collect()
-        })
-        .collect();
-    if options.iter().any(Vec::is_empty) {
-        return None;
+    // Discrete credits (1.0, 0.85, 0.75) become nonnegative costs (0, 15, 25).
+    // Any valid complete assignment costs at most 25*n, so a forbidden edge
+    // cost of 100*n + 1 ensures a valid assignment is always preferred.
+    let forbidden: i64 = (n as i64) * 100 + 1;
+    let mut costs = vec![vec![forbidden; m + 1]; n + 1];
+    for (i, query) in query_tokens.iter().enumerate() {
+        let mut any_hit = false;
+        for (j, candidate) in candidate_tokens.iter().enumerate() {
+            if let Some(credit) = token_match_credit(query, candidate) {
+                let weight = (credit * 100.0).round() as i64;
+                costs[i + 1][j + 1] = 100 - weight;
+                any_hit = true;
+            }
+        }
+        if !any_hit {
+            return None;
+        }
     }
-    options.sort_by_key(Vec::len);
-    let mut memo: Vec<HashMap<Vec<bool>, f64>> = vec![HashMap::new(); options.len()];
-    let mut used = vec![false; candidate_tokens.len()];
-    let best = best_credit(&options, 0, &mut used, &mut memo);
-    best.is_finite().then_some(best)
-}
 
-fn best_credit(
-    options: &[Vec<(usize, f64)>],
-    query_index: usize,
-    used: &mut Vec<bool>,
-    memo: &mut Vec<HashMap<Vec<bool>, f64>>,
-) -> f64 {
-    if query_index == options.len() {
-        return 0.0;
+    let mut u = vec![0i64; n + 1];
+    let mut v = vec![0i64; m + 1];
+    let mut p = vec![0usize; m + 1];
+    let mut way = vec![0usize; m + 1];
+
+    for i in 1..=n {
+        p[0] = i;
+        let mut j0 = 0usize;
+        let mut minv = vec![i64::MAX; m + 1];
+        let mut used = vec![false; m + 1];
+        loop {
+            used[j0] = true;
+            let i0 = p[j0];
+            let mut delta = i64::MAX;
+            let mut j1 = 0usize;
+            for j in 1..=m {
+                if !used[j] {
+                    let cur = costs[i0][j] - u[i0] - v[j];
+                    if cur < minv[j] {
+                        minv[j] = cur;
+                        way[j] = j0;
+                    }
+                    if minv[j] < delta {
+                        delta = minv[j];
+                        j1 = j;
+                    }
+                }
+            }
+            for j in 0..=m {
+                if used[j] {
+                    u[p[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    minv[j] -= delta;
+                }
+            }
+            j0 = j1;
+            if p[j0] == 0 {
+                break;
+            }
+        }
+        loop {
+            let j1 = way[j0];
+            p[j0] = p[j1];
+            j0 = j1;
+            if j0 == 0 {
+                break;
+            }
+        }
     }
-    if let Some(cached) = memo[query_index].get(used.as_slice()) {
-        return *cached;
-    }
-    let mut best = f64::NEG_INFINITY;
-    for (candidate, credit) in &options[query_index] {
-        if used[*candidate] {
+
+    let mut total_weight = 0i64;
+    for (j, &row) in p.iter().enumerate().skip(1) {
+        if row == 0 {
             continue;
         }
-        used[*candidate] = true;
-        let rest = best_credit(options, query_index + 1, used, memo);
-        used[*candidate] = false;
-        best = best.max(credit + rest);
+        let cost = costs[row][j];
+        if cost >= forbidden {
+            return None;
+        }
+        total_weight += 100 - cost;
     }
-    memo[query_index].insert(used.clone(), best);
-    best
+    Some(total_weight as f64 / 100.0)
 }
 
 fn token_match_credit(query: &str, candidate: &str) -> Option<f64> {
@@ -404,6 +456,9 @@ mod tests {
             url: format!("https://ci/job/{name}/"),
             disabled: None,
             last_build: None,
+            remotes: None,
+            last_built_branch: None,
+            multibranch: None,
         }
     }
 
@@ -454,5 +509,16 @@ mod tests {
             resolve_job_match("  ", &jobs).unwrap_err().code,
             ErrorCode::InvalidUsage
         );
+    }
+
+    #[test]
+    fn many_repeated_tokens_score_in_polynomial_time() {
+        let repeated = vec!["a"; 30].join("-");
+        let exact = job(&repeated, None);
+        let suffix = job(&format!("prefix-{repeated}-deploy"), None);
+        let short = job(&vec!["a"; 29].join("-"), None);
+        assert_eq!(best_job_score(&repeated, &exact), SCORE_EXACT);
+        assert!(best_job_score(&repeated, &suffix) >= MIN_SCORE);
+        assert_eq!(best_job_score(&repeated, &short), 0);
     }
 }

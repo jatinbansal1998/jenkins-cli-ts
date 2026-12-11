@@ -33,13 +33,16 @@ pub struct KnownStageTotal {
     pub updated_at: String,
 }
 
-/// `branches` and `known_stage_totals` are keyed by `job_url_key`.
+/// `branches` and `known_stage_totals` are keyed by `job_url_key`;
+/// `repo_recent_jobs` is keyed by normalized git remote.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobState {
     pub recent_jobs: Vec<String>,
     pub branches: IndexMap<String, Vec<String>>,
     pub known_stage_totals: IndexMap<String, KnownStageTotal>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub repo_recent_jobs: IndexMap<String, Vec<String>>,
 }
 
 /// The file as written; each part is validated on its own so one bad part
@@ -53,6 +56,8 @@ struct RawJobState {
     branches: Option<IndexMap<String, serde_json::Value>>,
     #[serde(default, deserialize_with = "lenient")]
     known_stage_totals: Option<IndexMap<String, serde_json::Value>>,
+    #[serde(default, deserialize_with = "lenient")]
+    repo_recent_jobs: Option<IndexMap<String, serde_json::Value>>,
 }
 
 pub fn read_job_state(cache_dir: &Path, jenkins_url: &str) -> JobState {
@@ -92,6 +97,24 @@ pub fn read_job_state(cache_dir: &Path, jenkins_url: &str) -> JobState {
             .filter_map(|(key, entry)| {
                 let total: KnownStageTotal = serde_json::from_value(entry).ok()?;
                 (total.total_stages.is_finite() && total.total_stages > 0.0).then_some((key, total))
+            })
+            .collect(),
+        repo_recent_jobs: raw
+            .repo_recent_jobs
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, entries)| {
+                let key = key.trim().to_string();
+                if key.is_empty() {
+                    return None;
+                }
+                let entries: Vec<String> = entries
+                    .as_array()?
+                    .iter()
+                    .filter_map(|e| e.as_str().map(str::to_string))
+                    .collect();
+                let normalized = normalize_recent_jobs(&entries);
+                (!normalized.is_empty()).then_some((key, normalized))
             })
             .collect(),
     }
@@ -217,6 +240,57 @@ pub async fn record_recent_job(cache_dir: &Path, jenkins_url: &str, job_url: &st
         );
         recent.truncate(MAX_RECENT_JOBS);
         state.recent_jobs = recent;
+        Some(state)
+    })
+    .await;
+}
+
+/// Recent job URLs recorded while inside any of `repo_keys`, deduplicated in
+/// key priority order.
+pub fn repo_recent_jobs(cache_dir: &Path, jenkins_url: &str, repo_keys: &[&str]) -> Vec<String> {
+    if repo_keys.is_empty() {
+        return Vec::new();
+    }
+    let state = read_job_state(cache_dir, jenkins_url);
+    let mut combined = Vec::new();
+    for repo_key in repo_keys {
+        if let Some(entries) = state.repo_recent_jobs.get(*repo_key) {
+            combined.extend(entries.iter().cloned());
+        }
+    }
+    normalize_recent_jobs(&combined)
+}
+
+/// Records `job_url` as recently used for `repo_key`. Best effort.
+pub async fn record_repo_recent_job(
+    cache_dir: &Path,
+    jenkins_url: &str,
+    repo_key: &str,
+    job_url: &str,
+) {
+    let repo_key = repo_key.trim().to_string();
+    let job_url = normalize_job_url(job_url);
+    if repo_key.is_empty() || job_url.is_empty() {
+        return;
+    }
+    let key = job_url_key(Some(&job_url));
+    let _ = update_job_state(cache_dir, jenkins_url, |mut state| {
+        let existing = state
+            .repo_recent_jobs
+            .get(&repo_key)
+            .cloned()
+            .unwrap_or_default();
+        if existing.first() == Some(&job_url) {
+            return None;
+        }
+        let mut recent = vec![job_url.clone()];
+        recent.extend(
+            existing
+                .into_iter()
+                .filter(|entry| job_url_key(Some(entry)) != key),
+        );
+        recent.truncate(MAX_RECENT_JOBS);
+        state.repo_recent_jobs.insert(repo_key.clone(), recent);
         Some(state)
     })
     .await;
@@ -425,5 +499,26 @@ mod tests {
         ));
         drop(first);
         assert!(second.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn per_repo_recent_jobs_deduplicate_and_old_state_files_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "https://ci";
+        // State written before `repoRecentJobs` existed still loads.
+        fs::write(
+            job_state_path(dir.path(), url),
+            r#"{"recentJobs":["https://ci/job/old"],"branches":{},"knownStageTotals":{}}"#,
+        )
+        .unwrap();
+        assert!(repo_recent_jobs(dir.path(), url, &["github.com/acme/app"]).is_empty());
+
+        record_repo_recent_job(dir.path(), url, "github.com/acme/app", "https://ci/job/a/").await;
+        record_repo_recent_job(dir.path(), url, "github.com/acme/app", "https://ci/job/b").await;
+        record_repo_recent_job(dir.path(), url, "github.com/acme/app", "https://CI/job/A").await;
+        assert_eq!(
+            repo_recent_jobs(dir.path(), url, &["github.com/acme/app"]),
+            ["https://CI/job/A", "https://ci/job/b"]
+        );
     }
 }
