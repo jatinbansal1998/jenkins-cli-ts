@@ -12,34 +12,47 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.classify.outputs.code }}
+      rust: ${{ steps.classify.outputs.rust }}
+      harness: ${{ steps.classify.outputs.harness }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
 
-      # Docs-only changes skip the test suites. Anything else, or a base that
-      # cannot be diffed (a new branch), runs everything.
+      # Docs-only changes skip the test suites. Rust-only changes skip the
+      # harness tests and harness-only changes skip the Rust tests; anything
+      # else (workflows, fixtures, shell scripts), or a base that cannot be
+      # diffed (a new branch), runs everything.
       - name: Classify changed files
         id: classify
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
-          if ! changed="$(git diff --name-only "$BASE_SHA" HEAD)"; then
-            echo "code=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          rust=false
+          harness=false
+          if changed="$(git diff --name-only "$BASE_SHA" HEAD)"; then
+            printf "%s\n" "$changed"
+          else
+            changed=unknown
           fi
-          printf "%s\n" "$changed"
-          code=false
           while IFS= read -r file; do
             case "$file" in
               "") ;;
               docs/* | assets/* | .github/ISSUE_TEMPLATE/* | *.md) ;;
-              *) code=true ;;
+              src/* | tests/*.rs | Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml) rust=true ;;
+              scripts/*.ts | tests/*.ts | package.json | bun.lock | bunfig.toml | tsconfig.json | .oxlintrc.json | .oxfmtrc.json) harness=true ;;
+              *) rust=true harness=true ;;
             esac
           done <<< "$changed"
-          echo "code=$code" >> "$GITHUB_OUTPUT"
+          code=false
+          if [ "$rust" = true ] || [ "$harness" = true ]; then code=true; fi
+          {
+            echo "code=$code"
+            echo "rust=$rust"
+            echo "harness=$harness"
+          } >> "$GITHUB_OUTPUT"
 
   quality:
     name: Lint and typecheck
@@ -98,7 +111,7 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -109,15 +122,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-
-      - uses: oven-sh/setup-bun@v2
-
-      - name: Install dependencies
-        # --frozen-lockfile silently resolves from package.json without bun.lock.
-        shell: bash
-        run: |
-          test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
-          bun install --frozen-lockfile
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
         with:
@@ -136,17 +140,43 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11
 
+      # Plain cargo: the job's timeout-minutes bounds the run, which is what
+      # `bun run test` adds locally.
       - name: Test with Linux Secret Service
         if: runner.os == 'Linux'
         env:
           NO_COLOR: "1"
-        run: bash scripts/run-with-linux-keyring.sh bun run test
+        run: bash scripts/run-with-linux-keyring.sh cargo test --locked
 
       - name: Test
         if: runner.os != 'Linux'
         env:
           NO_COLOR: "1"
-        run: bun run test
+        run: cargo test --locked
+
+  harness:
+    name: Harness tests (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.harness == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        # --frozen-lockfile silently resolves from package.json without bun.lock.
+        shell: bash
+        run: |
+          test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
+          bun install --frozen-lockfile
 
       - name: Test the integration harness
         env:
@@ -365,7 +395,7 @@ jobs:
   keychain-handoff:
     name: Keychain handoff from 1.1.1 (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -385,6 +415,8 @@ jobs:
         with:
           persist-credentials: false
 
+      # keychain-handoff.sh bounds each step with scripts/run-bounded.ts,
+      # which needs Bun but no installed packages.
       - uses: oven-sh/setup-bun@v2
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
