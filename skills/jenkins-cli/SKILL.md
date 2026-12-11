@@ -48,6 +48,9 @@ jenkins-cli build api --branch main --param ENV=staging --watch --json
 
 # Rerun the last failed build
 jenkins-cli rerun api --json
+
+# Check a Declarative Jenkinsfile before pushing it (exit 1: errors, each with line and column)
+jenkins-cli lint Jenkinsfile --json
 ```
 
 `--build` takes a number or `lastSuccessful`, `lastStable`, `lastFailed`,
@@ -55,6 +58,6 @@ jenkins-cli rerun api --json
 
 ## Exit codes
 
-`0` ok · `1` build `FAILURE` or other error · `2` usage · `3` auth ·
+`0` ok · `1` build `FAILURE`, `lint` errors, or other error · `2` usage · `3` auth ·
 `4` not found · `5` protected profile · `6` Jenkins unreachable or HTTP error ·
 `7` `UNSTABLE` · `8` aborted · `9` `NOT_BUILT` · `124` `wait --timeout` elapsed.
