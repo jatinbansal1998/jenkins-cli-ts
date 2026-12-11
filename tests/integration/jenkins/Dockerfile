@@ -7,6 +7,8 @@ USER root
 RUN git config --system --add safe.directory /run/jenkins-cli-integration/demo-app.git
 RUN git config --system --add safe.directory /run/jenkins-cli-integration/pipeline-definitions.git
 RUN git config --system --add safe.directory /run/jenkins-cli-integration/backend-api.git
+RUN git config --system --add safe.directory /run/jenkins-cli-integration/release-infra.git
+RUN git config --system --add safe.directory /run/jenkins-cli-integration/release-service.git
 USER jenkins
 # The controller stops itself (and --rm removes it) even when the harness is
 # killed before it can clean up. Longer than any bounded integration run.

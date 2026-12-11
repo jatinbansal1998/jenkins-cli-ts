@@ -16,7 +16,7 @@ use crate::cli::commands::LogsArgs;
 use crate::context::Context;
 use crate::error::{CliError, EXIT_INTERRUPTED, ErrorCode};
 use crate::interrupt::CancelSignal;
-use crate::jenkins::client::{HistoryWindow, JenkinsClient};
+use crate::jenkins::client::{HistoryDetail, HistoryWindow, JenkinsClient};
 use crate::jenkins::models::{BuildStatus, ConsoleChunk};
 use crate::output::{
     JsonLogEvent, JsonLogIdentity, emit_json_log_event, print_hint, print_warning, write_stdout,
@@ -433,6 +433,11 @@ async fn pick_build(
             HistoryWindow {
                 offset: 0,
                 limit: INTERACTIVE_HISTORY_LIMIT,
+            },
+            // The picker shows only number and result.
+            HistoryDetail {
+                stages: false,
+                change_limit: None,
             },
         )
         .await?;

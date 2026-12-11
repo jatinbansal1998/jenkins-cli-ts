@@ -4,7 +4,8 @@
 use clap::{Args, Parser, Subcommand};
 
 use super::args::{
-    BuildArg, BuildUrlArg, GlobalArgs, IntervalArg, JobArgs, JsonArg, QueueUrlArg, yargs_number,
+    BuildArg, BuildUrlArg, ChangeFilterArgs, GlobalArgs, IntervalArg, JobArgs, JsonArg,
+    QueueUrlArg, yargs_number,
 };
 use super::help::{BUILD_METADATA_HELP, REPLAY_HELP};
 use crate::secret::Secret;
@@ -356,6 +357,27 @@ pub struct HistoryArgs {
     pub limit: f64,
     #[command(flatten)]
     pub json: JsonArg,
+    /// Registered positively, so `--no-changes` is the user-facing spelling.
+    #[arg(
+        long,
+        default_value_t = true,
+        overrides_with = "no_changes",
+        help = "With --json, list each build's commits, up to 20 (--no-changes to skip)"
+    )]
+    pub changes: bool,
+    #[arg(long, hide = true, overrides_with = "changes")]
+    pub no_changes: bool,
+    #[arg(
+        long,
+        default_value_t = true,
+        overrides_with = "no_stages",
+        help = "Fetch Pipeline stages and the failed step, one request per build (--no-stages to skip)"
+    )]
+    pub stages: bool,
+    #[arg(long, hide = true, overrides_with = "stages")]
+    pub no_stages: bool,
+    #[command(flatten)]
+    pub filter: ChangeFilterArgs,
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
@@ -498,6 +520,8 @@ pub struct ChangesArgs {
     pub paths: bool,
     #[arg(long, hide = true, overrides_with = "paths")]
     pub no_paths: bool,
+    #[command(flatten)]
+    pub filter: ChangeFilterArgs,
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]

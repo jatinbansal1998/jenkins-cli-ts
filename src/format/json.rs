@@ -3,9 +3,10 @@
 
 use serde::{Serialize, Serializer};
 
+use crate::jenkins::changes::{ChangeFilter, resolve_branch};
 use crate::jenkins::models::{
-    BuildParameter, BuildStatus, NodeSummary, NodesSummary, PipelineStage, QueueItemSummary,
-    Revision, RunningBuild, TriggerBuildResult,
+    BuildChangeSet, BuildFailure, BuildParameter, BuildStatus, NodeSummary, NodesSummary,
+    PipelineStage, QueueItemSummary, ResolvedBranch, Revision, RunningBuild, TriggerBuildResult,
 };
 use crate::jenkins::urls::canonical_job_url;
 
@@ -114,13 +115,24 @@ pub struct JsonBuild {
     pub queue_time_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// `branch`, else the branch the checkouts agree on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_branch: Option<ResolvedBranch>,
     /// `[]` means no git checkout; absent means the metadata was unavailable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revisions: Option<Vec<Revision>>,
+    /// History only, unless `--no-changes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change_sets: Option<Vec<BuildChangeSet>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes_truncated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parameters: Option<Vec<BuildParameter>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stages: Option<Vec<JsonStage>>,
+    /// History only: the worst stage and the step that failed in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<BuildFailure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub triggered_by: Option<String>,
 }
@@ -160,9 +172,13 @@ pub fn json_build(build: &BuildStatus) -> JsonBuild {
         estimated_duration_ms: build.estimated_duration_ms,
         queue_time_ms: build.queue_time_ms,
         branch: build.branch.clone(),
+        resolved_branch: resolve_branch(build, &ChangeFilter::default()),
         revisions: build.revisions.clone(),
+        change_sets: None,
+        changes_truncated: None,
         parameters: build.parameters.clone(),
         stages,
+        failure: build.failure.clone(),
         triggered_by: build.triggered_by.clone(),
     }
 }

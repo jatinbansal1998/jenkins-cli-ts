@@ -232,6 +232,22 @@ the same `error` body.
 
 `history --limit <n>` sets how many builds each page holds (default 5) and works
 with `--offset`; with `--json` it returns up to `n` builds in one document.
+Each build carries its result, duration, stages, failed stage, git checkouts
+and commits, so one `history --json` call answers "what ran, did it pass, how
+long, what shipped". Each checkout in `revisions[]` names the previous
+build's commit of the same repo (`previousSha`) and whether the build's
+`changeSets` list exactly what is new (`changesSincePrevious: "listed"`).
+After a branch switch Jenkins lists nothing (`"unlisted"`); compare
+`previousSha..sha` on the git host. `--no-changes` and `--no-stages` trim the
+output and the requests; `--exclude-author`, `--repo` and the other commit
+filters work on `history` and `changes` alike:
+
+```bash
+jenkins-cli history --job api --json --repo api-service --exclude-author release-bot
+```
+
+`oldestRetainedBuild`, beside `data`, is the oldest build Jenkins still keeps;
+history before it was discarded by the job's retention settings.
 `list --limit <n>` prints or returns at most `n` jobs after `--search` and
 `--active-only`.
 

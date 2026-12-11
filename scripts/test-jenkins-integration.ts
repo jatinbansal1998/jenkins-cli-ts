@@ -414,6 +414,9 @@ async function createSyntheticGitRepository(): Promise<void> {
     "pipeline-definitions.git",
   );
   const revisionApplicationRepository = join(runtimeDir, "backend-api.git");
+  const releaseRepositories = ["release-infra.git", "release-service.git"].map(
+    (name) => join(runtimeDir, name),
+  );
   await mkdir(source, { recursive: true });
   await runChecked(["git", "init", "--initial-branch=main"], { cwd: source });
   await runChecked(["git", "config", "user.name", "Jenkins CLI Integration"], {
@@ -453,6 +456,7 @@ async function createSyntheticGitRepository(): Promise<void> {
     repository,
     revisionPipelineRepository,
     revisionApplicationRepository,
+    ...releaseRepositories,
   ]) {
     await runChecked(["git", "clone", "--bare", source, bareRepository]);
     if (process.platform !== "win32") {

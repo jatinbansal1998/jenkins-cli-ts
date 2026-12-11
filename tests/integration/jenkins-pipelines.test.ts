@@ -43,6 +43,37 @@ function countBy(values: string[]): Map<string, number> {
   return counts;
 }
 
+/** `history --json`, as the release history scenario reads it. */
+type ReleaseRevision = {
+  repo?: string;
+  branch?: string;
+  sha: string;
+  previousSha?: string;
+  changesSincePrevious?: string;
+};
+type HistoryBuild = {
+  number: number;
+  result: string;
+  branch?: string;
+  resolvedBranch?: { name: string; source: string };
+  revisions: ReleaseRevision[];
+  changeSets?: Array<{
+    revision?: { repo?: string };
+    changes: Array<{ message?: string; author?: string }>;
+  }>;
+  changesTruncated?: boolean;
+  stages?: unknown[];
+  failure?: { stageName?: string };
+};
+type HistoryDocument = {
+  oldestRetainedBuild?: number;
+  data: HistoryBuild[];
+};
+/** One repo's checkout in a `history --json` build. */
+function repoOf(build: HistoryBuild | undefined, repo: string) {
+  return build?.revisions.find((revision) => revision.repo === repo);
+}
+
 /** Run git with a fixed synthetic identity; fails loudly on a non-zero exit. */
 async function git(...args: string[]): Promise<string> {
   const child = Bun.spawn({
@@ -1006,6 +1037,215 @@ describe.skipIf(!integrationEnabled)(
           ok: false,
           error: { code: "BUILD_NOT_FOUND" },
         });
+      });
+    }, 240_000);
+
+    test("history --json answers what each build shipped in one request, across a branch switch", async () => {
+      await withCliHome(async (home) => {
+        if (!integrationRuntimeDir) {
+          throw new Error(
+            "JENKINS_INTEGRATION_RUNTIME_DIR is required for the release history scenario.",
+          );
+        }
+        const runtimeDir = integrationRuntimeDir;
+        const jobUrl = `${jenkinsUrl}/job/cli-release-history/`;
+        const deploy = async (ref: string) =>
+          parseJson<{ data: { buildNumber: number; result: string } }>(
+            // invokeCli: an UNSTABLE build exits non-zero.
+            await invokeCli(home, [
+              "build",
+              "--job-url",
+              jobUrl,
+              "--param",
+              `SERVICE_REF=${ref}`,
+              "--watch",
+              "--json",
+            ]),
+          ).data;
+        let clones = 0;
+        const pushCommit = async (
+          repo: string,
+          subject: string,
+          author = "Jenkins CLI Integration",
+        ) => {
+          const bareRepository = join(runtimeDir, `${repo}.git`);
+          const clone = join(home, `${repo}-clone-${(clones += 1)}`);
+          await git("clone", bareRepository, clone);
+          await Bun.write(join(clone, `${clones}.md`), `${subject}\n`);
+          await git("-C", clone, "add", ".");
+          await git(
+            "-c",
+            `user.name=${author}`,
+            "-c",
+            `user.email=${author.replaceAll(" ", "-").toLowerCase()}@example.invalid`,
+            "-C",
+            clone,
+            "commit",
+            "-m",
+            subject,
+          );
+          await git("-C", clone, "push", "origin", "main");
+          if (process.platform !== "win32") {
+            Bun.spawnSync({ cmd: ["chmod", "-R", "a+rX", bareRepository] });
+          }
+          return git("-C", clone, "rev-parse", "HEAD");
+        };
+
+        const first = await deploy("main");
+        await pushCommit(
+          "release-infra",
+          "Update service image",
+          "release-bot",
+        );
+        const serviceFix = await pushCommit(
+          "release-service",
+          "Fix checkout timeout",
+        );
+        const onMain = await deploy("main");
+        // A ref this job never built: the git plugin skips its changelog.
+        const switched = await deploy("feature-alpha");
+        expect([first.result, onMain.result, switched.result]).toEqual([
+          "SUCCESS",
+          "SUCCESS",
+          "UNSTABLE",
+        ]);
+
+        const history = parseJson<HistoryDocument>(
+          await runCli(home, [
+            "history",
+            "--job-url",
+            jobUrl,
+            "--limit",
+            "3",
+            "--json",
+          ]),
+        );
+        expect(history.oldestRetainedBuild).toBe(first.buildNumber);
+        const [latest, middle, oldest] = history.data;
+        expect(history.data.map((build) => build.number)).toEqual([
+          switched.buildNumber,
+          onMain.buildNumber,
+          first.buildNumber,
+        ]);
+
+        // The branch switch: no branch parameter, checkouts disagree, and
+        // Jenkins listed nothing although the service moved.
+        expect(latest?.branch).toBeUndefined();
+        expect(latest?.resolvedBranch).toBeUndefined();
+        expect(latest?.failure?.stageName).toBe("Report");
+        expect(latest?.changeSets).toEqual([]);
+        expect(repoOf(latest, "release-service")).toMatchObject({
+          previousSha: serviceFix,
+          changesSincePrevious: "unlisted",
+        });
+        expect(repoOf(latest, "release-infra")?.changesSincePrevious).toBe(
+          "unchanged",
+        );
+
+        // Same branch as the build before: Jenkins' list is what is new.
+        expect(middle?.resolvedBranch).toEqual({
+          name: "main",
+          source: "revision",
+        });
+        expect(repoOf(middle, "release-service")).toMatchObject({
+          sha: serviceFix,
+          changesSincePrevious: "listed",
+        });
+        expect(repoOf(middle, "release-infra")?.changesSincePrevious).toBe(
+          "listed",
+        );
+        expect(
+          middle?.changeSets?.flatMap((set) =>
+            set.changes.map((change) => change.message?.trim()),
+          ),
+        ).toEqual(
+          expect.arrayContaining([
+            "Update service image",
+            "Fix checkout timeout",
+          ]),
+        );
+        expect(middle?.changesTruncated).toBe(false);
+        // The oldest build on the page has nothing older to compare with.
+        expect(repoOf(oldest, "release-service")?.previousSha).toBeUndefined();
+
+        // --repo names the checkout whose branch counts; the filters drop
+        // the bot's commit from the commit lists only.
+        const filtered = parseJson<HistoryDocument>(
+          await runCli(home, [
+            "history",
+            "--job-url",
+            jobUrl,
+            "--limit",
+            "2",
+            "--repo",
+            "release-service",
+            "--exclude-author",
+            "release-bot",
+            "--json",
+          ]),
+        );
+        expect(filtered.data[0]?.resolvedBranch).toEqual({
+          name: "feature-alpha",
+          source: "revision",
+        });
+        expect(
+          filtered.data[1]?.changeSets?.map((set) => ({
+            repo: set.revision?.repo,
+            messages: set.changes.map((change) => change.message?.trim()),
+          })),
+        ).toEqual([
+          { repo: "release-service", messages: ["Fix checkout timeout"] },
+        ]);
+        expect(filtered.data[1]?.revisions).toHaveLength(2);
+
+        const changes = parseJson<{
+          data: {
+            changeSets: Array<{ changes: Array<{ message?: string }> }>;
+            pagination: { returned: number; truncated: boolean };
+          };
+        }>(
+          await runCli(home, [
+            "changes",
+            "--job-url",
+            jobUrl,
+            "--build",
+            String(onMain.buildNumber),
+            "--exclude-author",
+            "release-bot",
+            "--json",
+          ]),
+        );
+        expect(changes.data.pagination).toMatchObject({
+          returned: 1,
+          truncated: false,
+        });
+
+        // Opting out of both leaves exactly one request: the build list.
+        const lean = parseJson<HistoryDocument>(
+          await runCli(home, [
+            "history",
+            "--job-url",
+            jobUrl,
+            "--limit",
+            "3",
+            "--no-changes",
+            "--no-stages",
+            "--debug",
+            "--json",
+          ]),
+        );
+        expect(lean.data).toHaveLength(3);
+        for (const build of lean.data) {
+          expect(build.changeSets).toBeUndefined();
+          expect(build.stages).toBeUndefined();
+          expect(build.failure).toBeUndefined();
+        }
+        expect(
+          repoOf(lean.data[0], "release-infra")?.changesSincePrevious,
+        ).toBe("unchanged");
+        const requests = await apiRequestUrls(home);
+        expect(requests).toHaveLength(1);
+        expect(requests[0]).not.toContain("changeSets");
       });
     }, 240_000);
 
