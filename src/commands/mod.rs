@@ -124,6 +124,15 @@ pub fn job_query(args: &JobArgs) -> Result<Option<String>, CliError> {
     Ok(positional.or(option))
 }
 
+/// The text of a file, or of stdin when `path` is `-`.
+pub fn read_path_or_stdin(path: &str) -> std::io::Result<String> {
+    if path != "-" {
+        return std::fs::read_to_string(path);
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map(|_| text)
+}
+
 /// `--limit`: a positive whole number.
 pub fn parse_limit(value: Option<f64>) -> Result<Option<usize>, CliError> {
     let Some(value) = value else {

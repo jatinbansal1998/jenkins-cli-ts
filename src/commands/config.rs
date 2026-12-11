@@ -1,11 +1,9 @@
 //! `config`: print a job's or folder's raw config.xml, or replace it with
 //! `--apply`. Applying is a Jenkins write, so read-only profiles block it.
 
-use std::io::Read;
-
 use serde::Serialize;
 
-use super::{job_query, open_session};
+use super::{job_query, open_session, read_path_or_stdin};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ConfigArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -96,14 +94,7 @@ async fn target(
 
 /// A config.xml from a file, or from stdin when `path` is `-`.
 pub fn read_config_xml(path: &str, flag: &str) -> Result<String, CliError> {
-    let from_stdin = path == "-";
-    let read = if from_stdin {
-        let mut text = String::new();
-        std::io::stdin().read_to_string(&mut text).map(|_| text)
-    } else {
-        std::fs::read_to_string(path)
-    };
-    let text = read.map_err(|error| {
+    let text = read_path_or_stdin(path).map_err(|error| {
         CliError::usage(
             format!("Cannot read config file {path}."),
             vec![
@@ -113,7 +104,7 @@ pub fn read_config_xml(path: &str, flag: &str) -> Result<String, CliError> {
         )
     })?;
     if text.trim().is_empty() {
-        let source = if from_stdin {
+        let source = if path == "-" {
             "from stdin".to_string()
         } else {
             format!("file {path}")
