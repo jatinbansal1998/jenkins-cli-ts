@@ -468,9 +468,12 @@ fn is_git_set(set: &BuildChangeSet) -> bool {
 
 /// Whether a git set was cut at `limit` before its head commit: Jenkins lists
 /// oldest first, so only the set's full commit IDs can tell its checkout.
-pub fn cut_before_head(sets: &[BuildChangeSet], limit: u64) -> bool {
-    sets.iter()
-        .any(|set| is_git_set(set) && !set.head_listed && set.changes.len() as u64 > limit)
+/// Without checkouts there is nothing to tell.
+pub fn cut_before_head(sets: &[BuildChangeSet], revisions: &[Revision], limit: u64) -> bool {
+    !revisions.is_empty()
+        && sets
+            .iter()
+            .any(|set| is_git_set(set) && !set.head_listed && set.changes.len() as u64 > limit)
 }
 
 /// Matches each git set to the checkout whose head commit `ids` (each set's
@@ -1388,9 +1391,11 @@ mod tests {
         )
         .unwrap();
         let mut sets = normalize_build_changes(&payload, "u", false).change_sets;
+        let revisions = extract_git_revisions(payload.actions.as_ref());
         assert_eq!(sets[0].revision, None);
-        assert!(cut_before_head(&sets, 1));
-        assert!(!cut_before_head(&sets, 2));
+        assert!(cut_before_head(&sets, &revisions, 1));
+        assert!(!cut_before_head(&sets, &revisions, 2));
+        assert!(!cut_before_head(&sets, &[], 1));
         let full: ApiBuildChangesResponse = serde_json::from_str(
             r#"{"changeSets":[{"items":[{"commitId":"i1"},{"commitId":"i2"},{"commitId":"I3"}]}]}"#,
         )
@@ -1406,7 +1411,7 @@ mod tests {
             Some("i3")
         );
         assert!(sets[0].head_listed);
-        assert!(!cut_before_head(&sets, 1));
+        assert!(!cut_before_head(&sets, &revisions, 1));
     }
 
     #[test]

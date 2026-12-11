@@ -657,8 +657,15 @@ impl JenkinsClient {
         let shown = page.len();
         page.extend(windowed.get(limit as usize).and_then(normalize));
         if let Some(change_limit) = detail.change_limit {
-            self.attribute_cut_change_sets(job_url, offset, range_end, &mut page, change_limit)
-                .await?;
+            // Only the shown builds: the lookahead's commits are never output.
+            self.attribute_cut_change_sets(
+                job_url,
+                offset,
+                range_end,
+                &mut page[..shown],
+                change_limit,
+            )
+            .await?;
         }
         link_previous_revisions(&mut page);
         page.truncate(shown);
@@ -765,13 +772,14 @@ impl JenkinsClient {
         })?;
         let payload = parse_build_changes(&body)?;
         let mut report = normalize_build_changes(&payload, build_url, include_paths);
-        if cut_before_head(&report.change_sets, limit) {
+        let revisions = extract_git_revisions(payload.actions.as_ref());
+        if cut_before_head(&report.change_sets, &revisions, limit) {
             let url = join_url(build_url, &format!("api/json?tree={CHANGE_ID_TREE}"));
             let full: ApiBuildChangesResponse =
                 self.http.get_json(&url, "fetch build commit ids").await?;
             attribute_change_sets(
                 &mut report.change_sets,
-                &extract_git_revisions(payload.actions.as_ref()),
+                &revisions,
                 &change_set_ids(full.change_set.as_ref(), full.change_sets.as_ref()),
             );
         }
@@ -788,11 +796,9 @@ impl JenkinsClient {
         page: &mut [BuildStatus],
         change_limit: u64,
     ) -> Result<(), CliError> {
-        let is_cut = |entry: &BuildStatus| {
-            entry
-                .change_sets
-                .as_deref()
-                .is_some_and(|sets| cut_before_head(sets, change_limit))
+        let is_cut = |entry: &BuildStatus| match (&entry.change_sets, &entry.revisions) {
+            (Some(sets), Some(revisions)) => cut_before_head(sets, revisions, change_limit),
+            _ => false,
         };
         if !page.iter().any(is_cut) {
             return Ok(());

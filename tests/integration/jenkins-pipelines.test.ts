@@ -1347,6 +1347,20 @@ describe.skipIf(!integrationEnabled)(
         expect(
           repoOf(withoutBots.data[0], "release-infra")?.changesSincePrevious,
         ).toBe("listed");
+
+        // A build with nothing new makes the cut one the lookahead, which is
+        // only compared with, never shown: it needs no second request.
+        const quiet = await deploy("feature-alpha");
+        const [afterQuiet, quietRequests] = await historyWithRequests([
+          "history",
+          "--job-url",
+          jobUrl,
+          "--limit",
+          "1",
+        ]);
+        expect(afterQuiet.data[0]?.number).toBe(quiet.buildNumber);
+        expect(afterQuiet.data[0]?.changeSets).toEqual([]);
+        expect(quietRequests).toHaveLength(1);
       });
     }, 240_000);
 
