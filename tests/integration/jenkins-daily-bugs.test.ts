@@ -177,6 +177,44 @@ describe.skipIf(!jenkinsUrl)("daily-use bug fixes on real Jenkins", () => {
     }
   }, 60_000);
 
+  // Jenkins drops a parameter the job does not define, so `--branch` sent
+  // as BRANCH to a job that names it GIT_REF built the default branch.
+  test("build --branch refuses a job without the branch parameter", async () => {
+    const job = uniqueName("daily-branch-param");
+    await createItem(
+      job,
+      pipelineXml(
+        "echo params.GIT_REF",
+        "<hudson.model.ParametersDefinitionProperty><parameterDefinitions><hudson.model.StringParameterDefinition><name>GIT_REF</name><defaultValue>main</defaultValue></hudson.model.StringParameterDefinition></parameterDefinitions></hudson.model.ParametersDefinitionProperty>",
+      ),
+    );
+    try {
+      await withCliHome(async (home) => {
+        const build = await invokeCli(home, [
+          "build",
+          "--job-url",
+          `${jenkinsUrl}/job/${job}/`,
+          "--branch",
+          "feature/daily",
+          "--json",
+        ]);
+        expect(build.exitCode, build.output).toBe(2);
+        const error = json(build).error!;
+        expect(error.code).toBe("INVALID_USAGE");
+        expect(error.message).toContain('no parameter "BRANCH"');
+        expect(error.hints).toContain("Its parameters: GIT_REF.");
+      });
+      const state = await jenkinsJson<{ lastBuild: unknown; inQueue: boolean }>(
+        `${jenkinsUrl}/job/${job}/api/json?tree=lastBuild[number],inQueue`,
+      );
+      expect(state).toEqual(
+        expect.objectContaining({ lastBuild: null, inQueue: false }),
+      );
+    } finally {
+      await deleteItem(job);
+    }
+  }, 60_000);
+
   // Jenkins names a queued task by its short name, so `folder/job` (or a
   // multibranch `repo/branch`) matched nothing.
   test("queue --job matches a queued job by its full folder path", async () => {

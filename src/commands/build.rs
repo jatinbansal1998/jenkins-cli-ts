@@ -515,6 +515,24 @@ async fn run_build_once(
             }
         }
     };
+    // Jenkins drops a parameter the job does not define and builds its
+    // default, so a misnamed branch parameter would build the wrong branch.
+    if !trigger.branch.is_empty()
+        && !definitions.is_empty()
+        && !definitions.iter().any(|d| d.name == request.branch_param)
+    {
+        let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
+        return Err(CliError::usage(
+            format!(
+                "{display} has no parameter \"{}\" to take --branch.",
+                request.branch_param
+            ),
+            vec![
+                format!("Its parameters: {}.", names.join(", ")),
+                "Name the branch parameter with --branch-param <name>.".to_string(),
+            ],
+        ));
+    }
     if !definitions.is_empty() {
         let validated = validate_build_parameters(&definitions, &params)?;
         params = validated.params;

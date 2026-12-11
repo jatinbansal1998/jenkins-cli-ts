@@ -76,6 +76,12 @@ agents hit them often.
   The filter now also matches the full name.
 - `logs --stage deploy` failed with exit 4 when the stage is `Deploy`. A
   stage name now matches in any case when no stage has the exact name.
+- `build --branch` on a job whose branch parameter has another name (the
+  default `BRANCH`, the job's `GIT_REF`) triggered a build of the job's
+  default branch, with only a stderr hint in text mode and nothing under
+  `--json`, because Jenkins drops parameters a job does not define. It now
+  fails with `INVALID_USAGE`, lists the job's parameters and points to
+  `--branch-param`.
 - `build --job-url` with a URL on another controller sent the profile's
   credentials there; like every other command it now fails with
   `CROSS_CONTROLLER_URL`.
