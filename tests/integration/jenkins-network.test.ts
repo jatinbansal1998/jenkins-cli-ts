@@ -115,6 +115,24 @@ describe.skipIf(!api)("compiled CLI through Toxiproxy and real Jenkins", () => {
     });
   }, 90_000);
 
+  test("asks Jenkins for gzip-compressed responses", async () => {
+    await withProxy(async (proxy) => {
+      await withCliHome(async (home) => {
+        const result = await invokeCli(home, ["list", "--refresh", "--json"], {
+          JENKINS_URL: proxy.url,
+        });
+        expect(result.exitCode, result.output).toBe(0);
+        const jobList = proxy.requests.find(
+          (request) =>
+            request.method === "GET" && request.path === "/jenkins/api/json",
+        );
+        expect(jobList).toMatchObject({
+          acceptEncoding: expect.stringContaining("gzip"),
+        });
+      });
+    });
+  });
+
   test("retries an idempotent queue cancellation after its response is lost", async () => {
     await withProxy(async (proxy) => {
       await withCliHome(async (home) => {
@@ -399,10 +417,16 @@ async function control(
   return response;
 }
 
+type ObservedRequest = {
+  method: string;
+  path: string;
+  acceptEncoding: string | null;
+};
+
 async function withProxy(
   action: (proxy: {
     url: string;
-    requests: { method: string; path: string }[];
+    requests: ObservedRequest[];
     results: Record<string, unknown>[];
     toxic: (fault: Toxic) => Promise<void>;
     clear: () => Promise<void>;
@@ -412,7 +436,7 @@ async function withProxy(
   }) => Promise<void>,
 ): Promise<void> {
   const name = `jenkins-${crypto.randomUUID()}`;
-  const requests: { method: string; path: string }[] = [];
+  const requests: ObservedRequest[] = [];
   const results: Record<string, unknown>[] = [];
   let pendingPostFault: Toxic | undefined;
   let pendingPostStatus: number | undefined;
@@ -439,7 +463,11 @@ async function withProxy(
     idleTimeout: 60,
     async fetch(request) {
       const url = new URL(request.url);
-      requests.push({ method: request.method, path: url.pathname });
+      requests.push({
+        method: request.method,
+        path: url.pathname,
+        acceptEncoding: request.headers.get("accept-encoding"),
+      });
       const upstream = new URL(url.pathname + url.search, jenkinsUrl);
       const response = await fetch(upstream, {
         method: request.method,
