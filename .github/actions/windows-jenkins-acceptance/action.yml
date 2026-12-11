@@ -5,26 +5,25 @@ inputs:
   cli-path:
     description: Absolute path to the Windows Jenkins CLI executable
     required: true
-  expected-version:
-    description: Cargo.toml version expected in the CLI version output
-    required: true
-  expected-target:
-    description: Build target expected in the CLI version output, such as windows-x64
-    required: true
-  tool-cache:
-    description: Directory used to cache the native Jenkins WAR and plugin manager
-    required: true
 
 runs:
   using: composite
   steps:
+    # Native Jenkins needs sh.exe on PATH; Git for Windows ships one.
+    - name: Expose Git shell to native Jenkins
+      shell: pwsh
+      run: |
+        $gitBin = Join-Path $env:ProgramFiles "Git\bin"
+        if (-not (Test-Path (Join-Path $gitBin "sh.exe"))) {
+          throw "Git for Windows sh.exe was not found in $gitBin"
+        }
+        $gitBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
     - name: Run Windows CLI, Credential Manager, and Jenkins acceptance
       shell: pwsh
       env:
         WINDOWS_ACCEPTANCE_CLI_PATH: ${{ inputs.cli-path }}
-        WINDOWS_ACCEPTANCE_EXPECTED_VERSION: ${{ inputs.expected-version }}
-        WINDOWS_ACCEPTANCE_EXPECTED_TARGET: ${{ inputs.expected-target }}
-        WINDOWS_ACCEPTANCE_TOOL_CACHE: ${{ inputs.tool-cache }}
+        WINDOWS_ACCEPTANCE_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
         NO_COLOR: "1"
       run: |
         $ErrorActionPreference = "Stop"
@@ -32,16 +31,11 @@ runs:
           $PSNativeCommandUseErrorActionPreference = $false
         }
 
-        foreach ($requiredInput in @{
-            "cli-path" = $env:WINDOWS_ACCEPTANCE_CLI_PATH
-            "expected-version" = $env:WINDOWS_ACCEPTANCE_EXPECTED_VERSION
-            "expected-target" = $env:WINDOWS_ACCEPTANCE_EXPECTED_TARGET
-            "tool-cache" = $env:WINDOWS_ACCEPTANCE_TOOL_CACHE
-          }.GetEnumerator()) {
-          if ([string]::IsNullOrWhiteSpace([string]$requiredInput.Value)) {
-            throw "The $($requiredInput.Key) input is required."
-          }
+        if ([string]::IsNullOrWhiteSpace($env:WINDOWS_ACCEPTANCE_CLI_PATH)) {
+          throw "The cli-path input is required."
         }
+        # The first `version = ` line in Cargo.toml is [package].version.
+        $ExpectedVersion = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' -List).Matches[0].Groups[1].Value
 
         $CliPath = (Resolve-Path -LiteralPath $env:WINDOWS_ACCEPTANCE_CLI_PATH).Path
         if (-not (Test-Path -LiteralPath $CliPath -PathType Leaf)) {
@@ -184,8 +178,8 @@ runs:
 
           & "$env:GITHUB_ACTION_PATH/run-acceptance.ps1" `
             -CliExecutable $CliPath `
-            -ExpectedVersion $env:WINDOWS_ACCEPTANCE_EXPECTED_VERSION `
-            -ExpectedTarget $env:WINDOWS_ACCEPTANCE_EXPECTED_TARGET `
+            -ExpectedVersion $ExpectedVersion `
+            -ExpectedTarget windows-x64 `
             -ConfigDirectory $ConfigDirectory `
             -ManifestPath $ManifestPath `
             -DownloadDirectory $DownloadDirectory `
