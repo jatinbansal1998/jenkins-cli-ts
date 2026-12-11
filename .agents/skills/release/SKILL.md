@@ -7,6 +7,9 @@ description: >
   Also use to audit or correct existing release notes.
   Use when the user asks to release, ship, cut a version, publish, bump and tag,
   or runs /release.
+# Maintainer-only: keeps `npx skills add` from offering it to CLI users.
+metadata:
+  internal: true
 ---
 
 # Release (manual stable release)
