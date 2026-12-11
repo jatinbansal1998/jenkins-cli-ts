@@ -12,7 +12,7 @@
 
 use clap::Args;
 
-use crate::jenkins::changes::{ChangeFilter, ChangeFilterValues};
+use crate::jenkins::changes::ChangeFilter;
 use crate::secret::Secret;
 
 /// `Some(true)` for `--x`, `Some(false)` for `--no-x`, `None` for neither.
@@ -244,14 +244,14 @@ pub struct ChangeFilterArgs {
 
 impl ChangeFilterArgs {
     pub fn filter(&self) -> ChangeFilter {
-        ChangeFilter::new(ChangeFilterValues {
-            repo: &self.repo,
-            exclude_repo: &self.exclude_repo,
-            author: &self.author,
-            exclude_author: &self.exclude_author,
-            message: &self.message,
-            exclude_message: &self.exclude_message,
-        })
+        ChangeFilter {
+            repo: self.repo.clone(),
+            exclude_repo: self.exclude_repo.clone(),
+            author: self.author.clone(),
+            exclude_author: self.exclude_author.clone(),
+            message: self.message.clone(),
+            exclude_message: self.exclude_message.clone(),
+        }
     }
 }
 

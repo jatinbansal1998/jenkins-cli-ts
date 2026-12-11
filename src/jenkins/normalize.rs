@@ -415,76 +415,54 @@ pub fn normalize_change_sets(
     include_paths: bool,
 ) -> Vec<BuildChangeSet> {
     let revisions = extract_git_revisions(actions);
-    let mut used = Vec::new();
     // Freestyle builds expose one change set, Pipeline builds one per checkout.
     let raw_sets: Vec<&ApiChangeSet> = match (change_set, change_sets) {
         (Some(set), _) => vec![set],
         (None, Some(sets)) => sets.iter().collect(),
         (None, None) => Vec::new(),
     };
-    let git_sets = raw_sets
-        .iter()
-        .filter(|set| {
-            normalize_optional_string(set.kind.as_deref()).map(|k| k.to_lowercase())
-                == Some("git".to_string())
-        })
-        .count();
-    raw_sets
+    let mut sets: Vec<BuildChangeSet> = raw_sets
         .into_iter()
-        .map(|set| {
-            let source_type = normalize_optional_string(set.kind.as_deref())
-                .unwrap_or_else(|| "unknown".to_string());
-            let changes: Vec<BuildChange> = set
+        .map(|set| BuildChangeSet {
+            source_type: normalize_optional_string(set.kind.as_deref())
+                .unwrap_or_else(|| "unknown".to_string()),
+            revision: None,
+            changes: set
                 .items
                 .iter()
                 .flatten()
                 .map(|item| normalize_change_item(item, include_paths))
-                .collect();
-            let revision = match_change_set_revision(
-                &source_type,
-                &changes,
-                &revisions,
-                &mut used,
-                git_sets == 1,
-            );
-            BuildChangeSet {
-                source_type,
-                revision,
-                changes,
-            }
+                .collect(),
         })
-        .collect()
-}
-
-fn match_change_set_revision(
-    source_type: &str,
-    changes: &[BuildChange],
-    revisions: &[Revision],
-    used: &mut Vec<usize>,
-    only_git_set: bool,
-) -> Option<Revision> {
-    if source_type.to_lowercase() != "git" {
-        return None;
+        .collect();
+    let is_git = |set: &BuildChangeSet| set.source_type.eq_ignore_ascii_case("git");
+    let mut used = vec![false; revisions.len()];
+    // A set lists its checkout's head commit, unless the request cut it off:
+    // Jenkins lists commits oldest first.
+    for set in sets.iter_mut().filter(|set| is_git(set)) {
+        let ids: Vec<String> = set
+            .changes
+            .iter()
+            .filter_map(|change| change.id.as_ref().map(|id| id.to_lowercase()))
+            .collect();
+        let matching: Vec<usize> = (0..revisions.len())
+            .filter(|&i| !used[i] && ids.contains(&revisions[i].sha.to_lowercase()))
+            .collect();
+        if let [only] = matching[..] {
+            used[only] = true;
+            set.revision = Some(revisions[only].clone());
+        }
     }
-    let ids: Vec<String> = changes
-        .iter()
-        .filter_map(|change| change.id.as_ref().map(|id| id.to_lowercase()))
+    // Every other checkout has its set, so one set left without a head and
+    // one checkout left without a set belong together.
+    let unmatched: Vec<usize> = (0..sets.len())
+        .filter(|&i| is_git(&sets[i]) && sets[i].revision.is_none())
         .collect();
-    let available: Vec<usize> = (0..revisions.len()).filter(|i| !used.contains(i)).collect();
-    let matching: Vec<usize> = available
-        .iter()
-        .copied()
-        .filter(|i| ids.contains(&revisions[*i].sha.to_lowercase()))
-        .collect();
-    let chosen = if matching.len() == 1 {
-        Some(matching[0])
-    } else if only_git_set && available.len() == 1 {
-        Some(available[0])
-    } else {
-        None
-    }?;
-    used.push(chosen);
-    Some(revisions[chosen].clone())
+    let unused: Vec<usize> = (0..revisions.len()).filter(|&i| !used[i]).collect();
+    if let ([set], [revision]) = (&unmatched[..], &unused[..]) {
+        sets[*set].revision = Some(revisions[*revision].clone());
+    }
+    sets
 }
 
 fn repo_name_from_remote_url(remote_url: &str) -> String {
@@ -1296,6 +1274,29 @@ mod tests {
             .is_err(),
             "an unlisted failure is malformed"
         );
+    }
+
+    #[test]
+    fn a_set_cut_before_its_head_still_names_its_checkout() {
+        // Jenkins lists commits oldest first, so a capped request drops the
+        // service head (s9); infra's set still names infra's head.
+        let payload = parse_build_changes(
+            br#"{"actions":[
+              {"_class":"hudson.plugins.git.util.BuildData","lastBuiltRevision":{"SHA1":"i2","branch":[{"name":"origin/main"}]},"remoteUrls":["/r/infra.git"]},
+              {"_class":"hudson.plugins.git.util.BuildData","lastBuiltRevision":{"SHA1":"s9","branch":[{"name":"origin/main"}]},"remoteUrls":["/r/service.git"]}
+            ],"changeSets":[
+              {"kind":"git","items":[{"commitId":"s1"},{"commitId":"s2"}]},
+              {"kind":"git","items":[{"commitId":"i2"}]}
+            ]}"#,
+        )
+        .unwrap();
+        let report = normalize_build_changes(&payload, "u", false);
+        let named: Vec<_> = report
+            .change_sets
+            .iter()
+            .map(|set| set.revision.as_ref().map(|r| r.sha.as_str()))
+            .collect();
+        assert_eq!(named, [Some("s9"), Some("i2")]);
     }
 
     #[test]

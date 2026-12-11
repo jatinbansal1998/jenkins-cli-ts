@@ -17,9 +17,10 @@ lists everything since the previous stable release, including its prereleases.
   `changesTruncated`), `failure` (the worst stage and failed step), and
   `resolvedBranch` (`{name, source}`: the branch parameter, else the branch
   all git checkouts agree on). Each of `revisions[]` gains `previousSha`
-  and `changesSincePrevious`: `unchanged`, `listed` (the commit list is
-  what is new) or `unlisted` (Jenkins listed nothing, as after a branch
-  switch; compare `previousSha..sha` on the git host). The envelope gains
+  and `changesSincePrevious`: `unchanged`, `listed` (Jenkins listed exactly
+  the new commits; filters and the cap can still trim `changeSets`) or
+  `unlisted` (Jenkins' list misses some, as after a branch switch; compare
+  `previousSha..sha` on the git host). The envelope gains
   `oldestRetainedBuild`, so builds Jenkins discarded don't read as nothing
   having run. Commits ride on the one history request; `--no-changes`
   leaves them out.
@@ -27,8 +28,10 @@ lists everything since the previous stable release, including its prereleases.
   stages and `failure` cost.
 - `changes` and `history` filter commits with `--repo`, `--exclude-repo`,
   `--author`, `--exclude-author`, `--message` and `--exclude-message`
-  (repeatable, case-insensitive substrings). In `history`, `--repo` also
-  picks whose branch `resolvedBranch` reports when checkouts disagree.
+  (repeatable, case-insensitive substrings). With an author or message
+  filter, Jenkins is asked for up to 200 commits per repo so matches past
+  the limit are found. In `history`, the repo filters also pick whose branch
+  `resolvedBranch` reports when checkouts disagree.
 - `status --json` reports `resolvedBranch` too.
 
 ### Changed

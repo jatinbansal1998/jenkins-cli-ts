@@ -69,18 +69,17 @@ pub async fn run_with(
         non_interactive,
     )
     .await?;
+    let filter = args.filter.filter();
     if !non_interactive {
-        return browse(
-            ctx,
-            session,
-            &target,
-            normalize_page_offset(args.offset),
-            limit,
-        )
-        .await;
+        let page = Page {
+            offset: normalize_page_offset(args.offset),
+            size: limit,
+            stages: !args.no_stages,
+            filter: &filter,
+        };
+        return browse(ctx, session, &target, page).await;
     }
     let json = session.mode == OutputMode::Json;
-    let filter = args.filter.filter();
     let page = session
         .client
         .list_build_history(
@@ -92,7 +91,8 @@ pub async fn run_with(
             HistoryDetail {
                 stages: !args.no_stages,
                 // Only JSON shows commits; they ride on the one history request.
-                change_limit: (json && !args.no_changes).then_some(HISTORY_CHANGE_LIMIT),
+                change_limit: (json && !args.no_changes)
+                    .then(|| filter.fetch_limit(HISTORY_CHANGE_LIMIT)),
             },
         )
         .await?;
@@ -136,15 +136,28 @@ const LOGS_VALUE: &str = "__jenkins_cli_history_logs__";
 const INPUTS_VALUE: &str = "__jenkins_cli_history_inputs__";
 const URL_VALUE: &str = "__jenkins_cli_history_url__";
 
+/// What the interactive browser shows, from the command's flags.
+struct Page<'a> {
+    offset: u64,
+    size: u64,
+    stages: bool,
+    filter: &'a ChangeFilter,
+}
+
 /// Pages through the builds until Back or Esc; returns the last build a
 /// rebuild from here started.
 async fn browse(
     ctx: &Context,
     session: &Session,
     target: &JobTarget,
-    mut offset: u64,
-    page_size: u64,
+    page_args: Page<'_>,
 ) -> Result<Option<ActiveBuild>, CliError> {
+    let Page {
+        mut offset,
+        size: page_size,
+        stages,
+        filter,
+    } = page_args;
     let mut latest_active: Option<ActiveBuild> = None;
     loop {
         let page = session
@@ -156,7 +169,7 @@ async fn browse(
                     limit: page_size,
                 },
                 HistoryDetail {
-                    stages: true,
+                    stages,
                     change_limit: None,
                 },
             )
@@ -165,7 +178,7 @@ async fn browse(
             print_ok(&format!("No builds found for {}.", target.job_label));
             return Ok(latest_active);
         }
-        render_build_history(&page, &target.job_label, &ChangeFilter::default());
+        render_build_history(&page, &target.job_label, filter);
         let mut options: Vec<PromptOption> = page
             .builds
             .iter()
@@ -358,8 +371,15 @@ async fn rebuild_post_flow(
                     );
                 }
                 MenuAction::History => {
+                    let no_filter = ChangeFilter::default();
+                    let page = Page {
+                        offset: 0,
+                        size: HISTORY_PAGE_SIZE,
+                        stages: true,
+                        filter: &no_filter,
+                    };
                     // Boxed: history can open this menu again.
-                    let nested = Box::pin(browse(ctx, session, target, 0, HISTORY_PAGE_SIZE));
+                    let nested = Box::pin(browse(ctx, session, target, page));
                     if let Some(nested) = nested.await? {
                         active = nested;
                     }
@@ -423,7 +443,7 @@ fn failed_step(build: &BuildStatus) -> Option<String> {
 }
 
 /// Unlike the shared table, this one keeps trailing spaces and sizes the
-/// separator to the first data row, so the output stays identical to 1.x's.
+/// separator to the first data row, so the layout stays 1.x's.
 fn format_history_table(builds: &[BuildStatus], filter: &ChangeFilter) -> String {
     let mut rows: Vec<Vec<String>> = vec![
         [

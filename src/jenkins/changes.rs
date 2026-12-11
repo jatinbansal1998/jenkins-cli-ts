@@ -11,61 +11,64 @@ use super::models::{
 /// flag must keep it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangeFilter {
-    repo: Vec<String>,
-    exclude_repo: Vec<String>,
-    author: Vec<String>,
-    exclude_author: Vec<String>,
-    message: Vec<String>,
-    exclude_message: Vec<String>,
-}
-
-pub struct ChangeFilterValues<'a> {
-    pub repo: &'a [String],
-    pub exclude_repo: &'a [String],
-    pub author: &'a [String],
-    pub exclude_author: &'a [String],
-    pub message: &'a [String],
-    pub exclude_message: &'a [String],
-}
-
-fn lowered(values: &[String]) -> Vec<String> {
-    values
-        .iter()
-        .map(|value| value.trim().to_lowercase())
-        .filter(|value| !value.is_empty())
-        .collect()
+    pub repo: Vec<String>,
+    pub exclude_repo: Vec<String>,
+    pub author: Vec<String>,
+    pub exclude_author: Vec<String>,
+    pub message: Vec<String>,
+    pub exclude_message: Vec<String>,
 }
 
 fn any_contains(needles: &[String], haystack: Option<&str>) -> bool {
     let haystack = haystack.unwrap_or_default().to_lowercase();
-    needles.iter().any(|needle| haystack.contains(needle))
+    needles.iter().any(|needle| {
+        let needle = needle.trim().to_lowercase();
+        !needle.is_empty() && haystack.contains(&needle)
+    })
 }
 
+/// The repo name or any of its remote URLs contains one of `needles`.
+fn names_repo(needles: &[String], revision: &Revision) -> bool {
+    std::iter::once(revision.repo.as_deref())
+        .chain(revision.remote_urls.iter().map(|url| Some(url.as_str())))
+        .any(|value| any_contains(needles, value))
+}
+
+/// Commits per repo Jenkins is asked for when author or message filters may
+/// discard most of them; bounded so one request stays small.
+const FILTERED_FETCH_LIMIT: u64 = 200;
+
 impl ChangeFilter {
-    pub fn new(values: ChangeFilterValues) -> ChangeFilter {
-        ChangeFilter {
-            repo: lowered(values.repo),
-            exclude_repo: lowered(values.exclude_repo),
-            author: lowered(values.author),
-            exclude_author: lowered(values.exclude_author),
-            message: lowered(values.message),
-            exclude_message: lowered(values.exclude_message),
+    /// How many commits per repo to ask Jenkins for (it returns one more,
+    /// to tell a cut list) so `limit` matching ones can survive the filters.
+    pub fn fetch_limit(&self, limit: u64) -> u64 {
+        let filters_commits = [
+            &self.author,
+            &self.exclude_author,
+            &self.message,
+            &self.exclude_message,
+        ]
+        .iter()
+        .any(|values| !values.is_empty());
+        if filters_commits {
+            limit.max(FILTERED_FETCH_LIMIT)
+        } else {
+            limit
         }
     }
 
-    /// Matches the repo name or any of its remote URLs against `--repo`.
-    fn names_repo(needles: &[String], revision: &Revision) -> bool {
-        std::iter::once(revision.repo.as_deref())
-            .chain(revision.remote_urls.iter().map(|url| Some(url.as_str())))
-            .any(|value| any_contains(needles, value))
+    fn keeps_revision(&self, revision: &Revision) -> bool {
+        (self.repo.is_empty() || names_repo(&self.repo, revision))
+            && !names_repo(&self.exclude_repo, revision)
     }
 
     /// A set Jenkins could not tie to a checkout has no repo to match, so
     /// `--repo` drops it and `--exclude-repo` keeps it.
     fn keeps_set(&self, set: &BuildChangeSet) -> bool {
-        let revision = set.revision.as_ref();
-        (self.repo.is_empty() || revision.is_some_and(|r| Self::names_repo(&self.repo, r)))
-            && !revision.is_some_and(|r| Self::names_repo(&self.exclude_repo, r))
+        match &set.revision {
+            Some(revision) => self.keeps_revision(revision),
+            None => self.repo.is_empty(),
+        }
     }
 
     fn keeps_change(&self, change: &BuildChange) -> bool {
@@ -86,15 +89,19 @@ pub struct SelectedChanges {
 }
 
 /// The commits `filter` keeps, oldest first and at most `limit` across all
-/// sets. Sets left empty are dropped.
+/// sets, from sets fetched with `filter.fetch_limit(limit)`. Sets left
+/// empty are dropped.
 pub fn select_changes(
     sets: &[BuildChangeSet],
     filter: &ChangeFilter,
     limit: u64,
 ) -> SelectedChanges {
-    // Jenkins is asked for limit + 1 commits per set, so a full set means it
-    // holds more than were returned, whatever the filter keeps of them.
-    let capped = sets.iter().any(|set| set.changes.len() as u64 > limit);
+    // Jenkins is asked for fetch_limit + 1 commits per set, so a full set
+    // means it holds more than were returned, whatever the filter keeps.
+    let fetched = filter.fetch_limit(limit);
+    let capped = sets
+        .iter()
+        .any(|set| filter.keeps_set(set) && set.changes.len() as u64 > fetched);
     let mut indexed: Vec<(usize, &BuildChange)> = sets
         .iter()
         .enumerate()
@@ -186,16 +193,22 @@ pub fn link_previous_revisions(builds: &mut [BuildStatus]) {
 }
 
 /// The git plugin lists commits since the last build of the same branch,
-/// which is the previous build only when that one ran the same branch.
+/// which is the previous build only when that one ran the same branch. The
+/// list must also reach the head: Jenkins lists oldest first, so a set cut
+/// at the request's limit lacks it and is not the whole range.
 fn lists_since(sets: &[BuildChangeSet], revision: &Revision, previous: &Revision) -> bool {
     revision.branch.is_some()
         && revision.branch == previous.branch
         && sets.iter().any(|set| {
-            !set.changes.is_empty()
-                && set
-                    .revision
-                    .as_ref()
-                    .is_some_and(|r| r.sha == revision.sha && shares_remote(r, revision))
+            set.revision
+                .as_ref()
+                .is_some_and(|r| r.sha == revision.sha && shares_remote(r, revision))
+                && set.changes.iter().any(|change| {
+                    change
+                        .id
+                        .as_deref()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(&revision.sha))
+                })
         })
 }
 
@@ -212,8 +225,8 @@ pub fn short_branch_name(name: &str) -> &str {
 }
 
 /// The branch parameter when the build has one; otherwise the branch every
-/// checkout agrees on, or with `--repo`, the branch of the checkouts it
-/// names. `None` when checkouts disagree and nothing picks one.
+/// checkout the repo filters keep agrees on. `None` when they disagree or
+/// none is kept.
 pub fn resolve_branch(build: &BuildStatus, filter: &ChangeFilter) -> Option<ResolvedBranch> {
     if let Some(name) = build.branch.as_deref().filter(|name| !name.is_empty()) {
         return Some(ResolvedBranch {
@@ -221,20 +234,11 @@ pub fn resolve_branch(build: &BuildStatus, filter: &ChangeFilter) -> Option<Reso
             source: BranchSource::Parameter,
         });
     }
-    let revisions = build.revisions.as_deref()?;
-    let named: Vec<&Revision> = revisions
+    let mut names: Vec<&str> = build
+        .revisions
+        .as_deref()?
         .iter()
-        .filter(|revision| {
-            !filter.repo.is_empty() && ChangeFilter::names_repo(&filter.repo, revision)
-        })
-        .collect();
-    let candidates: Vec<&Revision> = if named.is_empty() {
-        revisions.iter().collect()
-    } else {
-        named
-    };
-    let mut names: Vec<&str> = candidates
-        .iter()
+        .filter(|revision| filter.keeps_revision(revision))
         .filter_map(|revision| revision.branch.as_deref().map(short_branch_name))
         .collect();
     names.sort_unstable();
@@ -293,16 +297,12 @@ mod tests {
     }
 
     fn filter(repo: &[&str], exclude_author: &[&str]) -> ChangeFilter {
-        let repo: Vec<String> = repo.iter().map(|s| s.to_string()).collect();
-        let exclude_author: Vec<String> = exclude_author.iter().map(|s| s.to_string()).collect();
-        ChangeFilter::new(ChangeFilterValues {
-            repo: &repo,
-            exclude_repo: &[],
-            author: &[],
-            exclude_author: &exclude_author,
-            message: &[],
-            exclude_message: &[],
-        })
+        let owned = |values: &[&str]| values.iter().map(|s| s.to_string()).collect();
+        ChangeFilter {
+            repo: owned(repo),
+            exclude_author: owned(exclude_author),
+            ..ChangeFilter::default()
+        }
     }
 
     fn ids(selected: &SelectedChanges) -> Vec<String> {
@@ -361,14 +361,44 @@ mod tests {
 
     #[test]
     fn a_set_jenkins_capped_stays_truncated_after_filtering() {
-        // Limit 1: Jenkins returned limit + 1 commits, so it holds more.
-        let sets = vec![set(
+        // Limit 1, no commit filter: Jenkins returned limit + 1, so it holds more.
+        let infra = set(
             Some(revision("infra", "main", "i2")),
             vec![change("i1", "bot", "a", 1), change("i2", "bot", "b", 2)],
-        )];
-        let selected = select_changes(&sets, &filter(&[], &["bot"]), 1);
-        assert_eq!(selected.returned, 0);
+        );
+        let selected = select_changes(std::slice::from_ref(&infra), &filter(&["infra"], &[]), 1);
+        assert_eq!(selected.returned, 1);
         assert!(selected.truncated);
+        // A capped set the repo filter drops says nothing about the rest.
+        let service = vec![
+            infra,
+            set(
+                Some(revision("service", "main", "s1")),
+                vec![change("s1", "dev", "fix", 3)],
+            ),
+        ];
+        let selected = select_changes(&service, &filter(&["service"], &[]), 1);
+        assert_eq!(ids(&selected), ["s1"]);
+        assert!(!selected.truncated);
+    }
+
+    #[test]
+    fn commit_filters_fetch_more_candidates_than_they_return() {
+        assert_eq!(ChangeFilter::default().fetch_limit(20), 20);
+        assert_eq!(filter(&["service"], &[]).fetch_limit(20), 20);
+        let no_bots = filter(&[], &["bot"]);
+        assert_eq!(no_bots.fetch_limit(20), 200);
+        assert_eq!(no_bots.fetch_limit(500), 500);
+        // 21 bot commits then one human one, all fetched: the human commit
+        // survives and nothing is cut.
+        let mut changes: Vec<BuildChange> = (0..21)
+            .map(|i| change(&format!("b{i}"), "bot", "image", i))
+            .collect();
+        changes.push(change("h1", "dev", "fix", 99));
+        let sets = vec![set(Some(revision("infra", "main", "h1")), changes)];
+        let selected = select_changes(&sets, &no_bots, 20);
+        assert_eq!(ids(&selected), ["h1"]);
+        assert!(!selected.truncated);
     }
 
     #[test]
@@ -429,6 +459,24 @@ mod tests {
     }
 
     #[test]
+    fn a_list_cut_before_the_head_is_not_what_is_new() {
+        let head = revision("service", "main", "s30");
+        let mut builds = vec![
+            build(
+                vec![head.clone()],
+                // Oldest 21 of 30 commits: the head s30 is missing.
+                Some(vec![set(Some(head), vec![change("s10", "dev", "x", 1)])]),
+            ),
+            build(vec![revision("service", "main", "s9")], Some(vec![])),
+        ];
+        link_previous_revisions(&mut builds);
+        assert_eq!(
+            builds[0].revisions.as_ref().unwrap()[0].changes_since_previous,
+            Some(ChangesSincePrevious::Unlisted)
+        );
+    }
+
+    #[test]
     fn without_change_sets_only_an_unchanged_checkout_is_classified() {
         let mut builds = vec![
             build(
@@ -466,6 +514,22 @@ mod tests {
             None,
         );
         assert_eq!(resolve_branch(&mixed, &ChangeFilter::default()), None);
+        assert_eq!(
+            resolve_branch(&mixed, &filter(&["not-checked-out"], &[])),
+            None,
+            "--repo naming no checkout must not fall back to the others"
+        );
+        assert_eq!(
+            resolve_branch(
+                &mixed,
+                &ChangeFilter {
+                    exclude_repo: vec!["library".to_string()],
+                    ..ChangeFilter::default()
+                }
+            )
+            .map(|branch| branch.name),
+            Some("feature/login".to_string())
+        );
         assert_eq!(
             resolve_branch(&mixed, &filter(&["service"], &[])),
             Some(ResolvedBranch {

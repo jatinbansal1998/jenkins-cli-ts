@@ -1536,6 +1536,68 @@ wait):
                   e
                   d
                   (
+                  J
+                  e
+                  n
+                  k
+                  i
+                  n
+                  s
+                  l
+                  i
+                  s
+                  t
+                  e
+                  d
+                  e
+                  x
+                  a
+                  c
+                  t
+                  l
+                  y
+                  t
+                  h
+                  e
+                  n
+                  e
+                  w
+                  c
+                  o
+                  m
+                  m
+                  i
+                  t
+                  s
+                  ;
+                  f
+                  i
+                  l
+                  t
+                  e
+                  r
+                  s
+                  a
+                  n
+                  d
+                  t
+                  h
+                  e
+                  c
+                  a
+                  p
+                  c
+                  a
+                  n
+                  s
+                  t
+                  i
+                  l
+                  l
+                  t
+                  r
+                  i
+                  m
                   c
                   h
                   a
@@ -1546,20 +1608,6 @@ wait):
                   e
                   t
                   s
-                  h
-                  o
-                  l
-                  d
-                  s
-                  w
-                  h
-                  a
-                  t
-                  i
-                  s
-                  n
-                  e
-                  w
                   )
                   ;
                   o
@@ -1580,23 +1628,21 @@ wait):
                   i
                   n
                   s
+                  '
                   l
                   i
                   s
                   t
+                  m
+                  i
                   s
-                  n
+                  s
+                  e
+                  s
+                  s
                   o
-                  t
-                  h
-                  i
-                  n
-                  g
-                  f
-                  o
-                  r
-                  i
-                  t
+                  m
+                  e
                   ,
                   a
                   s
@@ -1689,6 +1735,40 @@ only:
                   t
                   e
                   d
+                  :
+                  `
+                  c
+                  h
+                  a
+                  n
+                  g
+                  e
+                  s
+                  -
+                  -
+                  b
+                  u
+                  i
+                  l
+                  d
+                  N
+                  -
+                  -
+                  l
+                  i
+                  m
+                  i
+                  t
+                  `
+                  s
+                  h
+                  o
+                  w
+                  s
+                  m
+                  o
+                  r
+                  e
                   )
                   ;
                   -

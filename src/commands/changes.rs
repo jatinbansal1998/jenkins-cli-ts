@@ -63,11 +63,12 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ChangesArgs) -> Resu
         other => last_build_url(&session, other).await?,
     };
     let include_paths = flag(args.paths, args.no_paths) == Some(true);
+    let filter = args.filter.filter();
     let report = session
         .client
-        .get_build_changes(&build_url, limit, include_paths)
+        .get_build_changes(&build_url, filter.fetch_limit(limit), include_paths)
         .await?;
-    let selected = select_changes(&report.change_sets, &args.filter.filter(), limit);
+    let selected = select_changes(&report.change_sets, &filter, limit);
     if session.mode == OutputMode::Json {
         emit_json_success(
             "changes",
@@ -141,7 +142,12 @@ fn render_changes(report: &BuildChangesReport, selected: &SelectedChanges, limit
     }
     lines.push(String::new());
     if selected.change_sets.is_empty() {
-        lines.push("No changes in this build.".to_string());
+        let listed = report.change_sets.iter().any(|set| !set.changes.is_empty());
+        lines.push(if listed {
+            "No changes match the filters.".to_string()
+        } else {
+            "No changes in this build.".to_string()
+        });
     } else {
         let count = if selected.truncated {
             format!("first {}", selected.returned)
@@ -167,9 +173,11 @@ fn render_changes(report: &BuildChangesReport, selected: &SelectedChanges, limit
     }
     if selected.truncated {
         lines.push(String::new());
-        lines.push(format!(
-            "More changes exist; showing the first {limit}. Raise --limit to see more."
-        ));
+        lines.push(if selected.returned == 0 {
+            format!("More changes exist than the {limit} searched. Raise --limit to search more.")
+        } else {
+            format!("More changes exist; showing the first {limit}. Raise --limit to see more.")
+        });
     }
     format!("{}\n", lines.join("\n"))
 }

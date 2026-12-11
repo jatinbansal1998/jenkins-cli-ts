@@ -1246,6 +1246,53 @@ describe.skipIf(!integrationEnabled)(
         const requests = await apiRequestUrls(home);
         expect(requests).toHaveLength(1);
         expect(requests[0]).not.toContain("changeSets");
+
+        // 21 bot commits outgrow the 20 + 1 Jenkins returns: the list stops
+        // before the head (Jenkins lists oldest first), so it is not the whole
+        // range. An author filter asks for more and reaches the head.
+        for (let commit = 1; commit <= 21; commit += 1) {
+          await pushCommit(
+            "release-infra",
+            `Image bump ${commit}`,
+            "release-bot",
+          );
+        }
+        const bumped = await deploy("feature-alpha");
+        const capped = parseJson<HistoryDocument>(
+          await runCli(home, [
+            "history",
+            "--job-url",
+            jobUrl,
+            "--limit",
+            "1",
+            "--json",
+          ]),
+        );
+        expect(capped.data[0]?.number).toBe(bumped.buildNumber);
+        expect(capped.data[0]?.changesTruncated).toBe(true);
+        expect(
+          repoOf(capped.data[0], "release-infra")?.changesSincePrevious,
+        ).toBe("unlisted");
+        expect(
+          repoOf(capped.data[0], "release-service")?.changesSincePrevious,
+        ).toBe("unchanged");
+        const withoutBots = parseJson<HistoryDocument>(
+          await runCli(home, [
+            "history",
+            "--job-url",
+            jobUrl,
+            "--limit",
+            "1",
+            "--exclude-author",
+            "release-bot",
+            "--json",
+          ]),
+        );
+        expect(withoutBots.data[0]?.changesTruncated).toBe(false);
+        expect(withoutBots.data[0]?.changeSets).toEqual([]);
+        expect(
+          repoOf(withoutBots.data[0], "release-infra")?.changesSincePrevious,
+        ).toBe("listed");
       });
     }, 240_000);
 

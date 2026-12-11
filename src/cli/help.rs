@@ -33,13 +33,16 @@ pub const BUILD_METADATA_HELP: &str = "JSON build metadata (status, history, wai
                   when the build's metadata could not be fetched.
                   History adds previousSha (the same repo in the next
                   older build) and changesSincePrevious: unchanged;
-                  listed (changeSets holds what is new); or unlisted
-                  (Jenkins lists nothing for it, as after a branch
-                  switch: compare previousSha..sha on the git host)
+                  listed (Jenkins listed exactly the new commits;
+                  filters and the cap can still trim changeSets); or
+                  unlisted (Jenkins' list misses some, as after a
+                  branch switch: compare previousSha..sha on the git
+                  host)
 
 History only:
   changeSets[]    Commits per checkout, oldest first, at most 20 per
-                  build (changesTruncated); --no-changes skips them
+                  build (changesTruncated: `changes --build N --limit`
+                  shows more); --no-changes skips them
   failure         Worst stage and failed step; the reason is often
                   only in `logs --stage <name>`
   oldestRetainedBuild  Beside data: older builds were discarded";
