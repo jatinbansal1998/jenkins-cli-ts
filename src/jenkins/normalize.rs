@@ -506,13 +506,18 @@ pub fn attribute_change_sets(
         }
     }
     // Every other checkout has its set, so one set left without a head and
-    // one checkout left without a set belong together.
+    // one checkout left without a set belong together. The set may still
+    // list that head, if it was ambiguous above rather than cut.
     let unmatched: Vec<usize> = (0..sets.len())
         .filter(|&i| is_git_set(&sets[i]) && sets[i].revision.is_none())
         .collect();
     let unused: Vec<usize> = (0..revisions.len()).filter(|&i| !used[i]).collect();
     if let ([set], [revision]) = (&unmatched[..], &unused[..]) {
-        sets[*set].revision = Some(revisions[*revision].clone());
+        let head = &revisions[*revision];
+        sets[*set].head_listed = ids[*set]
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(&head.sha));
+        sets[*set].revision = Some(head.clone());
     }
 }
 
@@ -1348,6 +1353,26 @@ mod tests {
             .map(|set| set.revision.as_ref().map(|r| r.sha.as_str()))
             .collect();
         assert_eq!(named, [Some("s9"), Some("i2")]);
+    }
+
+    #[test]
+    fn a_set_matched_by_elimination_still_lists_a_head_it_holds() {
+        // The first set holds both heads, so only elimination matches it to
+        // a; its list reaches a all the same.
+        let payload = parse_build_changes(
+            br#"{"actions":[
+              {"_class":"hudson.plugins.git.util.BuildData","lastBuiltRevision":{"SHA1":"a","branch":[{"name":"origin/main"}]},"remoteUrls":["/r/a.git"]},
+              {"_class":"hudson.plugins.git.util.BuildData","lastBuiltRevision":{"SHA1":"b","branch":[{"name":"origin/main"}]},"remoteUrls":["/r/b.git"]}
+            ],"changeSets":[
+              {"kind":"git","items":[{"commitId":"b"},{"commitId":"a"}]},
+              {"kind":"git","items":[{"commitId":"b"}]}
+            ]}"#,
+        )
+        .unwrap();
+        let sets = normalize_build_changes(&payload, "u", false).change_sets;
+        assert_eq!(sets[0].revision.as_ref().map(|r| r.sha.as_str()), Some("a"));
+        assert!(sets[0].head_listed);
+        assert!(sets[1].head_listed);
     }
 
     #[test]
