@@ -5,7 +5,7 @@ use chrono::Utc;
 use serde::Serialize;
 
 use super::run::running_build_label;
-use super::wait::{WaitOptions, WaitTarget, wait_for_build};
+use super::wait::{WaitOptions, wait_for_build};
 use super::{job_query, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::CancelArgs;
@@ -18,6 +18,7 @@ use crate::prompts::{self, PromptOption, operation_cancelled};
 use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 use crate::watch::find_queue_item_for_job;
+use crate::watch::follow::FollowTarget;
 
 const MULTIPLE_VALUE: &str = "__jenkins_cli_cancel_multiple__";
 const ALL_VALUE: &str = "__jenkins_cli_cancel_all__";
@@ -160,10 +161,11 @@ async fn wait_for_cancelled(
     wait_for_build(
         ctx,
         session,
-        WaitTarget {
-            job_label: label.to_string(),
-            build_url: Some(build_url),
-            ..WaitTarget::default()
+        label,
+        FollowTarget::Build {
+            job_url: None,
+            build_url,
+            build_number: None,
         },
         &WaitOptions {
             interval_ms: None,

@@ -26,6 +26,7 @@ use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 use crate::util::parse_duration_ms;
 use crate::watch::JenkinsOutage;
+use crate::watch::follow::{BuildFollower, FollowEvent, FollowTarget};
 use filters::{
     count_complete_lines, filter_timestamped_log, is_since_duration, parse_since_cutoff,
     parse_tail, parse_timestamp_response, split_log_lines, strip_line_ending, tail_log_lines,
@@ -396,7 +397,7 @@ async fn resolve_log_target(
             ..
         } => Ok(Some((build_url, format!("{job_label} #{build_number}")))),
         ResolvedTarget::Queue { queue_url, .. } => {
-            let build_url = wait_for_queued_build(&session.client, &queue_url, poll_ms).await?;
+            let build_url = wait_for_queued_build(session, &queue_url, poll_ms).await?;
             Ok(Some((build_url.clone(), build_url)))
         }
         ResolvedTarget::Job(target) => {
@@ -488,37 +489,32 @@ async fn pick_build(
     Ok(Some((selected.clone(), format!("{job_label} #{number}"))))
 }
 
-/// Polls a queue item until Jenkins starts its build. Ctrl-C here exits like
-/// any other command: no log is being followed yet.
+/// Follows a queue item until Jenkins starts its build. Ctrl-C here exits
+/// like any other command: no log is being followed yet.
 pub async fn wait_for_queued_build(
-    client: &JenkinsClient,
+    session: &Session,
     queue_url: &str,
     poll_ms: u64,
 ) -> Result<String, CliError> {
-    let mut outage = JenkinsOutage::new(Some(poll_ms));
+    let target = FollowTarget::Queue {
+        queue_url: queue_url.to_string(),
+        job_url: None,
+    };
+    let mut follower = BuildFollower::new(session, target, Some(poll_ms), None, None);
     loop {
-        let queue_build = match client.get_queue_build(queue_url).await {
-            Ok(queue_build) => queue_build,
-            Err(error) => {
-                let delay = outage.retry_delay_ms(error, &mut print_warning)?;
-                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                continue;
-            }
-        };
-        outage.recovered(&mut print_warning);
-        if let Some(queue_build) = queue_build {
-            if let Some(build_url) = queue_build.build_url {
-                return Ok(build_url);
-            }
-            if queue_build.cancelled {
+        match follower.next().await? {
+            FollowEvent::Outage(message) => print_warning(&message),
+            FollowEvent::Queued { .. } => {}
+            FollowEvent::Started { build_url } => return Ok(build_url),
+            FollowEvent::QueueCancelled => {
                 return Err(CliError::new(
                     ErrorCode::NoActiveBuild,
                     format!("Queue item {queue_url} was cancelled before its build started."),
                     vec![],
                 ));
             }
+            event => unreachable!("a queue item without a job cannot lead to {event:?}"),
         }
-        tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
     }
 }
 

@@ -1,0 +1,19 @@
+{
+  "recordedOn": "2026-12-11",
+  "source": {
+    "controller": "jenkins/jenkins:lts-jdk21 started by scripts/test-jenkins-integration.ts",
+    "jenkinsVersion": "2.568.1",
+    "request": {
+      "method": "GET",
+      "path": "/queue/item/6/api/json?tree=id,cancelled,task[url],executable[number]"
+    }
+  },
+  "scrubbing": "Recorded by tests/integration/jenkins-recordings.test.ts; see its header comment.",
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json;charset=utf-8"
+    },
+    "body": "{\"_class\":\"hudson.model.Queue$BuildableItem\",\"id\":6,\"task\":{\"_class\":\"hudson.model.FreeStyleProject\",\"url\":\"http://jenkins.invalid/job/cli-always-queued/\"}}"
+  }
+}

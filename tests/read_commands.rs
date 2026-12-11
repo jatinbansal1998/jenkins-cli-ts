@@ -1,9 +1,9 @@
 //! The built binary against a fake Jenkins, only for what a real controller
 //! cannot produce: an artifact whose `relativePath` escapes `--dest`, an
 //! error page where a queue item should be, a history request whose range
-//! Jenkins ignored, a build that leaves the queue between two reads, and a
-//! trigger answered without a queue `Location`. The normal paths are proven
-//! by the real-Jenkins suites.
+//! Jenkins ignored, and a triggered build whose queue item is already gone.
+//! The normal paths are proven by the real-Jenkins suites; following a
+//! build, by `tests/build_follower.rs`.
 
 use std::time::Duration;
 
@@ -317,72 +317,14 @@ async fn serve_recorded(
     .await;
 }
 
-/// `wait --job-url` reads the last build as a baseline, then the queue. A
-/// build that leaves the queue between those reads is in neither, so the
-/// last build is read again: waiting on the baseline would report the
-/// previous build. A real controller cannot hold a build at that point, so
-/// the recorded last build answers the first read as #1 and later ones as #2.
-#[tokio::test]
-async fn wait_for_a_job_takes_a_build_that_left_the_queue_after_the_baseline() {
-    let server = MockServer::start().await;
-    let body = |recording: &serde_json::Value| -> serde_json::Value {
-        serde_json::from_str(recording["response"]["body"].as_str().unwrap()).unwrap()
-    };
-    let request = |recording: &serde_json::Value| {
-        recording["source"]["request"]["path"]
-            .as_str()
-            .unwrap()
-            .to_string()
-    };
-
-    let last_build = recorded("wait-last-build");
-    let last_path = request(&last_build);
-    let job_path = last_path.split_once("api/json").unwrap().0.to_string();
-    for (number, times) in [(1, Some(1)), (2, None)] {
-        let mut answer = body(&last_build);
-        answer["lastBuild"]["number"] = number.into();
-        serve_recorded(&server, &last_build, &last_path, &answer, times).await;
-    }
-
-    let queue = recorded("queue-empty");
-    serve_recorded(&server, &queue, &request(&queue), &body(&queue), None).await;
-
-    let status = recorded("build-status");
-    let status_path = request(&status);
-    let (status_build, status_query) = status_path.split_once("api/json").unwrap();
-    assert_eq!(status_build, format!("{job_path}1/"));
-    for number in [1, 2] {
-        let mut answer = body(&status);
-        answer["number"] = number.into();
-        let path = format!("{job_path}{number}/api/json{status_query}");
-        serve_recorded(&server, &status, &path, &answer, None).await;
-    }
-
-    let home = TempDir::new().unwrap();
-    let job_url = format!("{}{job_path}", server.uri());
-    let output = cli(&home, &server)
-        .args(["wait", "--non-interactive", "--json", "--timeout", "10s"])
-        .args(["--job-url", &job_url])
-        .timeout(Duration::from_secs(30))
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let result: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| {
-        panic!(
-            "stdout {stdout}, stderr {}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-    });
-    assert_eq!(result["data"]["build"]["number"], 2, "{stdout}");
-}
-
-/// Jenkins names the queue item a trigger created and keeps it for minutes
-/// after the build starts, so only a fake can leave the watch to find the
-/// build by the job's builds: with no `Location`, or with `gone_queue_item`
-/// named and already gone. Before the trigger someone else's build #5 is
-/// running; the watch must ignore it and follow #6, the newest build above
-/// the baseline read before the POST.
-async fn trigger_without_queue_location(server: &MockServer, gone_queue_item: bool) -> String {
+/// Jenkins keeps the queue item a trigger created for minutes after the
+/// build starts, so only a fake can name one that is already gone and leave
+/// the watch to find the build by the job's builds. Before the trigger
+/// someone else's build #5 is running; the watch must ignore it and follow
+/// #6, the newest build above the baseline `build` read before the POST.
+/// `tests/build_follower.rs` covers the follower's rules; this checks that
+/// the trigger hands its baseline to the watch.
+async fn trigger_with_a_gone_queue_item(server: &MockServer) -> String {
     let last_build = recorded("wait-last-build");
     let last_path = last_build["source"]["request"]["path"]
         .as_str()
@@ -413,22 +355,19 @@ async fn trigger_without_queue_location(server: &MockServer, gone_queue_item: bo
         })))
         .mount(server)
         .await;
-    let mut created = ResponseTemplate::new(201);
-    if gone_queue_item {
-        let missing = recorded("queue-item-missing");
-        let request_path = missing["source"]["request"]["path"].as_str().unwrap();
-        let (item_path, _) = request_path.split_once("api/json").unwrap();
-        let page = missing["response"]["body"].as_str().unwrap();
-        serve(
-            server,
-            &format!("{item_path}api/json"),
-            404,
-            &missing,
-            page.to_string(),
-        )
-        .await;
-        created = created.insert_header("location", item_path);
-    }
+    let missing = recorded("queue-item-missing");
+    let request_path = missing["source"]["request"]["path"].as_str().unwrap();
+    let (item_path, _) = request_path.split_once("api/json").unwrap();
+    let page = missing["response"]["body"].as_str().unwrap();
+    serve(
+        server,
+        &format!("{item_path}api/json"),
+        404,
+        &missing,
+        page.to_string(),
+    )
+    .await;
+    let created = ResponseTemplate::new(201).insert_header("location", item_path);
     Mock::given(method("POST"))
         .and(path(format!("{job_path}build")))
         .respond_with(created)
@@ -458,57 +397,9 @@ async fn trigger_without_queue_location(server: &MockServer, gone_queue_item: bo
 }
 
 #[tokio::test]
-async fn a_build_watch_without_a_queue_location_ignores_a_build_running_before_the_trigger() {
-    let server = MockServer::start().await;
-    let job_url = trigger_without_queue_location(&server, false).await;
-    let home = TempDir::new().unwrap();
-    let output = cli(&home, &server)
-        .env("JENKINS_USE_CRUMB", "false")
-        .args([
-            "build",
-            "--non-interactive",
-            "--watch",
-            "--interval",
-            "50ms",
-        ])
-        .args(["--job-url", &job_url])
-        .timeout(Duration::from_secs(30))
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "stdout {stdout}, stderr {stderr}");
-    assert!(stdout.contains("#6 SUCCESS"), "{stdout}");
-    assert!(!stdout.contains("#5"), "{stdout}");
-}
-
-#[tokio::test]
-async fn a_json_build_watch_without_a_queue_location_ignores_a_build_running_before_the_trigger() {
-    let server = MockServer::start().await;
-    let job_url = trigger_without_queue_location(&server, false).await;
-    let home = TempDir::new().unwrap();
-    let output = cli(&home, &server)
-        .env("JENKINS_USE_CRUMB", "false")
-        .args(["build", "--json", "--watch", "--interval", "50ms"])
-        .args(["--job-url", &job_url])
-        .timeout(Duration::from_secs(30))
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let result: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| {
-        panic!(
-            "stdout {stdout}, stderr {}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-    });
-    assert_eq!(result["data"]["buildNumber"], 6, "{stdout}");
-    assert_eq!(result["data"]["result"], "SUCCESS", "{stdout}");
-}
-
-#[tokio::test]
 async fn a_build_watch_whose_queue_item_is_gone_ignores_a_build_running_before_the_trigger() {
     let server = MockServer::start().await;
-    let job_url = trigger_without_queue_location(&server, true).await;
+    let job_url = trigger_with_a_gone_queue_item(&server).await;
     let home = TempDir::new().unwrap();
     let output = cli(&home, &server)
         .env("JENKINS_USE_CRUMB", "false")
