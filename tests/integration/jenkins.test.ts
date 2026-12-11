@@ -2144,6 +2144,35 @@ describe.skipIf(!integrationEnabled)(
               started.push(cli);
               return cli;
             };
+            // The JSON watch's build runs first, so `wait --job-url` and
+            // `logs --job-url` below follow the human watch's build, the
+            // job's latest.
+            const before = await runCli(
+              home,
+              ["status", "--job-url", jobUrl, "--json"],
+              env,
+            );
+            const beforeNumber = Number(
+              (
+                JSON.parse(before.stdout) as {
+                  data: { build?: { number: number } };
+                }
+              ).data.build?.number ?? 0,
+            );
+            const jsonBuild = start([
+              "build",
+              "--job-url",
+              jobUrl,
+              "--without-params",
+              "--watch",
+              "--json",
+            ]);
+            const jsonBuildUrl = await waitForNewBuild(
+              home,
+              jobUrl,
+              beforeNumber,
+              env,
+            );
             const build = start([
               "build",
               "--job-url",
@@ -2176,7 +2205,8 @@ describe.skipIf(!integrationEnabled)(
             await stageLogs.waitForOutput("restart-watch-started");
 
             await gateway.restart();
-            const [built, waited, ...followed] = await Promise.all([
+            const [jsonBuilt, built, waited, ...followed] = await Promise.all([
+              jsonBuild.finished,
               build.finished,
               wait.finished,
               logs.finished,
@@ -2187,6 +2217,18 @@ describe.skipIf(!integrationEnabled)(
               "WARN: Jenkins is unavailable, retrying for up to 10m 0s. Jenkins returned HTTP 503";
             const reachable =
               /^WARN: Jenkins is reachable again after (\d+m )?\d+s\.$/m;
+            expect(jsonBuilt.exitCode, jsonBuilt.output).toBe(0);
+            expect(jsonBuilt.stderr).toContain(unavailable);
+            expect(jsonBuilt.stderr).toMatch(reachable);
+            expect(JSON.parse(jsonBuilt.stdout)).toMatchObject({
+              ok: true,
+              command: "build",
+              data: {
+                buildNumber: Number(jsonBuildUrl.match(/\/(\d+)\/$/)?.[1]),
+                result: "SUCCESS",
+              },
+            });
+
             expect(built.exitCode, built.output).toBe(0);
             expect(built.stderr).toContain(unavailable);
             expect(built.stderr).toMatch(reachable);

@@ -190,6 +190,13 @@ async function startBuild(triggerPath: string): Promise<string> {
   });
 }
 
+/** The path of the queue item a trigger created, such as `/queue/item/7/`. */
+function queueItemPath(trigger: Response): string {
+  const location = trigger.headers.get("location")!;
+  expect(location.startsWith(jenkinsUrl!)).toBe(true);
+  return location.slice(jenkinsUrl!.length);
+}
+
 async function finished(buildUrl: string): Promise<void> {
   await until(async () => {
     const build = await json<{ building: boolean }>(
@@ -314,6 +321,41 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
       ),
     );
   });
+
+  test("a queue item waiting, once cancelled, and once its build started", async () => {
+    // The CLI's queue item lookup again, as a build follower reads it while
+    // a queued build waits, after it is cancelled, and once it starts.
+    const tree = "api/json?tree=id,cancelled,task[url],executable[number]";
+    // Its label matches no agent, so the build never starts.
+    const held = await post("/job/cli-always-queued/build?delay=0sec");
+    expect(held.status).toBe(201);
+    const heldPath = queueItemPath(held);
+    await recordOrVerify(
+      "queue-item-waiting",
+      await capture("GET", `${heldPath}${tree}`),
+    );
+    const id = heldPath.match(/item\/(\d+)/)![1]!;
+    expect((await post(`/queue/cancelItem?id=${id}`)).status).toBe(204);
+    await recordOrVerify(
+      "queue-item-cancelled",
+      await capture("GET", `${heldPath}${tree}`),
+    );
+
+    const started = await post("/job/cli-smoke/buildWithParameters");
+    expect(started.status).toBe(201);
+    const startedPath = queueItemPath(started);
+    const buildUrl = await until(async () => {
+      const item = await json<{ executable?: { url: string } }>(
+        `${jenkinsUrl}${startedPath}api/json`,
+      );
+      return item.executable?.url;
+    });
+    await recordOrVerify(
+      "queue-item-started",
+      await capture("GET", `${startedPath}${tree}`),
+    );
+    await finished(buildUrl);
+  }, 90_000);
 
   test("a job's whole build history", async () => {
     // A controller or proxy that ignores the {start,end} range of a history

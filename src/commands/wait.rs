@@ -18,20 +18,17 @@ use crate::flows::print_menu_action_error;
 use crate::format::format_duration;
 use crate::format::json::{JsonBuild, json_build};
 use crate::format::status::{format_compact_status, format_status_details};
-use crate::jenkins::models::{BuildStatus, LastBuildSummary};
+use crate::jenkins::models::BuildStatus;
 use crate::jobs::state::{known_stage_total, record_known_stage_total};
 use crate::output::{emit_json_success, print_error, print_hint, print_ok};
 use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 use crate::util::parse_duration_ms;
+use crate::watch::follow::{BuildFollower, FollowEvent, FollowTarget};
 use crate::watch::output::{
     WatchSpinner, emit_watch_message, persist_watch_message, report_outage,
 };
-use crate::watch::{
-    JenkinsOutage, WatchAction, WatchCancel, WatchControls, find_queue_item_for_job,
-    find_watched_build, next_watch_poll_ms, parse_watch_interval_ms,
-    request_cancellation_for_watch_target, wait_for_poll_interval,
-};
+use crate::watch::{WatchControls, parse_watch_interval_ms};
 
 /// What a wait ended with. `status` is the finished build, when one was read.
 #[derive(Debug, Clone, Default)]
@@ -67,16 +64,6 @@ impl WaitResult {
             exit_code_for_build_result(&self.result)
         }
     }
-}
-
-/// What to wait for. At least one of the URLs must be set.
-#[derive(Debug, Clone, Default)]
-pub struct WaitTarget {
-    pub job_url: Option<String>,
-    pub job_label: String,
-    pub build_url: Option<String>,
-    pub build_number: Option<i64>,
-    pub queue_url: Option<String>,
 }
 
 pub struct WaitOptions {
@@ -194,38 +181,36 @@ pub async fn run_wait(
             vec!["Use a timeout greater than 0ms (e.g. --timeout 10m).".to_string()],
         ));
     }
-    let target = match resolve_build_selector(session, selector, non_interactive).await? {
+    let (label, target) = match resolve_build_selector(session, selector, non_interactive).await? {
         ResolvedTarget::Build {
             job_url,
             job_label,
             build_url,
             build_number,
-        } => WaitTarget {
-            job_url: Some(job_url),
+        } => (
             job_label,
-            build_url: Some(build_url),
-            build_number: Some(build_number as i64),
-            queue_url: None,
-        },
+            FollowTarget::Build {
+                job_url: Some(job_url),
+                build_url,
+                build_number: Some(build_number as i64),
+            },
+        ),
         ResolvedTarget::Queue {
             queue_url,
             job_url,
             job_label,
-        } => WaitTarget {
-            job_url,
-            job_label,
-            queue_url: Some(queue_url),
-            ..WaitTarget::default()
-        },
-        ResolvedTarget::Job(target) => WaitTarget {
-            job_url: Some(target.job_url),
-            job_label: target.job_label,
-            ..WaitTarget::default()
-        },
+        } => (job_label, FollowTarget::Queue { queue_url, job_url }),
+        ResolvedTarget::Job(target) => (
+            target.job_label,
+            FollowTarget::Job {
+                job_url: target.job_url,
+            },
+        ),
     };
     wait_for_build(
         ctx,
         session,
+        &label,
         target,
         &WaitOptions {
             interval_ms,
@@ -237,28 +222,31 @@ pub async fn run_wait(
     .await
 }
 
+/// Follows `target` to its end, one status line per poll (a live spinner
+/// when `options.spinner`), then prints its status. On a terminal, Esc
+/// stops the wait and `c` cancels the build.
 pub async fn wait_for_build(
     ctx: &Context,
     session: &Session,
-    target: WaitTarget,
+    label: &str,
+    target: FollowTarget,
     options: &WaitOptions,
 ) -> Result<WaitResult, CliError> {
-    if target.build_url.is_none() && target.queue_url.is_none() && target.job_url.is_none() {
-        return Err(CliError::usage(
-            "Missing wait target.",
-            vec!["Provide --job, --job-url, --build-url, or --queue-url.".to_string()],
-        ));
-    }
-    let client = &session.client;
     let emit_output = !options.suppress_output;
-    let label = target.job_label.clone();
-    let controls = WatchControls::listen(ctx);
-    let prompt = if controls.is_some() {
+    let job_url = target.job_url().map(str::to_string);
+    let mut follower = BuildFollower::new(
+        session,
+        target,
+        options.interval_ms,
+        options.timeout_ms,
+        WatchControls::listen(ctx),
+    );
+    let prompt = if follower.has_controls() {
         format!("Waiting for {label} (Esc to stop, c to cancel)")
     } else {
         format!("Waiting for {label}")
     };
-    if controls.is_some() {
+    if follower.has_controls() {
         print_hint("Controls: Esc stops watching. Press c to cancel the build.");
     }
     let mut cancel_issued = false;
@@ -266,15 +254,6 @@ pub async fn wait_for_build(
     if let Some(spinner) = spinner.as_mut() {
         spinner.start(&prompt);
     }
-    let started_at = Instant::now();
-    let mut outage = JenkinsOutage::new(options.interval_ms);
-    let job_url = target.job_url.clone();
-    let mut build_url = target.build_url.clone();
-    let mut build_number = target.build_number;
-    let mut queue_url = target.queue_url.clone();
-    // The job's newest build before the queued one could start; `None` until
-    // read. Only a newer build can be the queued one.
-    let mut baseline: Option<Option<LastBuildSummary>> = None;
     let stage_total = |build_url: Option<&str>| {
         known_stage_total(
             &session.cache_dir,
@@ -283,31 +262,33 @@ pub async fn wait_for_build(
             build_url,
         )
     };
-    let mut known_total_stages = stage_total(build_url.as_deref());
-    let mut completed_polls = 0;
+    let mut known_total_stages = stage_total(follower.build_url());
+    let ended = |result: &str, follower: &BuildFollower| {
+        WaitResult::ended(
+            result,
+            follower.build_number(),
+            follower.build_url().map(str::to_string),
+        )
+    };
 
     loop {
-        let elapsed_ms = started_at.elapsed().as_millis() as i64;
-        if let Some(timeout_ms) = options.timeout_ms
-            && elapsed_ms >= timeout_ms as i64
-        {
-            let message = format!(
-                "Timed out after {} while waiting for {label}.",
-                format_duration(elapsed_ms)
-            );
-            match spinner.as_mut() {
-                Some(spinner) => spinner.error(&message),
-                None if emit_output => print_error(&message),
-                None => {}
+        match follower.next().await? {
+            FollowEvent::TimedOut { elapsed_ms } => {
+                let message = format!(
+                    "Timed out after {} while waiting for {label}.",
+                    format_duration(elapsed_ms as i64)
+                );
+                match spinner.as_mut() {
+                    Some(spinner) => spinner.error(&message),
+                    None if emit_output => print_error(&message),
+                    None => {}
+                }
+                return Ok(WaitResult {
+                    timed_out: true,
+                    ..ended("TIMEOUT", &follower)
+                });
             }
-            return Ok(WaitResult {
-                timed_out: true,
-                ..WaitResult::ended("TIMEOUT", build_number, build_url)
-            });
-        }
-
-        match controls.as_ref().and_then(WatchControls::action) {
-            Some(WatchAction::Stop) => {
+            FollowEvent::Stopped => {
                 let message = "Wait stopped.";
                 match spinner.as_mut() {
                     Some(spinner) => spinner.stop(message),
@@ -316,209 +297,103 @@ pub async fn wait_for_build(
                 return Ok(WaitResult {
                     cancelled: true,
                     cancel_issued,
-                    ..WaitResult::ended("CANCELLED", build_number, build_url)
+                    ..ended("CANCELLED", &follower)
                 });
             }
-            Some(WatchAction::Cancel) => {
-                if let Some(controls) = &controls {
-                    controls.clear();
+            FollowEvent::StopRequested { message } => {
+                cancel_issued = true;
+                persist_watch_message(spinner.as_mut(), &prompt, &message);
+            }
+            FollowEvent::QueueItemCancelled { message } => {
+                persist_watch_message(spinner.as_mut(), &prompt, &message);
+                return Ok(WaitResult {
+                    cancel_issued: true,
+                    ..ended("ABORTED", &follower)
+                });
+            }
+            FollowEvent::CancelFailed(error) => {
+                if let Some(spinner) = spinner.as_mut() {
+                    spinner.stop("Cancel failed.");
                 }
-                match request_cancellation_for_watch_target(
-                    session,
-                    job_url.as_deref(),
-                    build_url.as_deref(),
-                    queue_url.as_deref(),
-                )
-                .await
-                {
-                    Ok(WatchCancel::Build {
-                        build_url: cancelled_url,
-                        build_number: cancelled_number,
-                        message,
-                    }) => {
-                        cancel_issued = true;
-                        build_url = Some(cancelled_url);
-                        build_number = cancelled_number.or(build_number);
-                        queue_url = None;
-                        persist_watch_message(spinner.as_mut(), &prompt, &message);
-                        continue;
-                    }
-                    Ok(WatchCancel::Queue { message }) => {
-                        persist_watch_message(spinner.as_mut(), &prompt, &message);
-                        return Ok(WaitResult {
-                            cancel_issued: true,
-                            ..WaitResult::ended("ABORTED", build_number, build_url)
-                        });
-                    }
-                    Err(error) => {
-                        if let Some(spinner) = spinner.as_mut() {
-                            spinner.stop("Cancel failed.");
-                        }
-                        print_menu_action_error(ctx, &error);
-                        if let Some(spinner) = spinner.as_mut() {
-                            spinner.start(&prompt);
-                        }
-                    }
+                print_menu_action_error(ctx, &error);
+                if let Some(spinner) = spinner.as_mut() {
+                    spinner.start(&prompt);
                 }
             }
-            None => {}
-        }
-
-        let poll: Result<Poll, CliError> = async {
-            if let Some(queued_url) = queue_url.clone() {
-                if let Some(job_url) = job_url.as_deref()
-                    && baseline.is_none()
-                {
-                    baseline = Some(client.get_last_build(job_url).await?);
-                }
-                let queued = client.get_queue_build(&queued_url).await?;
-                if let Some(started) = queued.as_ref().and_then(|q| q.build_url.clone()) {
-                    build_url = Some(started);
-                    build_number = queued.as_ref().and_then(|q| q.build_number);
-                    queue_url = None;
-                    if known_total_stages.is_none() {
-                        known_total_stages = stage_total(build_url.as_deref());
-                    }
-                    return Ok(Poll::Again);
-                }
-                if queued.as_ref().is_some_and(|q| q.cancelled) {
-                    return Ok(Poll::Done(Box::new(WaitResult::ended(
-                        "ABORTED", None, None,
-                    ))));
-                }
-                // The job's build is only a fallback once the queue item is gone.
-                if queued.is_none()
-                    && let Some(job_url) = job_url.as_deref()
-                {
-                    let baseline_number = baseline
-                        .as_ref()
-                        .and_then(|b| b.as_ref())
-                        .map(|b| b.build_number);
-                    if let Some(watched) =
-                        find_watched_build(client, job_url, baseline_number).await?
-                    {
-                        queue_url = None;
-                        build_number = Some(watched.build_number);
-                        build_url = Some(watched.build_url);
-                        return Ok(Poll::Again);
-                    }
-                }
-                return Ok(Poll::Waiting(format!(
+            FollowEvent::Outage(message) => report_outage(spinner.as_mut(), &prompt, &message),
+            FollowEvent::Queued { elapsed_ms } => {
+                let message = format!(
                     "{label}: queued | elapsed {}",
-                    format_duration(elapsed_ms)
-                )));
+                    format_duration(elapsed_ms as i64)
+                );
+                emit_watch_message(spinner.as_mut(), &message, emit_output);
             }
-            if let Some(url) = build_url.clone() {
-                let status = client.get_build_status(&url).await?;
-                return Ok(Poll::Build(Box::new(status), url));
-            }
-            if let Some(job_url) = job_url.as_deref() {
-                // A queued build is the one to wait for: the job's last build
-                // ran before it. The baseline is read before the queue, so a
-                // build leaving the queue in between is newer than it.
-                let baseline_build = client.get_last_build(job_url).await?;
-                let items = client.list_queue_items().await?;
-                if let Some(queued) = find_queue_item_for_job(&items, job_url) {
-                    queue_url = Some(queued.queue_url.clone());
-                    baseline = Some(baseline_build);
-                    return Ok(Poll::Again);
-                }
-                // Read again: a build that left the queue after the first read
-                // is the job's last build now.
-                if let Some(last) = client.get_last_build(job_url).await? {
-                    build_number = Some(last.build_number);
-                    build_url = Some(last.build_url);
-                    return Ok(Poll::Again);
-                }
-                return Ok(Poll::Waiting(format!(
+            FollowEvent::Waiting { elapsed_ms } => {
+                let message = format!(
                     "{label}: waiting for build start | elapsed {}",
-                    format_duration(elapsed_ms)
-                )));
+                    format_duration(elapsed_ms as i64)
+                );
+                emit_watch_message(spinner.as_mut(), &message, emit_output);
             }
-            Ok(Poll::Again)
-        }
-        .await;
-
-        let poll = match poll {
-            Ok(poll) => poll,
-            Err(error) => {
-                let delay = outage.retry_delay_ms(error, &mut |message| {
-                    report_outage(spinner.as_mut(), &prompt, message)
-                })?;
-                wait_for_poll_interval(controls.as_ref(), delay).await;
-                continue;
+            FollowEvent::Started { build_url } => {
+                if known_total_stages.is_none() {
+                    known_total_stages = stage_total(Some(&build_url));
+                }
             }
-        };
-        match poll {
-            Poll::Again => continue,
-            Poll::Done(result) => {
+            FollowEvent::Running(status) => {
+                let message = compact_status_line(label, &status, &follower, known_total_stages);
+                emit_watch_message(spinner.as_mut(), &message, emit_output);
+            }
+            FollowEvent::Finished { status, build_url } => {
+                let message = compact_status_line(label, &status, &follower, known_total_stages);
+                emit_watch_message(spinner.as_mut(), &message, emit_output);
+                if let Some(spinner) = spinner.as_mut() {
+                    spinner.stop("Build completed.");
+                }
+                return Ok(WaitResult {
+                    cancel_issued,
+                    ..finish(
+                        session,
+                        job_url.as_deref(),
+                        label,
+                        *status,
+                        build_url,
+                        follower.build_number(),
+                        known_total_stages,
+                        emit_output,
+                    )
+                    .await
+                });
+            }
+            FollowEvent::QueueCancelled => {
                 let message = format!("Queue item for {label} was cancelled before it started.");
                 match spinner.as_mut() {
                     Some(spinner) => spinner.error(&message),
                     None if emit_output => print_error(&message),
                     None => {}
                 }
-                return Ok(*result);
-            }
-            Poll::Waiting(message) => {
-                outage.recovered(&mut |message| report_outage(spinner.as_mut(), &prompt, message));
-                emit_watch_message(spinner.as_mut(), &message, emit_output);
-            }
-            Poll::Build(status, url) => {
-                outage.recovered(&mut |message| report_outage(spinner.as_mut(), &prompt, message));
-                let current = status.result_label();
-                let message = format!(
-                    "{label}: {}",
-                    format_compact_status(
-                        status.build_number.or(build_number),
-                        &current,
-                        &status,
-                        known_total_stages,
-                    )
-                );
-                emit_watch_message(spinner.as_mut(), &message, emit_output);
-                if !status.building {
-                    if let Some(spinner) = spinner.as_mut() {
-                        spinner.stop("Build completed.");
-                    }
-                    let final_url = status
-                        .build_url
-                        .clone()
-                        .filter(|u| !u.is_empty())
-                        .unwrap_or(url);
-                    return Ok(WaitResult {
-                        cancel_issued,
-                        ..finish(
-                            session,
-                            job_url.as_deref(),
-                            &label,
-                            *status,
-                            final_url,
-                            build_number,
-                            known_total_stages,
-                            emit_output,
-                        )
-                        .await
-                    });
-                }
+                return Ok(WaitResult::ended("ABORTED", None, None));
             }
         }
-        wait_for_poll_interval(
-            controls.as_ref(),
-            next_watch_poll_ms(completed_polls, options.interval_ms),
-        )
-        .await;
-        completed_polls += 1;
     }
 }
 
-enum Poll {
-    /// The target moved on (queue item to build); poll again at once.
-    Again,
-    Done(Box<WaitResult>),
-    /// Still waiting; show this.
-    Waiting(String),
-    Build(Box<BuildStatus>, String),
+/// `{label}: #12 RUNNING | …`, one poll of the build.
+fn compact_status_line(
+    label: &str,
+    status: &BuildStatus,
+    follower: &BuildFollower,
+    known_total_stages: Option<f64>,
+) -> String {
+    format!(
+        "{label}: {}",
+        format_compact_status(
+            status.build_number.or(follower.build_number()),
+            &status.result_label(),
+            status,
+            known_total_stages,
+        )
+    )
 }
 
 /// Remembers the stage count of a good build, prints the final status and

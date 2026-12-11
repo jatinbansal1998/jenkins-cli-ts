@@ -4,7 +4,6 @@
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
-use std::time::Instant;
 
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -44,15 +43,12 @@ use crate::output::{
 use crate::prompts::{self, PromptOption, Text, operation_cancelled};
 use crate::session::{OutputMode, Session};
 use crate::targets::{UrlFlag, ensure_valid_url, normalize_controller_target_url};
+use crate::watch::follow::{BuildFollower, FollowEvent, FollowTarget};
 use crate::watch::notify::notify_build_complete;
 use crate::watch::output::{
     WatchSpinner, emit_watch_message, persist_watch_message, report_outage,
 };
-use crate::watch::{
-    JenkinsOutage, WatchAction, WatchCancel, WatchControls, find_watched_build, next_watch_poll_ms,
-    parse_watch_interval_ms, request_cancellation_for_watch_target, started_triggered_build,
-    wait_for_poll_interval,
-};
+use crate::watch::{WatchControls, parse_watch_interval_ms};
 
 use super::auth::shell_escape;
 
@@ -1074,6 +1070,17 @@ impl WatchStart {
             interval_ms,
         }
     }
+
+    fn follower(self, session: &Session, controls: Option<WatchControls>) -> BuildFollower<'_> {
+        let target = FollowTarget::Triggered {
+            job_url: self.job_url,
+            build_url: self.build_url,
+            build_number: self.build_number,
+            queue_url: self.queue_url,
+            baseline: self.baseline,
+        };
+        BuildFollower::new(session, target, self.interval_ms, None, controls)
+    }
 }
 
 /// A post-build menu's "Watch" of the build a trigger started.
@@ -1089,14 +1096,6 @@ pub async fn watch_active(
     watch_build_status(ctx, session, display, start, ctx.stdout_is_tty).await
 }
 
-/// What a poll leaves the watch loop to do.
-enum Step {
-    /// Poll again at once: the queue item became a build.
-    Now,
-    Sleep,
-    Done(Watched),
-}
-
 /// Follows the build to its end, one status line per poll (a live spinner
 /// when `spinner`), then prints its status. On a terminal, Esc stops the
 /// watch and `c` cancels the build.
@@ -1107,26 +1106,27 @@ async fn watch_build_status(
     start: WatchStart,
     spinner: bool,
 ) -> Result<Watched, CliError> {
+    let job_url = start.job_url.clone();
     let mut spinner = spinner.then(WatchSpinner::on_terminal);
-    let controls = WatchControls::listen(ctx);
-    let prompt = if controls.is_some() {
+    let mut follower = start.follower(session, WatchControls::listen(ctx));
+    let prompt = if follower.has_controls() {
         format!("Watching {job_label} (press Esc to stop, c to cancel)")
     } else {
         format!("Watching {job_label}")
     };
-    if controls.is_some() {
+    if follower.has_controls() {
         print_hint("Controls: Esc stops watching. Press c to cancel the build.");
     }
     if let Some(spinner) = spinner.as_mut() {
         spinner.start(&prompt);
     }
-    let watched = follow_build(
+    let watched = render_build_watch(
         ctx,
         session,
         job_label,
-        start,
+        &job_url,
+        &mut follower,
         &mut spinner,
-        controls.as_ref(),
         &prompt,
     )
     .await;
@@ -1138,24 +1138,15 @@ async fn watch_build_status(
     watched
 }
 
-async fn follow_build(
+async fn render_build_watch(
     ctx: &Context,
     session: &Session,
     job_label: &str,
-    start: WatchStart,
+    job_url: &str,
+    follower: &mut BuildFollower<'_>,
     spinner: &mut Option<WatchSpinner>,
-    controls: Option<&WatchControls>,
     prompt: &str,
 ) -> Result<Watched, CliError> {
-    let client = &session.client;
-    let job_url = start.job_url.as_str();
-    let mut build_url = start.build_url;
-    let mut build_number = start.build_number;
-    let mut queue_url = start.queue_url;
-    let baseline = start.baseline;
-    let mut cancel_issued = false;
-    let started_at = Instant::now();
-    let mut outage = JenkinsOutage::new(start.interval_ms);
     let stage_total = |build_url: Option<&str>| {
         known_stage_total(
             &session.cache_dir,
@@ -1164,91 +1155,52 @@ async fn follow_build(
             build_url,
         )
     };
-    let mut known_total_stages = stage_total(build_url.as_deref());
-    let elapsed = |started_at: Instant| format_duration(started_at.elapsed().as_millis() as i64);
-    let mut completed_polls = 0;
+    let mut known_total_stages = stage_total(follower.build_url());
+    let mut cancel_issued = false;
+    let elapsed = |elapsed_ms: u64| format_duration(elapsed_ms as i64);
     loop {
-        match controls.and_then(WatchControls::action) {
-            Some(WatchAction::Stop) => {
-                if let Some(spinner) = spinner.as_mut() {
-                    spinner.stop("Watch stopped.");
-                }
-                return Ok(Watched {
-                    cancelled: true,
-                    build_url,
-                    ..Watched::ended("CANCELLED", build_number)
-                });
+        match follower.next().await? {
+            FollowEvent::Outage(message) => report_outage(spinner.as_mut(), prompt, &message),
+            FollowEvent::Queued { elapsed_ms } => {
+                let message = format!(
+                    "{job_label}: Queued | Waiting for executor | Elapsed: {}",
+                    elapsed(elapsed_ms)
+                );
+                emit_watch_message(spinner.as_mut(), &message, true);
             }
-            Some(WatchAction::Cancel) => {
-                if let Some(controls) = controls {
-                    controls.clear();
+            FollowEvent::Waiting { elapsed_ms } => {
+                let message = format!(
+                    "{job_label}: Waiting for build to start | Elapsed: {}",
+                    elapsed(elapsed_ms)
+                );
+                emit_watch_message(spinner.as_mut(), &message, true);
+            }
+            FollowEvent::Started { build_url } => {
+                if known_total_stages.is_none() {
+                    known_total_stages = stage_total(Some(&build_url));
                 }
-                let cancel = async {
-                    // Before its build or queue item is known, only a build
-                    // above the baseline is ours.
-                    let target = match (&build_url, &queue_url) {
-                        (None, None) => Some(
-                            started_triggered_build(client, job_url, baseline)
-                                .await?
-                                .build_url,
-                        ),
-                        _ => build_url.clone(),
-                    };
-                    request_cancellation_for_watch_target(
-                        session,
-                        None,
-                        target.as_deref(),
-                        queue_url.as_deref(),
+            }
+            FollowEvent::Running(status) => {
+                let number = status.build_number.or(follower.build_number());
+                let message = format!(
+                    "{job_label}: {}",
+                    format_compact_status(
+                        number,
+                        &status.result_label(),
+                        &status,
+                        known_total_stages
                     )
-                    .await
-                };
-                match cancel.await {
-                    Ok(WatchCancel::Build {
-                        build_url: cancelled_url,
-                        build_number: cancelled_number,
-                        message,
-                    }) => {
-                        cancel_issued = true;
-                        build_url = Some(cancelled_url);
-                        build_number = cancelled_number.or(build_number);
-                        queue_url = None;
-                        persist_watch_message(spinner.as_mut(), prompt, &message);
-                        continue;
-                    }
-                    Ok(WatchCancel::Queue { message }) => {
-                        persist_watch_message(spinner.as_mut(), prompt, &message);
-                        return Ok(Watched {
-                            cancel_issued: true,
-                            ..Watched::ended("ABORTED", build_number)
-                        });
-                    }
-                    Err(error) => {
-                        if let Some(spinner) = spinner.as_mut() {
-                            spinner.stop("Cancel failed.");
-                        }
-                        print_menu_action_error(ctx, &error);
-                        if let Some(spinner) = spinner.as_mut() {
-                            spinner.start(prompt);
-                        }
-                    }
-                }
+                );
+                emit_watch_message(spinner.as_mut(), &message, true);
             }
-            None => {}
-        }
-        let poll: Result<Step, CliError> = async {
-            if let Some(url) = build_url.clone() {
-                let status = client.get_build_status(&url).await?;
-                outage.recovered(&mut |message| report_outage(spinner.as_mut(), prompt, message));
-                let number = status.build_number.or(build_number);
+            FollowEvent::Finished { status, build_url } => {
+                let number = status.build_number.or(follower.build_number());
                 let result = status.result_label();
                 let message = format!(
                     "{job_label}: {}",
                     format_compact_status(number, &result, &status, known_total_stages)
                 );
                 emit_watch_message(spinner.as_mut(), &message, true);
-                if status.building {
-                    return Ok(Step::Sleep);
-                }
                 if let Some(spinner) = spinner.as_mut() {
                     spinner.stop("Build completed.");
                 }
@@ -1256,22 +1208,17 @@ async fn follow_build(
                     Some(number) => format_status_summary(job_label, number, &result, false),
                     None => format!("Build for {job_label} completed: {result}"),
                 };
-                let final_url = status
-                    .build_url
-                    .clone()
-                    .filter(|url| !url.is_empty())
-                    .unwrap_or(url);
                 if result == "SUCCESS" {
                     record_known_stage_total(
                         &session.cache_dir,
                         &session.env.jenkins_url,
                         Some(job_url),
-                        Some(&final_url),
+                        Some(&build_url),
                         status.stages.as_ref().map_or(0, Vec::len),
                     )
                     .await;
                 }
-                let details = format_status_details(&status, known_total_stages, &final_url);
+                let details = format_status_details(&status, known_total_stages, &build_url);
                 print_ok(&if details.is_empty() {
                     summary
                 } else {
@@ -1279,83 +1226,53 @@ async fn follow_build(
                 });
                 // The text receipt is never printed, so the URL only moves
                 // a post-build menu on to the build.
-                return Ok(Step::Done(Watched {
+                return Ok(Watched {
                     cancel_issued,
-                    build_url: Some(final_url),
+                    build_url: Some(build_url),
                     ..Watched::ended(&result, number)
-                }));
+                });
             }
-            if let Some(queued_url) = queue_url.clone() {
-                let item = client.get_queue_build(&queued_url).await?;
-                if let Some(item) = &item
-                    && let Some(started) = &item.build_url
-                {
-                    build_url = Some(started.clone());
-                    build_number = item.build_number;
-                    if known_total_stages.is_none() {
-                        known_total_stages = stage_total(build_url.as_deref());
-                    }
-                    return Ok(Step::Now);
+            FollowEvent::QueueCancelled => {
+                let message =
+                    format!("Queue item for {job_label} was cancelled before it started.");
+                match spinner.as_mut() {
+                    Some(spinner) => spinner.error(&message),
+                    None => print_error(&message),
                 }
-                if item.as_ref().is_some_and(|item| item.cancelled) {
-                    let message =
-                        format!("Queue item for {job_label} was cancelled before it started.");
-                    match spinner.as_mut() {
-                        Some(spinner) => spinner.error(&message),
-                        None => print_error(&message),
-                    }
-                    return Ok(Step::Done(Watched::ended("ABORTED", build_number)));
-                }
-                // The job's build is only a fallback once the queue item is gone.
-                if item.is_none()
-                    && let Some(watched) =
-                        find_watched_build(client, job_url, Some(baseline)).await?
-                {
-                    queue_url = None;
-                    build_number = Some(watched.build_number);
-                    build_url = Some(watched.build_url);
-                    return Ok(Step::Now);
-                }
-                let message = format!(
-                    "{job_label}: Queued | Waiting for executor | Elapsed: {}",
-                    elapsed(started_at)
-                );
-                emit_watch_message(spinner.as_mut(), &message, true);
-                return Ok(Step::Sleep);
+                return Ok(Watched::ended("ABORTED", follower.build_number()));
             }
-            // Once the build is known, the build-URL branch reports its status.
-            if let Some(watched) = find_watched_build(client, job_url, Some(baseline)).await? {
-                build_number = Some(watched.build_number);
-                build_url = Some(watched.build_url);
-                return Ok(Step::Now);
+            FollowEvent::StopRequested { message } => {
+                cancel_issued = true;
+                persist_watch_message(spinner.as_mut(), prompt, &message);
             }
-            let message = format!(
-                "{job_label}: Waiting for build to start | Elapsed: {}",
-                elapsed(started_at)
-            );
-            emit_watch_message(spinner.as_mut(), &message, true);
-            Ok(Step::Sleep)
+            FollowEvent::QueueItemCancelled { message } => {
+                persist_watch_message(spinner.as_mut(), prompt, &message);
+                return Ok(Watched {
+                    cancel_issued: true,
+                    ..Watched::ended("ABORTED", follower.build_number())
+                });
+            }
+            FollowEvent::CancelFailed(error) => {
+                if let Some(spinner) = spinner.as_mut() {
+                    spinner.stop("Cancel failed.");
+                }
+                print_menu_action_error(ctx, &error);
+                if let Some(spinner) = spinner.as_mut() {
+                    spinner.start(prompt);
+                }
+            }
+            FollowEvent::Stopped => {
+                if let Some(spinner) = spinner.as_mut() {
+                    spinner.stop("Watch stopped.");
+                }
+                return Ok(Watched {
+                    cancelled: true,
+                    build_url: follower.build_url().map(str::to_string),
+                    ..Watched::ended("CANCELLED", follower.build_number())
+                });
+            }
+            FollowEvent::TimedOut { .. } => unreachable!("a build watch sets no timeout"),
         }
-        .await;
-        match poll {
-            Ok(Step::Done(watched)) => return Ok(watched),
-            Ok(Step::Now) => continue,
-            Ok(Step::Sleep) => {}
-            Err(error) => {
-                let delay = outage.retry_delay_ms(error, &mut |message| {
-                    report_outage(spinner.as_mut(), prompt, message)
-                })?;
-                wait_for_poll_interval(controls, delay).await;
-                continue;
-            }
-        }
-        outage.recovered(&mut |message| report_outage(spinner.as_mut(), prompt, message));
-        wait_for_poll_interval(
-            controls,
-            next_watch_poll_ms(completed_polls, start.interval_ms),
-        )
-        .await;
-        completed_polls += 1;
     }
 }
 
@@ -1364,80 +1281,34 @@ async fn watch_build_status_structured(
     session: &Session,
     start: WatchStart,
 ) -> Result<Watched, CliError> {
-    let client = &session.client;
-    let mut build_url = start.build_url;
-    let mut build_number = start.build_number;
-    let mut queue_url = start.queue_url;
-    let mut outage = JenkinsOutage::new(start.interval_ms);
-    let mut completed_polls = 0;
+    let mut follower = start.follower(session, None);
     loop {
-        let poll: Result<Option<Watched>, CliError> = async {
-            if build_url.is_none()
-                && let Some(queued_url) = queue_url.clone()
-            {
-                let item = client.get_queue_build(&queued_url).await?;
-                match &item {
-                    Some(item) if item.build_url.is_some() => {
-                        build_url = item.build_url.clone();
-                        build_number = item.build_number;
-                    }
-                    Some(item) if item.cancelled => {
-                        return Ok(Some(Watched::ended("ABORTED", build_number)));
-                    }
-                    Some(_) => {}
-                    // The job's build is only a fallback once the queue item is gone.
-                    None => queue_url = None,
-                }
+        match follower.next().await? {
+            FollowEvent::Outage(message) => print_warning(&message),
+            FollowEvent::Queued { .. }
+            | FollowEvent::Waiting { .. }
+            | FollowEvent::Started { .. }
+            | FollowEvent::Running(_) => {}
+            FollowEvent::Finished { status, build_url } => {
+                return Ok(Watched {
+                    build_url: Some(build_url),
+                    ..Watched::ended(
+                        &status.result_label(),
+                        status.build_number.or(follower.build_number()),
+                    )
+                });
             }
-            if let Some(url) = build_url.clone() {
-                let status = client.get_build_status(&url).await?;
-                if !status.building {
-                    return Ok(Some(Watched {
-                        build_url: Some(status.build_url.unwrap_or(url)),
-                        ..Watched::ended(
-                            status.result.as_deref().unwrap_or("UNKNOWN"),
-                            status.build_number.or(build_number),
-                        )
-                    }));
-                }
-            } else if queue_url.is_none()
-                && let Some(watched) =
-                    find_watched_build(client, &start.job_url, Some(start.baseline)).await?
-            {
-                build_number = Some(watched.build_number);
-                build_url = Some(watched.build_url.clone());
-                if !watched.building {
-                    return Ok(Some(Watched {
-                        build_url: build_url.clone(),
-                        ..Watched::ended(
-                            watched.result.as_deref().unwrap_or("UNKNOWN"),
-                            build_number,
-                        )
-                    }));
-                }
+            FollowEvent::QueueCancelled => {
+                return Ok(Watched::ended("ABORTED", follower.build_number()));
             }
-            Ok(None)
-        }
-        .await;
-        match poll {
-            Ok(Some(watched)) => {
-                outage.recovered(&mut print_warning);
-                return Ok(watched);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                let delay = outage.retry_delay_ms(error, &mut print_warning)?;
-                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                continue;
+            FollowEvent::StopRequested { .. }
+            | FollowEvent::QueueItemCancelled { .. }
+            | FollowEvent::CancelFailed(_)
+            | FollowEvent::Stopped
+            | FollowEvent::TimedOut { .. } => {
+                unreachable!("a JSON build watch reads no keys and sets no timeout")
             }
         }
-        outage.recovered(&mut print_warning);
-        tokio::time::sleep(std::time::Duration::from_millis(next_watch_poll_ms(
-            completed_polls,
-            start.interval_ms,
-        )))
-        .await;
-        completed_polls += 1;
     }
 }
 

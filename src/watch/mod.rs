@@ -1,7 +1,9 @@
 //! Following a build to its end, shared by `build`, `wait`, `logs` and
-//! `cancel`: polling helpers here (ported from `src/commands/watch-utils.ts`),
-//! the live status line in `output` and the desktop notification in `notify`.
+//! `cancel`: the follower in `follow`, its helpers here (ported from
+//! `src/commands/watch-utils.ts`), the live status line in `output` and the
+//! desktop notification in `notify`.
 
+pub mod follow;
 pub mod notify;
 pub mod output;
 
@@ -11,16 +13,14 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
-use crate::config::resolve::assert_protected_mutation_allowed;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::format::format_duration;
 use crate::jenkins::client::JenkinsClient;
 use crate::jenkins::http::is_jenkins_unavailable;
 use crate::jenkins::models::{LastBuildSummary, QueueItemSummary};
-use crate::jenkins::urls::{are_same_job_urls, normalize_optional_job_url};
+use crate::jenkins::urls::are_same_job_urls;
 use crate::prompts::RawMode;
-use crate::session::Session;
 use crate::util::parse_duration_ms;
 
 /// How long a watch keeps polling while Jenkins cannot answer.
@@ -33,7 +33,7 @@ const WATCH_INTERVAL_RAMP_STEP_MS: u64 = 1_000;
 /// Delay before the next watch poll. An explicit interval is used as is.
 /// Otherwise polls start at 1s and grow by 1s up to the default, so a short
 /// build reports as soon as it finishes while a long one costs no extra load.
-pub fn next_watch_poll_ms(completed_polls: u64, interval_ms: Option<u64>) -> u64 {
+fn next_watch_poll_ms(completed_polls: u64, interval_ms: Option<u64>) -> u64 {
     interval_ms.unwrap_or_else(|| {
         DEFAULT_WATCH_INTERVAL_MS.min((completed_polls + 1) * WATCH_INTERVAL_RAMP_STEP_MS)
     })
@@ -188,7 +188,7 @@ pub fn find_queue_item_for_job<'a>(
 
 /// What a key pressed during a watch asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WatchAction {
+enum WatchAction {
     /// Esc: stop watching; the build keeps running.
     Stop,
     /// `c`: cancel the watched build.
@@ -221,12 +221,12 @@ impl WatchControls {
         listen_on_stdin()
     }
 
-    pub fn action(&self) -> Option<WatchAction> {
+    fn action(&self) -> Option<WatchAction> {
         *self.state.action.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// After a cancel request, so the next key counts again.
-    pub fn clear(&self) {
+    fn clear(&self) {
         *self.state.action.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
@@ -425,7 +425,7 @@ fn watch_key_action(chunk: &[u8]) -> Option<WatchAction> {
 }
 
 /// Sleeps between polls; a watch key ends the wait early.
-pub async fn wait_for_poll_interval(controls: Option<&WatchControls>, ms: u64) {
+async fn wait_for_poll_interval(controls: Option<&WatchControls>, ms: u64) {
     let sleep = tokio::time::sleep(Duration::from_millis(ms));
     let Some(controls) = controls else {
         sleep.await;
@@ -438,75 +438,6 @@ pub async fn wait_for_poll_interval(controls: Option<&WatchControls>, ms: u64) {
         () = sleep => {}
         () = controls.state.notify.notified() => {}
     }
-}
-
-/// What the cancel key did.
-pub enum WatchCancel {
-    /// A stop was requested; the watch follows the build to its end.
-    Build {
-        build_url: String,
-        build_number: Option<i64>,
-        message: String,
-    },
-    /// The queue item is gone; the watch ends.
-    Queue { message: String },
-}
-
-/// Cancels whatever the watch follows: its build, else its queue item, else
-/// the job's running build or newest queue item.
-pub async fn request_cancellation_for_watch_target(
-    session: &Session,
-    job_url: Option<&str>,
-    build_url: Option<&str>,
-    queue_url: Option<&str>,
-) -> Result<WatchCancel, CliError> {
-    // Watching itself reads only, but the cancel key writes to Jenkins.
-    assert_protected_mutation_allowed(&session.env)?;
-    let client = &session.client;
-    let requested = |build_url: String, build_number: Option<i64>| WatchCancel::Build {
-        message: format!("Cancellation requested for build: {build_url}"),
-        build_url,
-        build_number,
-    };
-    if let Some(build_url) = build_url.map(str::trim).filter(|url| !url.is_empty()) {
-        client.stop_build(build_url).await?;
-        return Ok(requested(build_url.to_string(), None));
-    }
-    if let Some(queue_url) = queue_url.map(str::trim).filter(|url| !url.is_empty()) {
-        if client.cancel_queue_item(queue_url).await? {
-            return Ok(WatchCancel::Queue {
-                message: format!("Cancelled queue item: {queue_url}"),
-            });
-        }
-        // The job's running build may be someone else's, so it is no
-        // stand-in for the watched queue item.
-        return Err(CliError::new(
-            ErrorCode::NoActiveBuild,
-            format!("Queue item {queue_url} is no longer in the queue; nothing was cancelled."),
-            vec!["The watch continues. Press c again once the build has started.".to_string()],
-        ));
-    }
-    if let Some(job_url) = normalize_optional_job_url(job_url) {
-        if let Some(last) = client.get_last_build(&job_url).await?
-            && last.building
-        {
-            client.stop_build(&last.build_url).await?;
-            return Ok(requested(last.build_url, Some(last.build_number)));
-        }
-        let items = client.list_queue_items().await?;
-        if let Some(item) = find_queue_item_for_job(&items, &job_url)
-            && client.cancel_queue_item(&item.queue_url).await?
-        {
-            return Ok(WatchCancel::Queue {
-                message: format!("Cancelled queue item: {}", item.queue_url),
-            });
-        }
-    }
-    Err(CliError::new(
-        ErrorCode::NoActiveBuild,
-        "No running or queued build found for the current watch.",
-        vec!["The build may have already completed.".to_string()],
-    ))
 }
 
 #[cfg(test)]

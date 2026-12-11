@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use serde::Serialize;
 
 use super::logs::{DEFAULT_LOG_POLL_MS, follow_build, wait_for_queued_build};
-use super::wait::{WaitOptions, WaitTarget, wait_for_build};
+use super::wait::{WaitOptions, wait_for_build};
 use super::{job_query, open_session};
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::ReplayArgs;
@@ -22,6 +22,7 @@ use crate::jobs::state::record_recent_job;
 use crate::output::{emit_json_success, print_ok, print_warning, write_stdout};
 use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
+use crate::watch::follow::FollowTarget;
 
 /// How long to look for the build a replay started before giving up.
 const LOCATE_TIMEOUT_MS: u64 = 10_000;
@@ -477,7 +478,7 @@ async fn follow_replay(ctx: &Context, session: &Session, replay: &Replay) -> Res
         Some(build_url) => build_url,
         None => match started.and_then(|s| s.queue_url.as_deref()) {
             Some(queue_url) => {
-                wait_for_queued_build(&session.client, queue_url, DEFAULT_LOG_POLL_MS).await?
+                wait_for_queued_build(session, queue_url, DEFAULT_LOG_POLL_MS).await?
             }
             None => return Err(not_found_to_follow(&replay.source)),
         },
@@ -508,16 +509,26 @@ async fn wait_for_replay(
     let Some(started) = &replay.started else {
         return Err(not_found_to_follow(&replay.source));
     };
+    let job_url = Some(replay.source.job_url.clone());
+    let target = match (&started.build_url, &started.queue_url) {
+        (Some(build_url), _) => FollowTarget::Build {
+            job_url,
+            build_url: build_url.clone(),
+            build_number: started.build_number,
+        },
+        (None, Some(queue_url)) => FollowTarget::Queue {
+            queue_url: queue_url.clone(),
+            job_url,
+        },
+        (None, None) => FollowTarget::Job {
+            job_url: replay.source.job_url.clone(),
+        },
+    };
     let waited = wait_for_build(
         ctx,
         session,
-        WaitTarget {
-            job_url: Some(replay.source.job_url.clone()),
-            job_label: replay.source.job_label.clone(),
-            build_url: started.build_url.clone(),
-            build_number: started.build_number,
-            queue_url: started.queue_url.clone(),
-        },
+        &replay.source.job_label,
+        target,
         &WaitOptions {
             interval_ms: None,
             timeout_ms: None,
