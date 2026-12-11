@@ -85,7 +85,7 @@ depth-3 query lists jobs. Log streaming uses `start` offsets and reads
 `X-Text-Size` / `X-More-Data` correctly. Crumbs are cached per client with one
 retry on 403. Non-idempotent POSTs never retry. Artifacts stream to disk with
 backpressure. The stale job cache is refreshed by a detached background process
-under a lock with a 24h TTL. `--grep` is compiled once. Bun keep-alive and gzip
+under a lock with a 3h TTL. `--grep` is compiled once. Bun keep-alive and gzip
 are untouched.
 
 ## Features

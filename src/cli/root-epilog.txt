@@ -329,7 +329,7 @@ Config directory: {config_dir}
   then %APPDATA% on Windows, then ~/.config.
 Cache directory: {cache_dir}
 Cache files are separated by Jenkins URL. A missing cache is fetched on first
-use; a cache older than 24h is served immediately and refreshed in the
+use; a cache older than 3h is served immediately and refreshed in the
 background; only a missing cache and `list --refresh` wait on Jenkins.
 
 Run "$0 <command> --help" for full details.

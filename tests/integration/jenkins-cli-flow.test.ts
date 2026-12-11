@@ -5,7 +5,13 @@
  * idle and reads no other scenario's state.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -35,6 +41,10 @@ const GIT_REF_JOB_CONFIG =
   "<project><properties><hudson.model.ParametersDefinitionProperty><parameterDefinitions><hudson.model.StringParameterDefinition><name>GIT_REF</name><defaultValue>main</defaultValue></hudson.model.StringParameterDefinition></parameterDefinitions></hudson.model.ParametersDefinitionProperty></properties><builders/></project>";
 /** A bracketed Timestamper stamp at the start of a log line. */
 const LINE_TIMESTAMP = /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\] /;
+
+function hoursAgo(hours: number): string {
+  return new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+}
 
 /** Triggers through `path` and waits until the build runs; its URL. */
 async function startedBuildAt(path: string): Promise<string> {
@@ -288,6 +298,71 @@ stage('Test') {
       expect(status.data.job).toBe("cli-no-params");
     });
   }, 60_000);
+
+  test("list --json reports when its cached jobs were fetched", async () => {
+    await withCliHome(async (home) => {
+      const first = parseJson<{ cachedAt: string }>(
+        await runCli(home, ["list", "--refresh", "--json"]),
+      );
+      const cachePath = await findJobCachePath(home);
+      const cache = JSON.parse(readFileSync(cachePath, "utf8")) as {
+        fetchedAt: string;
+      };
+      expect(first.cachedAt).toBe(cache.fetchedAt);
+
+      const cached = parseJson<{ cachedAt: string }>(
+        await runCli(home, ["list", "--json"]),
+      );
+      expect(cached.cachedAt).toBe(cache.fetchedAt);
+
+      const refreshed = parseJson<{ cachedAt: string }>(
+        await runCli(home, ["list", "--refresh", "--json"]),
+      );
+      expect(Date.parse(refreshed.cachedAt)).toBeGreaterThan(
+        Date.parse(first.cachedAt),
+      );
+    });
+  }, 60_000);
+
+  test("a job cache is refreshed in the background after 3h, not before", async () => {
+    await withCliHome(async (home) => {
+      await runCli(home, ["list", "--json"]);
+      const cachePath = await findJobCachePath(home);
+      const cache = JSON.parse(readFileSync(cachePath, "utf8")) as object;
+      const twoHoursAgo = hoursAgo(2);
+      writeFileSync(
+        cachePath,
+        JSON.stringify({ ...cache, fetchedAt: twoHoursAgo }),
+      );
+      // parseJson asserts an empty stderr: no refresh hint.
+      const young = parseJson<{ cachedAt: string }>(
+        await runCli(home, ["list", "--json"]),
+      );
+      expect(young.cachedAt).toBe(twoHoursAgo);
+      expect(existsSync(`${cachePath}.refreshing`)).toBe(false);
+
+      const fourHoursAgo = hoursAgo(4);
+      writeFileSync(
+        cachePath,
+        JSON.stringify({ ...cache, fetchedAt: fourHoursAgo }),
+      );
+      const old = await runCli(home, ["list", "--json"]);
+      expect(old.stderr).toContain("Job cache is 4h old");
+      expect((JSON.parse(old.stdout) as { cachedAt: string }).cachedAt).toBe(
+        fourHoursAgo,
+      );
+      // The detached worker rewrites the cache after the command returned.
+      await until(async () => {
+        const current = JSON.parse(readFileSync(cachePath, "utf8")) as {
+          fetchedAt: string;
+        };
+        return current.fetchedAt !== fourHoursAgo &&
+          !existsSync(`${cachePath}.refreshing`)
+          ? true
+          : undefined;
+      });
+    });
+  }, 90_000);
 
   test("create refreshes the job cache before the next match", async () => {
     // Cached, it would match the new job's name by prefix.

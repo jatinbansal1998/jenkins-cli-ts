@@ -39,5 +39,5 @@ pub async fn run(ctx: &Context) -> Result<(), CliError> {
     let client = JenkinsClient::new(http, &env.jenkins_user, Some(env.folder_depth));
     let result = load_jobs(&client, &env, &ctx.paths.cache_dir, true).await;
     clear_refresh_lock(&ctx.paths.cache_dir, &env.jenkins_url);
-    result.map(|_jobs| ())
+    result.map(|_cache| ())
 }

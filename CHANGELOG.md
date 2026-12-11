@@ -45,6 +45,13 @@ lists everything since the previous stable release, including its prereleases.
 - `logs --failed` finds `UNSTABLE` and `ABORTED` stages, which `history`
   already named as failed, instead of exiting 4. With several, both pick
   an error first, then test failures (`UNSTABLE`), then an abort.
+- `list --json` adds a top-level `cachedAt`, the UTC time its jobs were
+  fetched from Jenkins. Jobs come from the job cache, so a job's
+  `lastBuild` could show `building: true` or an old `result` with nothing
+  saying how old it was. `data` is unchanged.
+- The job cache starts a background refresh once it is older than 3 hours
+  instead of 24. The command that notices still returns the cached data,
+  however old; run `list --refresh` when you need fresh data.
 
 ### Fixed
 

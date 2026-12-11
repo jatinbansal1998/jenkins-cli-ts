@@ -148,7 +148,8 @@ pub async fn resolve_job_targets(
         &session.cache_dir,
         false,
     )
-    .await?;
+    .await?
+    .jobs;
     if jobs.is_empty() {
         return Err(CliError::new(
             ErrorCode::JobCacheEmpty,

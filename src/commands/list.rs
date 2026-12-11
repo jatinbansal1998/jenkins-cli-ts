@@ -21,7 +21,7 @@ use crate::jobs::fuzzy::{
     MIN_SCORE, job_display_label, job_display_name, rank_jobs, sort_jobs_by_display_name,
 };
 use crate::jobs::load_jobs;
-use crate::output::{emit_json_success, print_line, print_ok};
+use crate::output::{emit_json_success_cached_at, print_line, print_ok};
 use crate::session::Session;
 
 pub async fn run(
@@ -31,7 +31,7 @@ pub async fn run(
 ) -> Result<u8, CliError> {
     let limit = parse_limit(options.limit)?;
     let session = open_session(ctx, global, "list")?;
-    let jobs = load_jobs(
+    let cache = load_jobs(
         &session.client,
         &session.job_cache_env(),
         &session.cache_dir,
@@ -39,7 +39,8 @@ pub async fn run(
     )
     .await?;
     let active_only = options.active_only;
-    let jobs: Vec<JenkinsJob> = jobs
+    let jobs: Vec<JenkinsJob> = cache
+        .jobs
         .into_iter()
         // Active: built at least once and not disabled. An unknown disabled
         // state is not taken to mean disabled.
@@ -63,7 +64,7 @@ pub async fn run(
                 ..job
             })
             .collect();
-        emit_json_success("list", &data);
+        emit_json_success_cached_at("list", &cache.fetched_at, &data);
         return Ok(0);
     }
     if !search.is_empty() && matches.is_empty() {
