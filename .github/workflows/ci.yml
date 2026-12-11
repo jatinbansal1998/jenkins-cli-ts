@@ -221,8 +221,8 @@ jobs:
       fail-fast: false
       matrix:
         # Each shard starts its own controller; see INTEGRATION_SHARDS in
-        # scripts/test-jenkins-integration.ts. Windows runs its own acceptance
-        # script instead of the bun suites.
+        # scripts/test-jenkins-integration.ts. Windows runs only
+        # tests/integration/jenkins-windows.test.ts (WINDOWS_TESTS there).
         include:
           - os: ubuntu-latest
             shard: 1
@@ -293,11 +293,13 @@ jobs:
           JENKINS_INTEGRATION_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
         run: bun run "${{ matrix.test-script }}" --shard "${{ matrix.shard }}"
 
+      # The package script's keyring wrapper is bash, for Linux only.
       - name: Run Jenkins integration tests on Windows
         if: runner.os == 'Windows'
-        uses: ./.github/actions/windows-jenkins-acceptance
-        with:
-          cli-path: ${{ runner.temp }}/jenkins-cli/jenkins-cli.exe
+        env:
+          JENKINS_INTEGRATION_CLI_PATH: ${{ runner.temp }}/jenkins-cli/jenkins-cli.exe
+          JENKINS_INTEGRATION_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
+        run: bun scripts/run-bounded.ts --minutes 20 --memory 3G -- bun scripts/test-jenkins-integration.ts
 
       - name: Upload Jenkins fault and connection reports
         if: always()

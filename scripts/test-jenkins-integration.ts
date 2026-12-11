@@ -26,7 +26,6 @@ const mutationMode = process.argv.includes("--mutation");
 const loadMode = process.argv.includes("--load");
 const networkOnly = process.argv.includes("--network");
 const buildErrorsOnly = process.argv.includes("--build-errors");
-const prepareNativeManifestPath = readArgumentValue("--prepare-native");
 const shardArgument = readArgumentValue("--shard");
 // CI runs each shard as its own job against its own controller. Order inside a
 // shard matters: jenkins.test.ts checks for an idle controller early on, so a
@@ -51,6 +50,9 @@ const INTEGRATION_SHARDS = [
   ],
 ];
 const NETWORK_TESTS = "tests/integration/jenkins-network.test.ts";
+// Windows runs its own suite: the shared suites drive the CLI through
+// POSIX tools (expect, strace, toxiproxy) that the runner lacks.
+const WINDOWS_TESTS = "tests/integration/jenkins-windows.test.ts";
 const nativeMode =
   process.argv.includes("--native") ||
   process.platform === "darwin" ||
@@ -92,216 +94,184 @@ function readArgumentValue(name: string): string | undefined {
   return value;
 }
 
-if (prepareNativeManifestPath) {
-  const manifestPath = resolve(prepareNativeManifestPath);
-  const temporaryManifestPath = `${manifestPath}.${process.pid}.tmp`;
-  let manifestWritten = false;
-  try {
-    if (process.platform !== "win32") {
-      await chmod(runtimeDir, 0o777);
-    }
-    const fixture = await prepareIntegrationFixture();
-    const manifest = await prepareNativeJenkins(fixture);
-    await mkdir(dirname(manifestPath), { recursive: true });
-    await Bun.write(temporaryManifestPath, JSON.stringify(manifest, null, 2));
-    await rename(temporaryManifestPath, manifestPath);
-    manifestWritten = true;
-    console.log(`Prepared native Jenkins controller: ${manifestPath}`);
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  } finally {
-    if (!manifestWritten) {
-      await rm(temporaryManifestPath, { force: true });
-      await rm(runtimeDir, { recursive: true, force: true });
-    }
+// A timeout or Ctrl-C must still remove the container.
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+  process.on(signal, () => {
+    void cleanUp().finally(() => process.exit(128 + constants.signals[signal]));
+  });
+}
+try {
+  if (loadMode && (mutationMode || buildErrorsOnly || networkOnly)) {
+    throw new Error("--load cannot be combined with other test modes.");
   }
-} else {
-  // A timeout or Ctrl-C must still remove the container.
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    process.on(signal, () => {
-      void cleanUp().finally(() =>
-        process.exit(128 + constants.signals[signal]),
-      );
-    });
-  }
-  try {
-    if (loadMode && (mutationMode || buildErrorsOnly || networkOnly)) {
-      throw new Error("--load cannot be combined with other test modes.");
-    }
-    if (shardArgument && (loadMode || networkOnly || buildErrorsOnly)) {
-      throw new Error(
-        "--shard selects part of the full suite and cannot be combined with --load, --network, or --build-errors.",
-      );
-    }
-    const integrationTests = selectIntegrationTests();
-    if (loadMode) loadSettings(process.env);
-    if (process.platform === "linux" && !Bun.which("strace")) {
-      throw new Error(
-        "Jenkins integration requires strace for outbound connection auditing.",
-      );
-    }
-    if (externalCliPath && !(await Bun.file(cliPath).exists())) {
-      throw new Error(
-        `JENKINS_INTEGRATION_CLI_PATH does not exist: ${cliPath}`,
-      );
-    }
-    if (process.platform !== "win32") {
-      await chmod(runtimeDir, 0o777);
-    }
-    const fixture = await prepareIntegrationFixture();
-    console.log(
-      `Starting Jenkins integration controller in ${nativeMode ? "native WAR" : "Docker"} mode...`,
+  if (shardArgument && (loadMode || networkOnly || buildErrorsOnly)) {
+    throw new Error(
+      "--shard selects part of the full suite and cannot be combined with --load, --network, or --build-errors.",
     );
-    let jenkinsUrl: string;
-    if (nativeMode) {
-      const native = launchNativeJenkins(await prepareNativeJenkins(fixture));
-      nativeProcess = native.process;
-      jenkinsUrl = native.jenkinsUrl;
-    } else {
-      await runChecked(["docker", "info"], {
-        failureMessage:
-          "Docker is required for Jenkins integration tests. Start Docker and try again.",
-      });
-      await runChecked(
-        [
-          "docker",
-          "build",
-          "--build-arg",
-          `JENKINS_BASE_IMAGE=${baseImage}`,
-          "--file",
-          join(fixtureDir, "Dockerfile"),
-          "--tag",
-          image,
-          fixtureDir,
-        ],
-        { inherit: true },
-      );
-      imageBuilt = true;
-      // A signal during `docker run` must still remove the container, so the
-      // launch runs outside the signalled process group and cleanup awaits it.
-      containerStarted = true;
-      containerLaunch = runChecked(
-        [
-          "docker",
-          "run",
-          "--detach",
-          "--rm",
-          "--name",
-          containerName,
-          "--publish",
-          "127.0.0.1::8080",
-          "--memory",
-          JENKINS_CONTAINER_MEMORY,
-          "--memory-swap",
-          JENKINS_CONTAINER_MEMORY,
-          "--tmpfs",
-          "/var/jenkins_home:rw,uid=1000,gid=1000",
-          "--env",
-          `JAVA_OPTS=${JENKINS_MAX_HEAP} -Djenkins.install.runSetupWizard=false -Dhudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT=true`,
-          "--env",
-          "JENKINS_OPTS=--prefix=/jenkins",
-          "--env",
-          "JENKINS_INTEGRATION_RUNTIME_DIR=/run/jenkins-cli-integration",
-          "--mount",
-          `type=bind,source=${fixture},target=/usr/share/jenkins/ref/init.groovy.d/01-integration.groovy,readonly`,
-          "--mount",
-          `type=bind,source=${runtimeDir},target=/run/jenkins-cli-integration`,
-          image,
-        ],
-        { detached: true },
-      );
-      await containerLaunch;
-
-      const portOutput = await runChecked([
+  }
+  const integrationTests = selectIntegrationTests();
+  if (loadMode) loadSettings(process.env);
+  if (process.platform === "linux" && !Bun.which("strace")) {
+    throw new Error(
+      "Jenkins integration requires strace for outbound connection auditing.",
+    );
+  }
+  if (externalCliPath && !(await Bun.file(cliPath).exists())) {
+    throw new Error(`JENKINS_INTEGRATION_CLI_PATH does not exist: ${cliPath}`);
+  }
+  if (process.platform !== "win32") {
+    await chmod(runtimeDir, 0o777);
+  }
+  const fixture = await prepareIntegrationFixture();
+  console.log(
+    `Starting Jenkins integration controller in ${nativeMode ? "native WAR" : "Docker"} mode...`,
+  );
+  let jenkinsUrl: string;
+  if (nativeMode) {
+    const native = await startNativeJenkins(fixture);
+    nativeProcess = native.process;
+    jenkinsUrl = native.jenkinsUrl;
+  } else {
+    await runChecked(["docker", "info"], {
+      failureMessage:
+        "Docker is required for Jenkins integration tests. Start Docker and try again.",
+    });
+    await runChecked(
+      [
         "docker",
-        "port",
-        containerName,
-        "8080/tcp",
-      ]);
-      const port = portOutput.trim().match(/:(\d+)$/)?.[1];
-      if (!port) {
-        throw new Error(
-          `Could not determine the Jenkins port from: ${portOutput}`,
-        );
-      }
-      jenkinsUrl = `http://127.0.0.1:${port}/jenkins`;
-    }
-
-    const adminTokenFile = join(runtimeDir, "admin-api-token");
-    const readerTokenFile = join(runtimeDir, "reader-api-token");
-    const adminToken = await waitForJenkins(jenkinsUrl, adminTokenFile, {
-      checkDockerContainer: !nativeMode,
-    });
-    const readerToken = await waitForToken(readerTokenFile);
-
-    console.log(`Jenkins integration controller ready at ${jenkinsUrl}`);
-    if (externalCliPath) {
-      console.log(`Testing external Jenkins CLI executable at ${cliPath}`);
-    } else {
-      await runChecked(["cargo", "build", "--release", "--locked"], {
-        cwd: root,
-        inherit: true,
-      });
-    }
-    const artifactDir = join(
-      root,
-      "test-artifacts",
-      `jenkins-${Date.now()}-${process.pid}`,
+        "build",
+        "--build-arg",
+        `JENKINS_BASE_IMAGE=${baseImage}`,
+        "--file",
+        join(fixtureDir, "Dockerfile"),
+        "--tag",
+        image,
+        fixtureDir,
+      ],
+      { inherit: true },
     );
-    await mkdir(artifactDir, { recursive: true });
-    const toxiproxyUrl = integrationTests.includes(NETWORK_TESTS)
-      ? await startToxiproxy()
-      : undefined;
-    console.log(`Jenkins test artifacts: ${artifactDir}`);
-    const integrationEnv = {
-      ...process.env,
-      JENKINS_INTEGRATION_CLI_PATH: cliPath,
-      JENKINS_INTEGRATION_URL: jenkinsUrl,
-      JENKINS_INTEGRATION_RUNTIME_DIR: runtimeDir,
-      JENKINS_INTEGRATION_USER: "integration-test",
-      JENKINS_INTEGRATION_TOKEN: adminToken,
-      JENKINS_INTEGRATION_READER_USER: "integration-reader",
-      JENKINS_INTEGRATION_READER_TOKEN: readerToken,
-      JENKINS_INTEGRATION_TOXIPROXY_URL: toxiproxyUrl,
-      JENKINS_INTEGRATION_ARTIFACT_DIR: artifactDir,
-      JENKINS_INTEGRATION_AUDIT_DIR:
-        process.platform === "linux"
-          ? join(artifactDir, "connections")
-          : undefined,
-      JENKINS_INTEGRATION_CONTAINER: containerStarted
-        ? containerName
+    imageBuilt = true;
+    // A signal during `docker run` must still remove the container, so the
+    // launch runs outside the signalled process group and cleanup awaits it.
+    containerStarted = true;
+    containerLaunch = runChecked(
+      [
+        "docker",
+        "run",
+        "--detach",
+        "--rm",
+        "--name",
+        containerName,
+        "--publish",
+        "127.0.0.1::8080",
+        "--memory",
+        JENKINS_CONTAINER_MEMORY,
+        "--memory-swap",
+        JENKINS_CONTAINER_MEMORY,
+        "--tmpfs",
+        "/var/jenkins_home:rw,uid=1000,gid=1000",
+        "--env",
+        `JAVA_OPTS=${JENKINS_MAX_HEAP} -Djenkins.install.runSetupWizard=false -Dhudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT=true`,
+        "--env",
+        "JENKINS_OPTS=--prefix=/jenkins",
+        "--env",
+        "JENKINS_INTEGRATION_RUNTIME_DIR=/run/jenkins-cli-integration",
+        "--mount",
+        `type=bind,source=${fixture},target=/usr/share/jenkins/ref/init.groovy.d/01-integration.groovy,readonly`,
+        "--mount",
+        `type=bind,source=${runtimeDir},target=/run/jenkins-cli-integration`,
+        image,
+      ],
+      { detached: true },
+    );
+    await containerLaunch;
+
+    const portOutput = await runChecked([
+      "docker",
+      "port",
+      containerName,
+      "8080/tcp",
+    ]);
+    const port = portOutput.trim().match(/:(\d+)$/)?.[1];
+    if (!port) {
+      throw new Error(
+        `Could not determine the Jenkins port from: ${portOutput}`,
+      );
+    }
+    jenkinsUrl = `http://127.0.0.1:${port}/jenkins`;
+  }
+
+  const adminTokenFile = join(runtimeDir, "admin-api-token");
+  const readerTokenFile = join(runtimeDir, "reader-api-token");
+  const adminToken = await waitForJenkins(jenkinsUrl, adminTokenFile, {
+    checkDockerContainer: !nativeMode,
+  });
+  const readerToken = await waitForToken(readerTokenFile);
+
+  console.log(`Jenkins integration controller ready at ${jenkinsUrl}`);
+  if (externalCliPath) {
+    console.log(`Testing external Jenkins CLI executable at ${cliPath}`);
+  } else {
+    await runChecked(["cargo", "build", "--release", "--locked"], {
+      cwd: root,
+      inherit: true,
+    });
+  }
+  const artifactDir = join(
+    root,
+    "test-artifacts",
+    `jenkins-${Date.now()}-${process.pid}`,
+  );
+  await mkdir(artifactDir, { recursive: true });
+  const toxiproxyUrl = integrationTests.includes(NETWORK_TESTS)
+    ? await startToxiproxy()
+    : undefined;
+  console.log(`Jenkins test artifacts: ${artifactDir}`);
+  const integrationEnv = {
+    ...process.env,
+    JENKINS_INTEGRATION_CLI_PATH: cliPath,
+    JENKINS_INTEGRATION_URL: jenkinsUrl,
+    JENKINS_INTEGRATION_RUNTIME_DIR: runtimeDir,
+    JENKINS_INTEGRATION_USER: "integration-test",
+    JENKINS_INTEGRATION_TOKEN: adminToken,
+    JENKINS_INTEGRATION_READER_USER: "integration-reader",
+    JENKINS_INTEGRATION_READER_TOKEN: readerToken,
+    JENKINS_INTEGRATION_TOXIPROXY_URL: toxiproxyUrl,
+    JENKINS_INTEGRATION_ARTIFACT_DIR: artifactDir,
+    JENKINS_INTEGRATION_AUDIT_DIR:
+      process.platform === "linux"
+        ? join(artifactDir, "connections")
         : undefined,
-      JENKINS_INTEGRATION_LOAD: loadMode ? "1" : undefined,
-    };
-    for (const integrationTest of integrationTests) {
-      await runChecked(["bun", "test", integrationTest], {
+    JENKINS_INTEGRATION_CONTAINER: containerStarted ? containerName : undefined,
+    JENKINS_INTEGRATION_LOAD: loadMode ? "1" : undefined,
+  };
+  for (const integrationTest of integrationTests) {
+    await runChecked(["bun", "test", integrationTest], {
+      cwd: root,
+      inherit: true,
+      env: integrationEnv,
+    });
+  }
+  if (mutationMode) {
+    await runChecked(
+      [
+        "bun",
+        "scripts/test-mutation.ts",
+        ...(networkOnly ? ["--network"] : []),
+      ],
+      {
         cwd: root,
         inherit: true,
         env: integrationEnv,
-      });
-    }
-    if (mutationMode) {
-      await runChecked(
-        [
-          "bun",
-          "scripts/test-mutation.ts",
-          ...(networkOnly ? ["--network"] : []),
-        ],
-        {
-          cwd: root,
-          inherit: true,
-          env: integrationEnv,
-        },
-      );
-    }
-  } catch (error) {
-    failed = true;
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  } finally {
-    await cleanUp();
+      },
+    );
   }
+} catch (error) {
+  failed = true;
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+} finally {
+  await cleanUp();
 }
 
 function cleanUp(): Promise<void> {
@@ -316,7 +286,19 @@ function cleanUp(): Promise<void> {
     }
     if (nativeProcess) {
       if (nativeProcess.exitCode === null) {
-        nativeProcess.kill();
+        // Jenkins on Windows leaves `sh` step children behind unless the
+        // whole tree goes.
+        if (process.platform === "win32") {
+          await run([
+            "taskkill",
+            "/PID",
+            String(nativeProcess.pid),
+            "/T",
+            "/F",
+          ]);
+        } else {
+          nativeProcess.kill();
+        }
       }
       await nativeProcess.exited;
     }
@@ -335,6 +317,7 @@ function cleanUp(): Promise<void> {
 
 function selectIntegrationTests(): string[] {
   if (loadMode) return ["tests/integration/jenkins-load.test.ts"];
+  if (process.platform === "win32") return [WINDOWS_TESTS];
   if (networkOnly) return [NETWORK_TESTS];
   if (buildErrorsOnly)
     return ["tests/integration/jenkins-build-errors.test.ts"];
@@ -532,24 +515,10 @@ async function waitForJenkins(
   );
 }
 
-type NativeJenkinsManifest = {
-  schemaVersion: 1;
-  runtimeDir: string;
-  jenkinsHome: string;
+async function startNativeJenkins(fixture: string): Promise<{
+  process: ReturnType<typeof Bun.spawn>;
   jenkinsUrl: string;
-  adminTokenFile: string;
-  readerTokenFile: string;
-  launch: {
-    executable: string;
-    args: string[];
-    cwd: string;
-    env: Record<string, string>;
-  };
-};
-
-async function prepareNativeJenkins(
-  fixture: string,
-): Promise<NativeJenkinsManifest> {
+}> {
   const toolRoot =
     process.env.JENKINS_INTEGRATION_TOOL_CACHE?.trim() ||
     join(tmpdir(), "jenkins-cli-integration-tools");
@@ -598,48 +567,36 @@ async function prepareNativeJenkins(
   if (!java) {
     throw new Error("Java is required for native Jenkins integration tests.");
   }
-  return {
-    schemaVersion: 1,
-    runtimeDir,
-    jenkinsHome,
-    jenkinsUrl,
-    adminTokenFile: join(runtimeDir, "admin-api-token"),
-    readerTokenFile: join(runtimeDir, "reader-api-token"),
-    launch: {
-      executable: java,
-      args: [
-        JENKINS_MAX_HEAP,
-        "-Djenkins.install.runSetupWizard=false",
-        "-Dhudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT=true",
-        "-jar",
-        war,
-        `--httpPort=${port}`,
-        "--prefix=/jenkins",
-      ],
-      cwd: root,
-      env: {
-        JENKINS_HOME: jenkinsHome,
-        JENKINS_INTEGRATION_RUNTIME_DIR: runtimeDir,
-      },
-    },
-  };
-}
-
-function launchNativeJenkins(manifest: NativeJenkinsManifest): {
-  process: ReturnType<typeof Bun.spawn>;
-  jenkinsUrl: string;
-} {
+  // Freestyle `sh` steps need a POSIX shell; on Windows only Git ships one.
+  const gitShell = join(
+    process.env.ProgramFiles ?? "C:\\Program Files",
+    "Git",
+    "bin",
+  );
   const processHandle = Bun.spawn({
-    cmd: [manifest.launch.executable, ...manifest.launch.args],
-    cwd: manifest.launch.cwd,
+    cmd: [
+      java,
+      JENKINS_MAX_HEAP,
+      "-Djenkins.install.runSetupWizard=false",
+      "-Dhudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT=true",
+      "-jar",
+      war,
+      `--httpPort=${port}`,
+      "--prefix=/jenkins",
+    ],
+    cwd: root,
     env: {
       ...process.env,
-      ...manifest.launch.env,
+      ...(process.platform === "win32"
+        ? { PATH: `${gitShell};${process.env.PATH ?? ""}` }
+        : {}),
+      JENKINS_HOME: jenkinsHome,
+      JENKINS_INTEGRATION_RUNTIME_DIR: runtimeDir,
     },
     stdout: "inherit",
     stderr: "inherit",
   });
-  return { process: processHandle, jenkinsUrl: manifest.jenkinsUrl };
+  return { process: processHandle, jenkinsUrl };
 }
 
 async function ensureDownload(

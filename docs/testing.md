@@ -53,9 +53,19 @@ The suites are split into shards listed in `INTEGRATION_SHARDS` in
 shard in turn against one controller; `--shard <n>` runs one shard against
 its own controller, which is how CI runs them in parallel.
 
-Docker is required. Linux also needs `dbus-run-session`, `gnome-keyring-daemon`,
-`secret-tool`, and `strace`; the wrapper creates a temporary Secret Service session. macOS uses
-Keychain. CI runs acceptance tests on Linux, macOS, and Windows.
+Linux runs the controller in Docker and also needs `dbus-run-session`,
+`gnome-keyring-daemon`, `secret-tool`, and `strace`; the wrapper creates a
+temporary Secret Service session. macOS and Windows run the Jenkins WAR
+natively and need Java 21. macOS uses Keychain.
+
+Windows runs only `tests/integration/jenkins-windows.test.ts`: login into
+Credential Manager, a watched build, its logs and artifacts, and logout. The
+shared suites drive the CLI through POSIX tools. The package script's keyring
+wrapper is bash, so on Windows run the runner directly:
+
+```powershell
+bun scripts/run-bounded.ts --minutes 20 --memory 3G -- bun scripts/test-jenkins-integration.ts
+```
 
 ## Network faults and connection inventory
 

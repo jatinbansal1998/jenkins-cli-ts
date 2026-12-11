@@ -333,8 +333,9 @@ jobs:
           JENKINS_INTEGRATION_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
         run: bun run test:integration:jenkins --native
 
+      # The package script's keyring wrapper is bash, for Linux only.
       - name: Run downloaded asset against native Jenkins on Windows
         if: runner.os == 'Windows'
-        uses: ./.github/actions/windows-jenkins-acceptance
-        with:
-          cli-path: ${{ env.JENKINS_INTEGRATION_CLI_PATH }}
+        env:
+          JENKINS_INTEGRATION_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
+        run: bun scripts/run-bounded.ts --minutes 20 --memory 3G -- bun scripts/test-jenkins-integration.ts
