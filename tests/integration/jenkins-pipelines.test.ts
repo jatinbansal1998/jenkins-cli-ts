@@ -1247,10 +1247,10 @@ describe.skipIf(!integrationEnabled)(
         expect(requests).toHaveLength(1);
         expect(requests[0]).not.toContain("changeSets");
 
-        // 21 bot commits outgrow the 20 + 1 Jenkins returns: the list stops
+        // 22 bot commits outgrow the 20 + 1 the CLI asks for: the list stops
         // before the head (Jenkins lists oldest first), so it is not the whole
         // range. An author filter asks for more and reaches the head.
-        for (let commit = 1; commit <= 21; commit += 1) {
+        for (let commit = 1; commit <= 22; commit += 1) {
           await pushCommit(
             "release-infra",
             `Image bump ${commit}`,
