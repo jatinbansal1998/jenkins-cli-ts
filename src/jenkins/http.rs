@@ -1,8 +1,5 @@
 //! HTTP transport for the Jenkins API: authentication, header deadlines,
 //! transport retries, CSRF crumbs and the error mapping every command shows.
-//! Ported from `fetchWithTimeout`, `sendPostWithCrumbRetry`, `getCrumb`,
-//! `requestJson`, `submitOnce`/`sendOnce` and `raiseHttpError` in
-//! `src/jenkins/client.ts`.
 //!
 //! Write rules (AGENTS.md, plan §3): a non-idempotent POST (trigger a build,
 //! create an item, submit an input, replay) commits on the server even when
@@ -230,7 +227,7 @@ impl Http {
         Ok(format!("Basic {}", basic_credentials(&self.user, &token)))
     }
 
-    /// `Authorization` plus `Accept: application/json`, the TS `authHeaders`.
+    /// `Authorization` plus `Accept: application/json`.
     pub fn json_headers(&self) -> Result<Vec<(String, String)>, CliError> {
         Ok(vec![
             ("Authorization".to_string(), self.authorization()?),
@@ -330,7 +327,7 @@ impl Http {
         .await
     }
 
-    /// GET that must answer 2xx with JSON of shape `T` (the TS `requestJson`).
+    /// GET that must answer 2xx with JSON of shape `T`.
     pub async fn get_json<T: DeserializeOwned>(
         &self,
         url: &str,
@@ -390,7 +387,7 @@ impl Http {
         }
     }
 
-    /// An idempotent POST that must succeed, the TS `postWithCrumb`. The
+    /// An idempotent POST that must succeed. The
     /// name keeps the write rule visible where it is called: only writes that
     /// are safe to resend (stop a build, cancel a queue item) may use it.
     pub async fn post_idempotent_ok(&self, request: &PostRequest) -> Result<(), CliError> {
@@ -563,7 +560,7 @@ impl Http {
         if let Some(crumb) = self.cached_crumb() {
             return Ok(Some(crumb));
         }
-        // The body read is bounded too (TS bounded only the headers): a
+        // The body read is bounded too: a
         // controller that stalls the crumb JSON would otherwise hang the
         // write before anything was sent.
         tokio::time::timeout(self.timeout, self.fetch_crumb())
@@ -695,7 +692,7 @@ fn build_client(
         })
 }
 
-/// Bun honored `NODE_EXTRA_CA_CERTS`, and OpenSSL tools `SSL_CERT_FILE`;
+/// 1.x honored `NODE_EXTRA_CA_CERTS`, and OpenSSL tools `SSL_CERT_FILE`;
 /// both stay trusted so nobody's setup breaks (plan R4). An unreadable file
 /// is skipped: the OS store may still be enough.
 fn load_extra_certificates(files: &[PathBuf]) -> Vec<reqwest::Certificate> {
@@ -982,8 +979,8 @@ fn decode_basic_html_entities(value: &str) -> String {
     use std::sync::LazyLock;
     static ENTITY: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)&(?:nbsp|quot|#39|apos|lt|gt|amp);").unwrap());
-    // One pass gives the TS result: it decodes `&amp;` last, so `&amp;lt;`
-    // stays `&lt;` there too.
+    // One pass, so `&amp;lt;` becomes `&lt;`, not `<`: an escaped entity stays
+    // escaped.
     ENTITY
         .replace_all(value, |caps: &regex::Captures| {
             match caps[0].to_lowercase().as_str() {

@@ -1,6 +1,6 @@
-//! The help text must match the TypeScript CLI's, captured into
+//! The help text must match 1.x's, captured into
 //! `fixtures/ts-golden/cli-cases.json` from version 1.1.1. The goldens are
-//! frozen: the capture script was deleted with the TS CLI.
+//! frozen: the capture script was deleted with the 1.x source.
 
 use jenkins_cli::cli::help::{
     FULL_HELP_COMMANDS, HelpContext, help_catalog, render_full_help, render_help,
@@ -31,7 +31,7 @@ fn golden(name: &str) -> String {
         .stdout
 }
 
-/// The directories the capture pointed the TS CLI at; the cache path is the
+/// The directories the capture pointed 1.1.1 at; the cache path is the
 /// Linux layout, which is what the help text prints on every platform here.
 fn context() -> HelpContext {
     HelpContext {
@@ -93,8 +93,8 @@ fn catalog_covers_every_visible_command() {
     );
 }
 
-/// cliui gives some columns zero width on a terminal this narrow; TS still
-/// prints, so Rust must not divide by that width.
+/// cliui gives some columns zero width on a terminal this narrow; 1.x still
+/// printed, so Rust must not divide by that width.
 #[test]
 fn help_on_a_narrow_terminal_matches_typescript() {
     for columns in [8, 9] {

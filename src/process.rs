@@ -43,7 +43,7 @@ pub fn open_in_browser(url: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// The launcher for `os` (`std::env::consts::OS`), as TS's `browserCommand`.
+/// The launcher for `os` (`std::env::consts::OS`).
 fn browser_command<'a>(url: &'a str, os: &str) -> (&'static str, Vec<&'a str>) {
     match os {
         "macos" => ("open", vec![url]),

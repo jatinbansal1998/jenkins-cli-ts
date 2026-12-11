@@ -1,4 +1,4 @@
-//! Version tags and update channels, ported from `src/update.ts`.
+//! Version tags and update channels.
 
 use std::cmp::Ordering;
 
@@ -70,7 +70,7 @@ mod tests {
         assert_eq!(normalize_version_tag("  "), "");
     }
 
-    /// The cases `compareVersions` in `tests/update.test.ts` pins.
+    /// The version comparison cases 1.x's tests pinned.
     #[test]
     fn compares_like_the_ts_updater() {
         use Ordering::*;

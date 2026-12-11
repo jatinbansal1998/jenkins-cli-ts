@@ -26,8 +26,8 @@ pub async fn unhandled_ctrl_c() {
     }
 }
 
-/// Records Ctrl-C instead of exiting, as the TS `process.on("SIGINT")`
-/// handler did. The listener runs as its own task so a Ctrl-C that arrives
+/// Records Ctrl-C instead of exiting, so the command decides how to stop.
+/// The listener runs as its own task so a Ctrl-C that arrives
 /// mid-request is still seen once the request returns.
 pub struct CancelSignal {
     cancelled: Arc<AtomicBool>,

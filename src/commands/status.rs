@@ -1,6 +1,5 @@
 //! `status`: a job's last build, or one exact build; interactively, several
-//! picked jobs and a follow-up menu. Ported from `src/commands/status.ts`.
-//! `--watch` then runs `wait`.
+//! picked jobs and a follow-up menu. `--watch` then runs `wait`.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -184,7 +183,7 @@ async fn run_interactive(
     session: &Session,
     job: Option<String>,
     job_url: Option<String>,
-    // `--watch`: wait on each shown job, as TS does.
+    // `--watch`: wait on each shown job.
     watch: bool,
     interval: Option<&str>,
 ) -> Result<u8, CliError> {

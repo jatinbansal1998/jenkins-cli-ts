@@ -1,5 +1,4 @@
-//! `replay`: run a Pipeline build again with edited scripts. Ported from
-//! `src/commands/replay.ts`.
+//! `replay`: run a Pipeline build again with edited scripts.
 
 use std::io::Read;
 use std::time::{Duration, Instant};

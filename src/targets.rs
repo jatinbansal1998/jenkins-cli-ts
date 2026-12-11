@@ -1,6 +1,4 @@
-//! Which job, build or queue item a command acts on. Ported from
-//! `src/jenkins-target-url.ts`, `src/build-selector.ts` and
-//! `resolveJobTarget` in `src/commands/ops-helpers.ts`.
+//! Which job, build or queue item a command acts on.
 
 use crate::error::{CliError, ErrorCode};
 use crate::flows::job_picker::{JobPickerResult, pick_jobs};
@@ -50,7 +48,7 @@ pub fn normalize_controller_target_url(
     };
     let mut target =
         url::Url::parse(value.trim()).map_err(|_| invalid("Provide a full Jenkins URL."))?;
-    // JS reports an empty `?` or `#` as no query or fragment.
+    // An empty `?` or `#` counts as no query or fragment, as 1.x read it.
     let has_query = target.query().is_some_and(|query| !query.is_empty());
     let has_fragment = target
         .fragment()
@@ -249,7 +247,8 @@ fn alias_name(permalink: BuildPermalink) -> &'static str {
         .map_or("", |(name, _)| name)
 }
 
-/// JS `Number.MAX_SAFE_INTEGER`: larger build numbers were rejected in TS.
+/// JS `Number.MAX_SAFE_INTEGER`: 1.x rejected larger build numbers; keep the
+/// same limit.
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 fn invalid_build_value() -> CliError {

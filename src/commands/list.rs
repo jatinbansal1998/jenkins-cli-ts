@@ -1,4 +1,4 @@
-//! `list`, also the default command. Ported from `src/commands/list.ts`.
+//! `list`, also the default command.
 
 use std::cell::Cell;
 
@@ -130,7 +130,7 @@ async fn run_action(
             params::run_with(session, &command_args(&job_url)).await?;
         }
         MenuAction::Status => {
-            // Printed once, back to this menu, as in TS.
+            // Printed once, then back to this menu.
             let target = resolve_job_target(session, None, Some(&job.url), true).await?;
             status::show_job(ctx, session, target, false, None).await?;
         }

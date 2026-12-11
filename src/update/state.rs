@@ -1,7 +1,6 @@
 //! `update-state.json` in the config dir: when updates were last checked, the
-//! chosen channel and the cached version policy. Ported from `readUpdateState`
-//! and `patchUpdateState` in `src/update.ts`; same file name and format
-//! (2-space JSON plus newline, mode 0600), so TS and Rust builds share it.
+//! chosen channel and the cached version policy. Same file name and format as
+//! 1.x (2-space JSON plus newline, mode 0600), so 1.x and 2.x builds share it.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -16,10 +15,10 @@ use crate::config::file::{create_private_dir, set_private_file_mode};
 use crate::error::{CliError, ErrorCode};
 
 const STATE_FILE_NAME: &str = "update-state.json";
-/// Not `.lock`: TS's proper-lockfile leaves a `.lock` directory behind, which
+/// Not `.lock`: 1.x's proper-lockfile leaves a `.lock` directory behind, which
 /// would block a lock file of that name.
 const LOCK_FILE_NAME: &str = "update-state.json.flock";
-/// proper-lockfile's budget in TS: 12 retries, 20–100 ms apart (about 1 s).
+/// 1.x's proper-lockfile budget: 12 retries, 20–100 ms apart (about 1 s).
 const LOCK_RETRIES: u64 = 12;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,7 +158,7 @@ mod tests {
         assert_eq!(read_update_state(dir.path()), UpdateState::default());
     }
 
-    /// The TS file shape: camelCase keys, absent fields omitted, 2-space
+    /// The 1.x file shape: camelCase keys, absent fields omitted, 2-space
     /// indent, trailing newline, and existing fields kept.
     #[test]
     fn update_keeps_other_fields_and_writes_ts_format() {

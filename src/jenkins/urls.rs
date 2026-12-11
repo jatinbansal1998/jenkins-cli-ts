@@ -1,5 +1,5 @@
-//! Job URL helpers, ported from `src/job-url.ts`, plus the JS URI component
-//! codecs the TS code relies on.
+//! Job URL helpers, plus the JS URI component codecs 1.x encoded and decoded
+//! job names with.
 
 /// Trimmed, without trailing slashes: the form job URLs are compared in.
 pub fn normalize_job_url(value: &str) -> String {

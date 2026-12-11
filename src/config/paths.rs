@@ -1,7 +1,6 @@
-//! Where the CLI keeps its files. Written by hand from `src/config-dir.ts`,
-//! `src/user-home.ts` and `getJobCacheDir` in `src/jobs.ts`; the `dirs` crate
-//! would move macOS config to `Library/Application Support` and lose users'
-//! existing files.
+//! Where the CLI keeps its files: the paths 1.x used, written by hand because
+//! the `dirs` crate would move macOS config to `Library/Application Support`
+//! and lose users' existing files.
 
 use std::path::{Path, PathBuf};
 

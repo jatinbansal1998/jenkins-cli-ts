@@ -1,6 +1,5 @@
 //! Before an interactive build: pick the job, then the branch, custom
-//! parameters or the job's discovered parameters. Ported from the
-//! `buildPre` flow in `src/flows/definition.ts` and its handlers.
+//! parameters or the job's discovered parameters.
 //!
 //! Each handler returns the next step directly, so the transitions sit
 //! next to the decisions that pick them and are tested through the handlers.

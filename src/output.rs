@@ -1,8 +1,8 @@
 //! The only place that writes to stdout and stderr (clippy's
 //! `disallowed-methods` enforces it), so `--quiet` and the EPIPE rule hold
-//! everywhere. Prefixes (`OK:`, `ERROR:`, `WARN:`, `HINT:`) and the
-//! stdout/stderr split match `src/cli.ts`; the JSON envelope and log events
-//! match `src/json-output.ts`.
+//! everywhere. Prefixes (`OK:`, `ERROR:`, `WARN:`, `HINT:`), the
+//! stdout/stderr split, the JSON envelope and the log events match 1.x's,
+//! which scripts parse.
 #![allow(clippy::disallowed_methods)]
 
 use std::io::{self, Write};
@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::error::{CliError, ErrorCode, ErrorDetails};
 
-// Process-wide like the TS module state: output helpers are called from deep
+// Process-wide: output helpers are called from deep
 // inside commands, and threading a flag through every call adds nothing.
 static QUIET: AtomicBool = AtomicBool::new(false);
 static COLOR: AtomicBool = AtomicBool::new(false);
@@ -63,9 +63,8 @@ pub fn terminal_columns() -> Option<usize> {
 }
 
 /// A closed pipe (`jenkins-cli list | head`) is a normal way for a reader to
-/// stop, so it ends the process with success, as the TS CLI does. Any other
-/// failure (a full disk) lost output the caller expected, so it exits 1, as
-/// TS rethrows it as an unexpected error.
+/// stop, so it ends the process with success. Any other failure (a full disk)
+/// lost output the caller expected, so it exits 1 as an unexpected error.
 fn write_or_exit(mut sink: impl Write, text: &str) {
     let Err(error) = sink.write_all(text.as_bytes()).and_then(|()| sink.flush()) else {
         return;

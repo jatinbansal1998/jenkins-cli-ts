@@ -1,6 +1,5 @@
 //! The branch chooser: cached branches plus an always-present custom branch
-//! row, where nonblank typed text wins over the highlighted branch. Ported
-//! from `src/prompts/branch-picker.ts`.
+//! row, where nonblank typed text wins over the highlighted branch.
 
 use console::{Key, style};
 

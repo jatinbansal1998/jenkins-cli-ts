@@ -1,6 +1,6 @@
-//! Global options and the option groups several commands share, ported from
-//! `src/cli/options.ts`. Help strings are the yargs `describe` texts verbatim:
-//! `help --json` must match the TS catalog byte for byte.
+//! Global options and the option groups several commands share. Help strings
+//! are 1.x's yargs `describe` texts verbatim: `help --json` must match the
+//! frozen goldens in `tests/fixtures/ts-golden/` byte for byte.
 //!
 //! yargs conventions kept here:
 //! - every boolean also has a hidden `--no-<flag>`; the later of the two wins

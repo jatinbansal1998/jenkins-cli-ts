@@ -1,5 +1,5 @@
-//! The Jenkins endpoints the CLI calls, ported from `JenkinsClient` in
-//! `src/jenkins/client.ts`. Transport rules live in `http.rs`; this file
+//! The Jenkins endpoints the CLI calls. Transport rules live in `http.rs`;
+//! this file
 //! decides URLs, which reads may fail softly, and which POSTs are
 //! idempotent.
 
@@ -1868,7 +1868,7 @@ fn not_a_job(job_url: &str) -> CliError {
     )
 }
 
-/// The TS warning prints the raw entry as JSON; the fields it can show are
+/// The warning prints the raw entry as JSON; the fields it can show are
 /// the ones read here.
 fn describe_raw_job(job: &ApiJob) -> String {
     let mut fields = serde_json::Map::new();

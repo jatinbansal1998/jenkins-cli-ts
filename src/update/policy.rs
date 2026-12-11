@@ -1,4 +1,4 @@
-//! The minimum-version policy, ported from `src/min-version-policy.ts`.
+//! The minimum-version policy.
 //! `version-policy.json` on `main` names the oldest version allowed to run.
 //! A detached worker caches it in `update-state.json` at most hourly, and
 //! every start checks the cached copy, so a command never waits on GitHub.
@@ -88,7 +88,7 @@ pub fn minimum_version_error(
 
 /// Stops an unsupported version before the command runs. At a terminal it
 /// first tries to update; the command then still runs on this (old) process,
-/// as in TS, and the next run is the new version.
+/// and the next run is the new version.
 pub async fn enforce(
     ctx: &Context,
     current_version: &str,
@@ -119,9 +119,8 @@ pub async fn enforce(
 }
 
 /// The command's mode from the raw arguments, which are not parsed yet.
-/// `--json` and `--jsonl` count as non-interactive here too: TS left them
-/// out, so a structured run at a terminal printed update progress into its
-/// JSON output.
+/// `--json` and `--jsonl` count as non-interactive here too, so a structured
+/// run at a terminal never prints update progress into its JSON output.
 fn output_mode(args: &[String], startup: &StartupFlags, ctx: &Context) -> OutputMode {
     let flags = ModeFlags {
         non_interactive: args
@@ -179,7 +178,7 @@ pub async fn refresh(ctx: &Context, current_version: &str) {
     let source_url = github.version_policy_url();
     let _ = update_update_state(config_dir, |saved| {
         saved.min_allowed_version = Some(policy.min_version);
-        // A policy without a message clears the old one, as TS did.
+        // A policy without a message clears the old one.
         saved.min_allowed_message = policy.message;
         saved.min_allowed_fetched_at = Some(iso(Utc::now()));
         saved.min_allowed_source_url = Some(source_url);

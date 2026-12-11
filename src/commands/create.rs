@@ -1,5 +1,4 @@
 //! `create`: make a Jenkins item from a config.xml file or by copying a job.
-//! Ported from `src/commands/create.ts`.
 
 use serde::Serialize;
 
