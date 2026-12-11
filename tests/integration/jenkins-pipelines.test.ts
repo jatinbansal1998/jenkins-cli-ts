@@ -74,6 +74,14 @@ function repoOf(build: HistoryBuild | undefined, repo: string) {
   return build?.revisions.find((revision) => revision.repo === repo);
 }
 
+/** Each change set of a `history --json` build as [repo, commit count]. */
+function setsOf(build: HistoryBuild | undefined) {
+  return build?.changeSets?.map((changeSet) => [
+    changeSet.revision?.repo,
+    changeSet.changes.length,
+  ]);
+}
+
 /** Run git with a fixed synthetic identity; fails loudly on a non-zero exit. */
 async function git(...args: string[]): Promise<string> {
   const child = Bun.spawn({
@@ -1247,9 +1255,10 @@ describe.skipIf(!integrationEnabled)(
         expect(requests).toHaveLength(1);
         expect(requests[0]).not.toContain("changeSets");
 
-        // 22 bot commits outgrow the 20 + 1 the CLI asks for: the list stops
-        // before the head (Jenkins lists oldest first), so it is not the whole
-        // range. An author filter asks for more and reaches the head.
+        // 22 bot commits outgrow the 20 + 1 the CLI asks for: Jenkins lists
+        // oldest first, so the list stops before the head and cannot name
+        // its repo. With release-service's checkout unmatched too, only the
+        // set's full commit IDs can.
         for (let commit = 1; commit <= 22; commit += 1) {
           await pushCommit(
             "release-infra",
@@ -1270,12 +1279,45 @@ describe.skipIf(!integrationEnabled)(
         );
         expect(capped.data[0]?.number).toBe(bumped.buildNumber);
         expect(capped.data[0]?.changesTruncated).toBe(true);
+        expect(setsOf(capped.data[0])).toEqual([["release-infra", 20]]);
         expect(
           repoOf(capped.data[0], "release-infra")?.changesSincePrevious,
-        ).toBe("unlisted");
+        ).toBe("listed");
         expect(
           repoOf(capped.data[0], "release-service")?.changesSincePrevious,
         ).toBe("unchanged");
+        const infraOnly = parseJson<HistoryDocument>(
+          await runCli(home, [
+            "history",
+            "--job-url",
+            jobUrl,
+            "--limit",
+            "1",
+            "--repo",
+            "release-infra",
+            "--json",
+          ]),
+        );
+        expect(setsOf(infraOnly.data[0])).toEqual([["release-infra", 20]]);
+        expect(infraOnly.data[0]?.changesTruncated).toBe(true);
+        const infraChanges = parseJson<{
+          data: { pagination: { returned: number; truncated: boolean } };
+        }>(
+          await runCli(home, [
+            "changes",
+            "--job-url",
+            jobUrl,
+            "--build",
+            String(bumped.buildNumber),
+            "--repo",
+            "release-infra",
+            "--json",
+          ]),
+        );
+        expect(infraChanges.data.pagination).toMatchObject({
+          returned: 20,
+          truncated: true,
+        });
         const withoutBots = parseJson<HistoryDocument>(
           await runCli(home, [
             "history",

@@ -194,8 +194,8 @@ pub fn link_previous_revisions(builds: &mut [BuildStatus]) {
 
 /// The git plugin lists commits since the last build of the same branch,
 /// which is the previous build only when that one ran the same branch. The
-/// list must also reach the head: Jenkins lists oldest first, so a set cut
-/// at the request's limit lacks it and is not the whole range.
+/// list must also reach the head: a set matched to its checkout only by
+/// elimination may stop short of it.
 fn lists_since(sets: &[BuildChangeSet], revision: &Revision, previous: &Revision) -> bool {
     revision.branch.is_some()
         && revision.branch == previous.branch
@@ -203,12 +203,7 @@ fn lists_since(sets: &[BuildChangeSet], revision: &Revision, previous: &Revision
             set.revision
                 .as_ref()
                 .is_some_and(|r| r.sha == revision.sha && shares_remote(r, revision))
-                && set.changes.iter().any(|change| {
-                    change
-                        .id
-                        .as_deref()
-                        .is_some_and(|id| id.eq_ignore_ascii_case(&revision.sha))
-                })
+                && set.head_listed
         })
 }
 
@@ -280,10 +275,15 @@ mod tests {
         }
     }
 
+    /// Matched as `normalize_change_sets` would: by its head when listed.
     fn set(revision: Option<Revision>, changes: Vec<BuildChange>) -> BuildChangeSet {
+        let head_listed = revision
+            .as_ref()
+            .is_some_and(|r| changes.iter().any(|c| c.id.as_ref() == Some(&r.sha)));
         BuildChangeSet {
             source_type: "git".to_string(),
             revision,
+            head_listed,
             changes,
         }
     }
@@ -459,21 +459,25 @@ mod tests {
     }
 
     #[test]
-    fn a_list_cut_before_the_head_is_not_what_is_new() {
-        let head = revision("service", "main", "s30");
-        let mut builds = vec![
-            build(
-                vec![head.clone()],
-                // Oldest 21 of 30 commits: the head s30 is missing.
-                Some(vec![set(Some(head), vec![change("s10", "dev", "x", 1)])]),
-            ),
-            build(vec![revision("service", "main", "s9")], Some(vec![])),
-        ];
-        link_previous_revisions(&mut builds);
-        assert_eq!(
-            builds[0].revisions.as_ref().unwrap()[0].changes_since_previous,
-            Some(ChangesSincePrevious::Unlisted)
-        );
+    fn a_cut_list_is_what_is_new_only_when_jenkins_listed_the_head() {
+        let verdict = |head_listed: bool| {
+            let head = revision("service", "main", "s30");
+            // Oldest 21 of 30 commits: the head s30 is not among them.
+            let cut = BuildChangeSet {
+                head_listed,
+                ..set(Some(head.clone()), vec![change("s10", "dev", "x", 1)])
+            };
+            let mut builds = vec![
+                build(vec![head], Some(vec![cut])),
+                build(vec![revision("service", "main", "s9")], Some(vec![])),
+            ];
+            link_previous_revisions(&mut builds);
+            builds[0].revisions.as_ref().unwrap()[0].changes_since_previous
+        };
+        // Matched by elimination: the list may stop short of the head.
+        assert_eq!(verdict(false), Some(ChangesSincePrevious::Unlisted));
+        // Matched by the head in Jenkins' full list: only the request cut it.
+        assert_eq!(verdict(true), Some(ChangesSincePrevious::Listed));
     }
 
     #[test]

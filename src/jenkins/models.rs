@@ -941,6 +941,10 @@ pub struct BuildChangeSet {
     pub source_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<Revision>,
+    /// `revision` was matched by its head commit in Jenkins' list, so the
+    /// list reaches it; a set matched by elimination may stop short.
+    #[serde(skip)]
+    pub head_listed: bool,
     pub changes: Vec<BuildChange>,
 }
 

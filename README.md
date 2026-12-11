@@ -254,8 +254,8 @@ without one the request is the same as before. When `changesTruncated` (or
 `pagination.truncated`) is true, run `changes --build <n> --limit <more>`.
 Jenkins lists a repo's commits oldest first and names no repo, so the CLI ties
 a list to its checkout by the checkout's head commit. A list cut short at the
-limit lacks it: that repo reads `unlisted`, and its change set may have no
-`revision` (so `--repo` drops it).
+limit lacks it; then one more request fetches just the commit IDs of the
+builds on the page, so the cut list keeps its repo and `--repo` keeps it.
 
 `oldestRetainedBuild`, beside `data`, is the oldest build Jenkins still keeps;
 history before it was discarded by the job's retention settings.

@@ -114,6 +114,10 @@ fn change_set_tree(limit: u64, include_paths: bool) -> String {
     format!("changeSet[{set_fields}],changeSets[{set_fields}]")
 }
 
+/// Every commit ID of each change set, uncapped: IDs alone stay small, and
+/// they name the checkout of a set `change_set_tree` cut before its head.
+const CHANGE_ID_TREE: &str = "changeSet[items[commitId]],changeSets[items[commitId]]";
+
 pub enum CreateItemSource {
     ConfigXml(String),
     /// An item path Jenkins resolves against the parent; a leading "/"
@@ -652,6 +656,10 @@ impl JenkinsClient {
             .collect();
         let shown = page.len();
         page.extend(windowed.get(limit as usize).and_then(normalize));
+        if let Some(change_limit) = detail.change_limit {
+            self.attribute_cut_change_sets(job_url, offset, range_end, &mut page, change_limit)
+                .await?;
+        }
         link_previous_revisions(&mut page);
         page.truncate(shown);
         let builds: Vec<BuildStatus> = if detail.stages {
@@ -756,7 +764,60 @@ impl JenkinsClient {
             invalid_json(context).caused_by_detail(format!("serde_json::Error: {error}"))
         })?;
         let payload = parse_build_changes(&body)?;
-        Ok(normalize_build_changes(&payload, build_url, include_paths))
+        let mut report = normalize_build_changes(&payload, build_url, include_paths);
+        if cut_before_head(&report.change_sets, limit) {
+            let url = join_url(build_url, &format!("api/json?tree={CHANGE_ID_TREE}"));
+            let full: ApiBuildChangesResponse =
+                self.http.get_json(&url, "fetch build commit ids").await?;
+            attribute_change_sets(
+                &mut report.change_sets,
+                &extract_git_revisions(payload.actions.as_ref()),
+                &change_set_ids(full.change_set.as_ref(), full.change_sets.as_ref()),
+            );
+        }
+        Ok(report)
+    }
+
+    /// One request for the page's full commit IDs, only when a build's set
+    /// was cut before its head.
+    async fn attribute_cut_change_sets(
+        &self,
+        job_url: &str,
+        offset: u64,
+        range_end: u64,
+        page: &mut [BuildStatus],
+        change_limit: u64,
+    ) -> Result<(), CliError> {
+        let is_cut = |entry: &BuildStatus| {
+            entry
+                .change_sets
+                .as_deref()
+                .is_some_and(|sets| cut_before_head(sets, change_limit))
+        };
+        if !page.iter().any(is_cut) {
+            return Ok(());
+        }
+        let url = join_url(
+            job_url,
+            &format!("api/json?tree=builds[number,{CHANGE_ID_TREE}]{{{offset},{range_end}}}"),
+        );
+        let full: ApiBuildsResponse = self.http.get_json(&url, "list build commit ids").await?;
+        for build in full.builds.into_iter().flatten() {
+            let Some(entry) = page
+                .iter_mut()
+                .find(|entry| entry.build_number.is_some() && entry.build_number == build.number)
+            else {
+                continue;
+            };
+            if let (Some(sets), Some(revisions)) = (entry.change_sets.as_mut(), &entry.revisions) {
+                attribute_change_sets(
+                    sets,
+                    revisions,
+                    &change_set_ids(build.change_set.as_ref(), build.change_sets.as_ref()),
+                );
+            }
+        }
+        Ok(())
     }
 
     pub async fn list_artifacts(&self, build_url: &str) -> Result<BuildArtifacts, CliError> {
