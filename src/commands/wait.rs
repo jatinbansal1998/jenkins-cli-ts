@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use super::{command_args, job_query, non_interactive};
+use super::{command_args, job_query, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::WaitArgs;
 use crate::context::Context;
@@ -21,7 +21,7 @@ use crate::format::status::{format_compact_status, format_status_details};
 use crate::jenkins::models::{BuildStatus, LastBuildSummary};
 use crate::jobs::state::{known_stage_total, record_known_stage_total};
 use crate::output::{emit_json_success, print_error, print_hint, print_ok};
-use crate::session::{Session, is_interactive};
+use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 use crate::util::parse_duration_ms;
 use crate::watch::output::{
@@ -99,19 +99,18 @@ struct WaitJson {
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &WaitArgs) -> Result<u8, CliError> {
     let started_at = Instant::now();
-    let session = Session::open(ctx, global, "wait", is_interactive(ctx, global, false))?;
-    let non_interactive = non_interactive(ctx, global) || global.json;
+    let session = open_session(ctx, global, "wait")?;
     let result = run_wait(
         ctx,
         &session,
         &selector(args)?,
         args.interval.interval.as_deref(),
         args.timeout.as_deref(),
-        non_interactive,
-        global.json,
+        !session.interactive(),
+        session.mode == OutputMode::Json,
     )
     .await?;
-    if global.json {
+    if session.mode == OutputMode::Json {
         let status = result.status.clone().unwrap_or_default();
         // TIMEOUT is the wait's outcome, not the build's: a build that has
         // started is still running.

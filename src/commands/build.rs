@@ -10,10 +10,7 @@ use indexmap::IndexMap;
 use serde::Serialize;
 
 use super::input::{PendingInputsTarget, run_pending_inputs_menu};
-use super::{
-    ActiveBuild, cancel, command_args, history, job_query, logs, non_interactive, open_session,
-    rerun,
-};
+use super::{ActiveBuild, cancel, command_args, history, job_query, logs, open_session, rerun};
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::BuildArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -45,7 +42,7 @@ use crate::output::{
     emit_json_success, print_error, print_hint, print_line, print_ok, print_warning,
 };
 use crate::prompts::{self, PromptOption, Text, operation_cancelled};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
 use crate::targets::{UrlFlag, ensure_valid_url, normalize_controller_target_url};
 use crate::watch::notify::notify_build_complete;
 use crate::watch::output::{
@@ -88,8 +85,6 @@ struct BuildRequest {
     branch_param: String,
     watch: bool,
     interval_ms: Option<u64>,
-    /// `--json`: nothing but the document on stdout.
-    structured: bool,
 }
 
 /// What the interactive build starts from; the follow-up "Trigger another
@@ -139,7 +134,6 @@ pub async fn run(
 ) -> Result<u8, CliError> {
     let session = open_session(ctx, global, "build")?;
     let custom_params = parse_build_custom_params(&args.param)?;
-    let non_interactive = non_interactive(ctx, global) || global.json;
     let without_params =
         flag(args.without_params, args.no_without_params) == Some(true) || args.default_branch;
     let branch_param = if branch_param_passed {
@@ -150,7 +144,7 @@ pub async fn run(
     assert_protected_mutation_allowed(&session.env)?;
     let job = job_query(&args.job)?;
     let branch = args.branch.clone().unwrap_or_default();
-    let default_branch = non_interactive && without_params;
+    let default_branch = !session.interactive() && without_params;
     validate_build_options(
         job.as_deref(),
         args.job.job_url.as_deref(),
@@ -166,12 +160,11 @@ pub async fn run(
     let branch_param = normalize_branch_param(&branch_param)?;
     let interval_ms = parse_watch_interval_ms(args.interval.interval.as_deref())?;
     let watch = flag(args.watch, args.no_watch);
-    if !non_interactive {
+    if session.interactive() {
         let exit_code = Cell::new(0);
         run_interactive(
             ctx,
             &session,
-            global,
             InteractiveBuild {
                 job,
                 job_url: job_url.clone(),
@@ -196,10 +189,9 @@ pub async fn run(
         branch_param,
         watch: watch == Some(true),
         interval_ms,
-        structured: global.json,
     };
     let (receipt, code) = run_build_once(ctx, &session, request).await?;
-    if global.json {
+    if session.mode == OutputMode::Json {
         emit_json_success("build", &receipt);
     }
     Ok(code)
@@ -212,7 +204,6 @@ pub async fn run(
 pub async fn run_from_menu(
     ctx: &Context,
     session: &Session,
-    global: &GlobalArgs,
     job_url: &str,
     exit_code: &Cell<u8>,
 ) -> Result<ActionEffect, CliError> {
@@ -221,7 +212,6 @@ pub async fn run_from_menu(
     let root_requested = run_interactive(
         ctx,
         session,
-        global,
         InteractiveBuild {
             job: None,
             job_url: Some(job_url.to_string()),
@@ -479,7 +469,7 @@ async fn run_build_once(
     request: BuildRequest,
 ) -> Result<(BuildReceipt, u8), CliError> {
     let client = &session.client;
-    let structured = request.structured;
+    let structured = session.mode == OutputMode::Json;
     let (job_url, job_label, matched) =
         resolve_build_job(session, request.job.as_deref(), request.job_url.as_deref()).await?;
     let display = if job_label.is_empty() {
@@ -634,7 +624,6 @@ async fn finish_watch(ctx: &Context, display: &str, watched: &Watched) -> Option
 async fn run_interactive(
     ctx: &Context,
     session: &Session,
-    global: &GlobalArgs,
     mut request: InteractiveBuild,
     exit_code: &Cell<u8>,
 ) -> Result<bool, CliError> {
@@ -729,9 +718,7 @@ async fn run_interactive(
                         Err(error) => menu_action_result(ctx, Err(error)),
                     },
                     _ => {
-                        let result = post
-                            .follow_up(ctx, session, global, action, &mut active)
-                            .await;
+                        let result = post.follow_up(ctx, session, action, &mut active).await;
                         menu_action_result(ctx, result)
                     }
                 },
@@ -843,18 +830,17 @@ impl PostBuild<'_> {
         &self,
         ctx: &Context,
         session: &Session,
-        global: &GlobalArgs,
         action: MenuAction,
         active: &mut ActiveBuild,
     ) -> Result<ActionEffect, CliError> {
         match action {
             MenuAction::Logs => {
                 let args = command_args(&[active.target_flag(self.job_url)]);
-                logs::run_with(ctx, session, global, &args).await?;
+                logs::run_with(ctx, session, &args).await?;
             }
             MenuAction::History => {
                 let args = command_args(&[format!("--job-url={}", self.job_url)]);
-                if let Some(found) = history::run_with(ctx, session, global, &args).await? {
+                if let Some(found) = history::run_with(ctx, session, &args).await? {
                     *active = found;
                 }
             }
@@ -869,7 +855,7 @@ impl PostBuild<'_> {
             }
             MenuAction::Cancel => {
                 let args = command_args(&[active.target_flag(self.job_url)]);
-                cancel::run_with(ctx, session, global, &args).await?;
+                cancel::run_with(ctx, session, &args).await?;
             }
             _ => return Ok(ActionEffect::Error),
         }

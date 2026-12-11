@@ -2,7 +2,7 @@
 
 use chrono::Utc;
 
-use super::{cancel, command_args, non_interactive, open_session};
+use super::{cancel, command_args, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::QueueArgs;
 use crate::context::Context;
@@ -13,7 +13,7 @@ use crate::jenkins::models::QueueItemSummary;
 use crate::jenkins::urls::job_url_to_full_name;
 use crate::output::{emit_json_success, print_line, print_ok};
 use crate::prompts::{self, PromptOption};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
 
 const WHY_COLUMN_WIDTH: usize = 48;
 const BACK_VALUE: &str = "__jenkins_cli_queue_back__";
@@ -28,11 +28,11 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &QueueArgs) -> Result
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
-    if !global.json && !non_interactive(ctx, global) {
-        return run_menu(ctx, &session, global, &filter).await;
+    if session.interactive() {
+        return run_menu(ctx, &session, &filter).await;
     }
     let items = load_queue_items(&session, &filter).await?;
-    if global.json {
+    if session.mode == OutputMode::Json {
         let data: Vec<JsonQueueItem> = items.iter().map(json_queue_item).collect();
         emit_json_success("queue", &data);
         return Ok(());
@@ -43,12 +43,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &QueueArgs) -> Result
 
 /// Show the queue, act on a picked item, show it again; ends on an empty
 /// queue, Back or Esc.
-async fn run_menu(
-    ctx: &Context,
-    session: &Session,
-    global: &GlobalArgs,
-    filter: &str,
-) -> Result<(), CliError> {
+async fn run_menu(ctx: &Context, session: &Session, filter: &str) -> Result<(), CliError> {
     loop {
         let items = load_queue_items(session, filter).await?;
         render_queue(&items, filter);
@@ -77,7 +72,7 @@ async fn run_menu(
             return Ok(());
         }
         if let Some(item) = items.iter().find(|item| item.id.to_string() == selection) {
-            run_item_action(ctx, session, global, item).await?;
+            run_item_action(ctx, session, item).await?;
         }
     }
 }
@@ -85,7 +80,6 @@ async fn run_menu(
 async fn run_item_action(
     ctx: &Context,
     session: &Session,
-    global: &GlobalArgs,
     item: &QueueItemSummary,
 ) -> Result<(), CliError> {
     let job_name = item.job_name.as_deref().unwrap_or("unknown job");
@@ -108,7 +102,7 @@ async fn run_item_action(
         Some(URL_VALUE) => print_ok(&format!("Queue item URL: {}", item.queue_url)),
         Some(CANCEL_VALUE) => {
             let args = command_args(&[format!("--queue-url={}", item.queue_url)]);
-            cancel::run_with(ctx, session, global, &args).await?;
+            cancel::run_with(ctx, session, &args).await?;
         }
         _ => {}
     }

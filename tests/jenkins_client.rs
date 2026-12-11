@@ -381,6 +381,7 @@ async fn rerun_last_build_triggers_nothing_when_its_parameters_cannot_be_read() 
         },
         client: client(&server.uri(), "ci"),
         cache_dir: cache.path().to_path_buf(),
+        mode: jenkins_cli::session::OutputMode::Plain,
     };
     let job_url = format!("{}{job_path}", server.uri());
 

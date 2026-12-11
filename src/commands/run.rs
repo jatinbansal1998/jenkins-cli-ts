@@ -1,7 +1,7 @@
 //! `run`: list running builds; interactively, pick one to open in the
 //! browser. Ported from `src/commands/run.ts`.
 
-use super::{non_interactive, open_session};
+use super::open_session;
 use crate::cli::args::{GlobalArgs, JsonArg};
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
@@ -10,11 +10,12 @@ use crate::jenkins::models::RunningBuild;
 use crate::output::{emit_json_success, print_hint, print_line, print_ok};
 use crate::process::open_in_browser;
 use crate::prompts::{self, PromptOption};
+use crate::session::OutputMode;
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, _args: &JsonArg) -> Result<(), CliError> {
     let session = open_session(ctx, global, "run")?;
     let builds = session.client.list_running_builds().await?;
-    if global.json {
+    if session.mode == OutputMode::Json {
         let data: Vec<_> = builds.iter().map(json_running_build).collect();
         emit_json_success("run", &data);
         return Ok(());
@@ -23,7 +24,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, _args: &JsonArg) -> Result<
         print_ok("no running builds");
         return Ok(());
     }
-    if non_interactive(ctx, global) {
+    if !session.interactive() {
         for build in &builds {
             print_line(&format!(
                 "{}: {}",

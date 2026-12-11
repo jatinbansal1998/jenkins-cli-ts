@@ -27,7 +27,7 @@ use crate::cli::args::{GlobalArgs, JobArgs};
 use crate::context::Context;
 use crate::error::CliError;
 use crate::jenkins::models::TriggerBuildResult;
-use crate::session::{Session, is_interactive};
+use crate::session::Session;
 
 /// The build a menu's later actions follow: what a trigger returned, then
 /// whatever a watch or the history browser moved on to.
@@ -68,20 +68,13 @@ pub fn command_args<T: clap::Args + clap::FromArgMatches>(argv: &[String]) -> T 
         .expect("menu arguments parse")
 }
 
-/// `--non-interactive`, `--quiet`, which implies it, or no terminal to
-/// prompt on: piped stdio, as agents and scripts run commands, would fail
-/// the first prompt.
-pub fn non_interactive(ctx: &Context, global: &GlobalArgs) -> bool {
-    global.non_interactive || global.quiet || !ctx.stdin_is_tty || !ctx.stdout_is_tty
-}
-
 /// The session for a command without `--jsonl`.
 pub fn open_session(
     ctx: &Context,
     global: &GlobalArgs,
     command: &str,
 ) -> Result<Session, CliError> {
-    Session::open(ctx, global, command, is_interactive(ctx, global, false))
+    Session::open(ctx, global, command, false)
 }
 
 /// `[job-name]` and `--job` name the same thing; both must agree.

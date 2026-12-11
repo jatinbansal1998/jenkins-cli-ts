@@ -12,9 +12,7 @@ use futures_util::{StreamExt, stream};
 
 use super::input::{PendingInputsTarget, run_pending_inputs_menu};
 use super::wait::{run_wait, watch_from_menu};
-use super::{
-    build, cancel, command_args, history, job_query, logs, non_interactive, open_session, rerun,
-};
+use super::{build, cancel, command_args, history, job_query, logs, open_session, rerun};
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::StatusArgs;
 use crate::context::Context;
@@ -27,7 +25,7 @@ use crate::jenkins::models::BuildStatus;
 use crate::jenkins::urls::{normalize_job_url, normalize_optional_job_url};
 use crate::jobs::state::{known_stage_total, record_known_stage_total, record_recent_job};
 use crate::output::{emit_json_success, print_hint, print_line, print_ok};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
 use crate::targets::{
     JobTarget, ResolvedTarget, SelectorArgs, UrlFlag, normalize_controller_target_url,
     parse_build_selection, resolve_build_selector, resolve_job_target, resolve_job_targets,
@@ -44,17 +42,7 @@ struct StatusJson {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &StatusArgs) -> Result<u8, CliError> {
-    let session = open_session(ctx, global, "status")?;
-    run_with(ctx, &session, global, args).await
-}
-
-/// `run` on an open session, as the interactive menus call it.
-pub async fn run_with(
-    ctx: &Context,
-    session: &Session,
-    global: &GlobalArgs,
-    args: &StatusArgs,
-) -> Result<u8, CliError> {
+    let session = &open_session(ctx, global, "status")?;
     let job = job_query(&args.job)?;
     let build = parse_build_selection(args.build.build.as_deref())?;
     let watch = flag(args.watch, args.no_watch) == Some(true);
@@ -66,7 +54,7 @@ pub async fn run_with(
         ..SelectorArgs::default()
     };
 
-    if global.json {
+    if session.mode == OutputMode::Json {
         if watch {
             return Err(CliError::usage(
                 "Cannot combine --watch with --json.",
@@ -76,7 +64,7 @@ pub async fn run_with(
         return run_json(ctx, session, &selector).await.map(|()| 0);
     }
     let interval = args.interval.interval.as_deref();
-    let non_interactive = non_interactive(ctx, global);
+    let non_interactive = !session.interactive();
     let has_build_url = args
         .build_url
         .build_url
@@ -102,7 +90,7 @@ pub async fn run_with(
     }
     if !non_interactive {
         let job_url = args.job.job_url.clone();
-        return run_interactive(ctx, session, global, job, job_url, watch, interval).await;
+        return run_interactive(ctx, session, job, job_url, watch, interval).await;
     }
 
     let target = resolve_job_target(
@@ -112,6 +100,17 @@ pub async fn run_with(
         non_interactive,
     )
     .await?;
+    show_job(ctx, session, target, watch, interval).await
+}
+
+/// The job's last build, once, then `--watch`; the list menu's status too.
+pub async fn show_job(
+    ctx: &Context,
+    session: &Session,
+    target: JobTarget,
+    watch: bool,
+    interval: Option<&str>,
+) -> Result<u8, CliError> {
     record_recent_job(
         &session.cache_dir,
         &session.env.jenkins_url,
@@ -183,7 +182,6 @@ async fn watch_build(
 async fn run_interactive(
     ctx: &Context,
     session: &Session,
-    global: &GlobalArgs,
     job: Option<String>,
     job_url: Option<String>,
     // `--watch`: wait on each shown job, as TS does.
@@ -290,9 +288,9 @@ async fn run_interactive(
                     .get(&target.job_url)
                     .map(String::as_str);
                 let result = if action == MenuAction::Build {
-                    build::run_from_menu(ctx, session, global, &target.job_url, &exit_code).await
+                    build::run_from_menu(ctx, session, &target.job_url, &exit_code).await
                 } else {
-                    run_menu_action(ctx, session, global, action, target, shown, interval).await
+                    run_menu_action(ctx, session, action, target, shown, interval).await
                 };
                 menu_action_result(ctx, result)
             },
@@ -311,7 +309,6 @@ async fn run_interactive(
 async fn run_menu_action(
     ctx: &Context,
     session: &Session,
-    global: &GlobalArgs,
     action: MenuAction,
     target: &JobTarget,
     shown_build_url: Option<&str>,
@@ -326,10 +323,10 @@ async fn run_menu_action(
             }
         }
         MenuAction::Logs => {
-            logs::run_with(ctx, session, global, &command_args(&[job_url])).await?;
+            logs::run_with(ctx, session, &command_args(&[job_url])).await?;
         }
         MenuAction::History => {
-            history::run_with(ctx, session, global, &command_args(&[job_url])).await?;
+            history::run_with(ctx, session, &command_args(&[job_url])).await?;
         }
         MenuAction::PendingInputs => {
             let opened_from = PendingInputsTarget {
@@ -341,10 +338,10 @@ async fn run_menu_action(
             run_pending_inputs_menu(ctx, session, opened_from).await?;
         }
         MenuAction::Cancel => {
-            cancel::run_with(ctx, session, global, &command_args(&[job_url])).await?;
+            cancel::run_with(ctx, session, &command_args(&[job_url])).await?;
         }
         MenuAction::Rerun => {
-            rerun::run_with(ctx, session, global, &command_args(&[job_url])).await?;
+            rerun::run_with(session, &command_args(&[job_url])).await?;
         }
         MenuAction::RerunLast => rerun::run_rerun_last(session, &target.job_url).await?,
         _ => return Ok(ActionEffect::Error),

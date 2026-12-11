@@ -1,7 +1,7 @@
 //! `params`: a job's parameter definitions. Ported from
 //! `src/commands/params.ts`.
 
-use super::{job_query, non_interactive, open_session};
+use super::{job_query, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ParamsArgs;
 use crate::context::Context;
@@ -9,21 +9,16 @@ use crate::error::CliError;
 use crate::format::format_table;
 use crate::jenkins::models::JobParameterDefinition;
 use crate::output::{emit_json_success, print_line, print_ok};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
 use crate::targets::resolve_job_target;
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ParamsArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "params")?;
-    run_with(ctx, &session, global, args).await
+    run_with(&session, args).await
 }
 
 /// `run` on an open session, as the interactive menus call it.
-pub async fn run_with(
-    ctx: &Context,
-    session: &Session,
-    global: &GlobalArgs,
-    args: &ParamsArgs,
-) -> Result<(), CliError> {
+pub async fn run_with(session: &Session, args: &ParamsArgs) -> Result<(), CliError> {
     let job = job_query(&args.job)?;
     if job.as_deref().is_some_and(|job| !job.is_empty())
         && args
@@ -41,14 +36,14 @@ pub async fn run_with(
         session,
         job.as_deref(),
         args.job.job_url.as_deref(),
-        non_interactive(ctx, global) || global.json,
+        !session.interactive(),
     )
     .await?;
     let definitions = session
         .client
         .get_job_parameter_definitions(&target.job_url)
         .await?;
-    if global.json {
+    if session.mode == OutputMode::Json {
         let data: Vec<JobParameterDefinition> =
             definitions.into_iter().map(json_definition).collect();
         emit_json_success("params", &data);
