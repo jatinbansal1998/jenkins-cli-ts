@@ -1,6 +1,6 @@
-//! Finding this binary's release asset and replacing the installed binary,
-//! ported from `src/update.ts`. New in Rust: the download must match the
-//! release's `checksums.txt` before it replaces anything.
+//! Finding this binary's release asset and replacing the installed binary.
+//! The download must match the release's `checksums.txt` before it replaces
+//! anything.
 
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -22,7 +22,7 @@ fn update_failed(message: impl Into<String>, hints: Vec<String>) -> CliError {
 
 /// The release asset for an OS (`std::env::consts::OS`), architecture and
 /// libc. These names are a contract: installed 1.x binaries look for exactly
-/// them (`src/release-targets.ts`), so they must never change.
+/// them, so they must never change.
 pub fn release_asset_name(os: &str, arch: &str, musl: bool) -> Option<&'static str> {
     match (os, arch, musl) {
         ("linux", "x86_64", false) => Some("jenkins-cli-linux-x64"),
@@ -37,7 +37,7 @@ pub fn release_asset_name(os: &str, arch: &str, musl: bool) -> Option<&'static s
 }
 
 /// This build's asset. libc is known at compile time, so there is no `ldd`
-/// probing as in TS: a musl binary only runs where musl is the libc it needs.
+/// probing: a musl binary only runs where musl is the libc it needs.
 pub fn current_asset_name() -> Result<&'static str, CliError> {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     release_asset_name(os, arch, cfg!(target_env = "musl")).ok_or_else(|| {
@@ -70,8 +70,8 @@ pub fn preferred_update_command() -> &'static str {
 }
 
 /// The binary `update` would replace. A cargo build (`target/debug`,
-/// `target/release`) is refused, as TS refused `bun run src/index.ts`:
-/// replacing it with a release binary would only confuse the next build.
+/// `target/release`) is refused: replacing it with a release binary would only
+/// confuse the next build.
 pub fn install_target() -> Result<PathBuf, CliError> {
     let path = current_executable()
         .ok_or_else(|| update_failed("Unable to determine the CLI path.", vec![]))?;
@@ -212,7 +212,7 @@ pub async fn download_and_install(
 
     if cfg!(windows) {
         // A running .exe can't be replaced in place yet, so the verified
-        // download is kept for the user to swap in (as TS does).
+        // download is kept for the user to swap in.
         let kept = staging.keep();
         return Err(update_failed(
             "In-place updates are not yet perfectly supported on Windows.",
@@ -287,7 +287,8 @@ pub async fn describe_installed_binary(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// Every row of `NATIVE_RELEASE_TARGETS` in `src/release-targets.ts`.
+    /// Every release target 1.x shipped, whose asset names installed 1.x
+    /// binaries look for.
     #[test]
     fn asset_names_match_the_ts_release_targets() {
         let cases = [

@@ -1,5 +1,5 @@
-//! Desktop notification when a watched build finishes, ported from
-//! `src/notify.ts`. macOS only, through `osascript`; elsewhere it does nothing.
+//! Desktop notification when a watched build finishes. macOS only, through
+//! `osascript`; elsewhere it does nothing.
 
 use crate::output::print_hint;
 

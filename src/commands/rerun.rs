@@ -1,5 +1,4 @@
-//! `rerun`: trigger a job again with a build's recorded parameters. Ported
-//! from `src/commands/rerun.ts` and `rerun-core.ts`.
+//! `rerun`: trigger a job again with a build's recorded parameters.
 
 use indexmap::IndexMap;
 use serde::Serialize;

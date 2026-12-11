@@ -1,4 +1,4 @@
-//! Startup, parsing and error reporting, ported from `src/index.ts`.
+//! Startup, parsing and error reporting.
 
 pub mod args;
 pub mod commands;
@@ -101,8 +101,8 @@ async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Resu
     let update_state = read_update_state(&ctx.paths.config_dir);
     policy::kick_off_refresh(args, startup, &update_state);
     policy::enforce(ctx, VERSION, args, startup, &update_state).await?;
-    // The check runs beside the command, and the process waits for both, as
-    // the TS CLI's pending promise kept it alive.
+    // The check runs beside the command, and the process waits for both, so a
+    // fast command does not cut the check short.
     let auto_update = async {
         if !auto::should_skip(args, startup) {
             auto::run(ctx, VERSION, &update_state).await;

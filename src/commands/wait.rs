@@ -1,7 +1,6 @@
 //! `wait`: poll a build, a queue item or a job's next build until it
-//! finishes, and exit with a code for its result. Ported from
-//! `src/commands/wait.ts`. `status --watch`, `cancel` and `replay --follow
-//! --json` reuse [`wait_for_build`].
+//! finishes, and exit with a code for its result. `status --watch`, `cancel`
+//! and `replay --follow --json` reuse [`wait_for_build`].
 
 use std::time::Instant;
 

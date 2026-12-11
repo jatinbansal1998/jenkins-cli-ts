@@ -1,6 +1,6 @@
-//! `input list|approve|abort`: pending Pipeline `input` steps. Ported from
-//! `src/commands/input.ts`. Every mutation re-reads the action right before
-//! its single POST and reports success only on an accepted response.
+//! `input list|approve|abort`: pending Pipeline `input` steps. Every mutation
+//! re-reads the action right before its single POST and reports success only
+//! on an accepted response.
 
 use serde::Serialize;
 

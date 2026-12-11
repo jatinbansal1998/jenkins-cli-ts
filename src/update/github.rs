@@ -1,5 +1,4 @@
-//! The GitHub calls behind `update` and the version policy, ported from
-//! `src/github/api-wrapper.ts`.
+//! The GitHub calls behind `update` and the version policy.
 //!
 //! Every call addresses the repo by its numeric ID, not its name. 1.x used
 //! `repos/<owner>/<name>`: if that name were ever claimed by someone else
@@ -49,7 +48,7 @@ impl Release {
 }
 
 /// `version-policy.json` at the repo root. Each field counts only when it is
-/// a string, as in TS: a non-string `minVersion` means "no policy", and a
+/// a string, as 1.x reads it: a non-string `minVersion` means "no policy", and a
 /// non-string `message` drops only the message.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -281,7 +280,7 @@ enum MetadataError {
     Shape,
 }
 
-/// `jenkins-cli/<ver> (+<repo>; platform=<os>; arch=<arch>)`, as TS sends it.
+/// `jenkins-cli/<ver> (+<repo>; platform=<os>; arch=<arch>)`.
 pub fn user_agent(version: &str) -> String {
     let version = match version.trim() {
         "" => "unknown",

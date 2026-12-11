@@ -1,7 +1,6 @@
 //! `--help`, `help --full` and `help --json`, laid out as yargs lays them out.
 //! The text comes from the clap tree (names, help strings, defaults, hidden
-//! flags); this module only arranges it. Ported from `src/cli/help-epilog.ts`,
-//! `src/cli/full-help.ts` and yargs' `usage.js`.
+//! flags); this module only arranges it, following yargs' `usage.js`.
 
 use std::any::TypeId;
 
@@ -82,8 +81,8 @@ pub const FULL_HELP_COMMANDS: &[&[&str]] = &[
     &["help"],
 ];
 
-/// Copied verbatim from `getRootHelpEpilog` in `src/cli/help-epilog.ts`, with
-/// its interpolations turned into `{name}` placeholders.
+/// 1.x's root help epilog verbatim, with its interpolations turned into
+/// `{name}` placeholders.
 const ROOT_EPILOG_TEMPLATE: &str = include_str!("root-epilog.txt");
 
 fn root_epilog(ctx: &HelpContext) -> String {
@@ -463,8 +462,8 @@ pub fn render_full_help(ctx: &HelpContext) -> String {
         .join("\n\n")
 }
 
-/// Commands whose `--json` flag emits the structured envelope, as
-/// `src/cli/json-commands.ts` lists them (`:` joins a path).
+/// Commands whose `--json` flag emits the structured envelope (`:` joins a
+/// path).
 const JSON_COMMANDS: &[&str] = &[
     "list",
     "params",

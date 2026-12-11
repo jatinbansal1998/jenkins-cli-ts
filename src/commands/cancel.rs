@@ -1,5 +1,4 @@
-//! `cancel`: stop a running build or remove a queued one. Ported from
-//! `src/commands/cancel.ts`.
+//! `cancel`: stop a running build or remove a queued one.
 
 use chrono::Utc;
 use serde::Serialize;

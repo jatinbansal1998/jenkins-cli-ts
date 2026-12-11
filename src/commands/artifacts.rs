@@ -1,5 +1,4 @@
-//! `artifacts`: list a build's archived files and download them. Ported from
-//! `src/commands/artifacts.ts`.
+//! `artifacts`: list a build's archived files and download them.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -181,7 +180,7 @@ fn filter_artifacts(
     Ok(selected)
 }
 
-/// Esc picks nothing, as in TS.
+/// Esc picks nothing.
 fn prompt_for_artifacts(artifacts: &[ArtifactEntry]) -> Result<Vec<ArtifactEntry>, CliError> {
     let options: Vec<PromptOption> = artifacts
         .iter()

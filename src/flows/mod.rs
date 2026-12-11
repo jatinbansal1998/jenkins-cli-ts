@@ -1,12 +1,9 @@
-//! Interactive flows as plain state machines. Ported from `src/flows/*`,
-//! `src/commands/menu-action.ts`, `src/job-picker.ts` and
-//! `src/interactive-job-parameters.ts`.
+//! Interactive flows as plain state machines.
 //!
 //! Each flow is an enum of states and a pure `next` function from a state
 //! and what happened to the next state or a terminal outcome; the async
-//! runner only shows prompts and runs actions. TS checked its string-keyed
-//! transition tables at runtime (`validate.ts`); exhaustive `match`es make
-//! the compiler do that here.
+//! runner only shows prompts and runs actions. Exhaustive `match`es make the
+//! compiler check every transition.
 
 pub mod build_pre;
 pub mod job_parameters;
@@ -83,7 +80,7 @@ impl MenuAction {
         MenuAction::Done,
     ];
 
-    /// The option value TS used, kept so the menus read the same.
+    /// The option value 1.x used, kept so the menus read the same.
     pub fn value(self) -> &'static str {
         match self {
             MenuAction::Build => "build",

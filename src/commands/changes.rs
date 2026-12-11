@@ -1,5 +1,4 @@
-//! `changes`: why a build ran and which commits it contains. Ported from
-//! `src/commands/changes.ts`.
+//! `changes`: why a build ran and which commits it contains.
 
 use chrono::{Local, TimeZone};
 use serde::Serialize;

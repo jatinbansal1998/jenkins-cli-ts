@@ -1,4 +1,4 @@
-//! `queue`: the Jenkins build queue. Ported from `src/commands/queue.ts`.
+//! `queue`: the Jenkins build queue.
 
 use chrono::Utc;
 

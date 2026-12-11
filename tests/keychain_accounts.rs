@@ -1,4 +1,4 @@
-//! Keychain account names must equal the TS CLI's byte for byte, or tokens
+//! Keychain account names must equal 1.x's byte for byte, or tokens
 //! saved by 1.x become unreadable after the upgrade.
 
 use jenkins_cli::auth::keychain::account_for;

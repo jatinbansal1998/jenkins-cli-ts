@@ -1,5 +1,4 @@
-//! `params`: a job's parameter definitions. Ported from
-//! `src/commands/params.ts`.
+//! `params`: a job's parameter definitions.
 
 use super::{job_query, open_session};
 use crate::cli::args::GlobalArgs;
