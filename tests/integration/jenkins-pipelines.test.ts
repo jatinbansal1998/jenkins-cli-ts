@@ -1267,16 +1267,28 @@ describe.skipIf(!integrationEnabled)(
           );
         }
         const bumped = await deploy("feature-alpha");
-        const capped = parseJson<HistoryDocument>(
-          await runCli(home, [
-            "history",
-            "--job-url",
-            jobUrl,
-            "--limit",
-            "1",
-            "--json",
-          ]),
-        );
+        // Each history below runs with --debug and --no-stages, so its API
+        // log holds only the history requests.
+        const historyWithRequests = async (
+          args: string[],
+        ): Promise<[HistoryDocument, string[]]> => {
+          const seen = (await apiRequestUrls(home)).length;
+          const document = parseJson<HistoryDocument>(
+            await runCli(home, [...args, "--no-stages", "--debug", "--json"]),
+          );
+          return [document, (await apiRequestUrls(home)).slice(seen)];
+        };
+        const [capped, cutRequests] = await historyWithRequests([
+          "history",
+          "--job-url",
+          jobUrl,
+          "--limit",
+          "1",
+        ]);
+        // One more request, for commit IDs only, names the cut set's repo.
+        expect(cutRequests).toHaveLength(2);
+        expect(cutRequests[1]).toContain("items[commitId]]");
+        expect(cutRequests[1]).not.toContain("msg");
         expect(capped.data[0]?.number).toBe(bumped.buildNumber);
         expect(capped.data[0]?.changesTruncated).toBe(true);
         expect(setsOf(capped.data[0])).toEqual([["release-infra", 20]]);
@@ -1318,18 +1330,18 @@ describe.skipIf(!integrationEnabled)(
           returned: 20,
           truncated: true,
         });
-        const withoutBots = parseJson<HistoryDocument>(
-          await runCli(home, [
-            "history",
-            "--job-url",
-            jobUrl,
-            "--limit",
-            "1",
-            "--exclude-author",
-            "release-bot",
-            "--json",
-          ]),
-        );
+        // The author filter fetches up to 200 commits, so the list is not
+        // cut and needs no second request.
+        const [withoutBots, uncutRequests] = await historyWithRequests([
+          "history",
+          "--job-url",
+          jobUrl,
+          "--limit",
+          "1",
+          "--exclude-author",
+          "release-bot",
+        ]);
+        expect(uncutRequests).toHaveLength(1);
         expect(withoutBots.data[0]?.changesTruncated).toBe(false);
         expect(withoutBots.data[0]?.changeSets).toEqual([]);
         expect(
