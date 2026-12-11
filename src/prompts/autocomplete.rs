@@ -237,7 +237,13 @@ impl AutocompleteState {
         format!(" {before}{}{after}", style(at).reverse())
     }
 
-    fn render(&self, message: &str, max_items: usize, rows: usize) -> String {
+    fn render(
+        &self,
+        message: &str,
+        context_label: Option<&str>,
+        max_items: usize,
+        rows: usize,
+    ) -> String {
         let symbol = match self.phase {
             Phase::Active => style("◆").cyan(),
             Phase::Error(_) => style("▲").yellow(),
@@ -283,12 +289,17 @@ impl AutocompleteState {
         } else {
             style(S_BAR_END).cyan()
         };
-        let mut lines = vec![
-            format!("{gray_bar}"),
-            format!("{symbol}  {message}"),
-            format!("{bar}"),
-            format!("{bar}  {}{}", style("Search:").dim(), self.search_text()),
-        ];
+        let mut lines = vec![format!("{gray_bar}"), format!("{symbol}  {message}")];
+        if let Some(label) = context_label.filter(|_| self.input.is_empty()) {
+            lines.push(format!("{bar}  {}", style(label).dim()));
+        } else {
+            lines.push(format!("{bar}"));
+        }
+        lines.push(format!(
+            "{bar}  {}{}",
+            style("Search:").dim(),
+            self.search_text()
+        ));
         if self.options.is_empty() && !self.input.is_empty() {
             lines.push(format!("{bar}  {}", style("No matches found").yellow()));
         }
@@ -379,12 +390,13 @@ pub fn autocomplete(
     message: &str,
     placeholder: &str,
     initial_input: &str,
+    context_label: Option<&str>,
     max_items: usize,
     source: &mut OptionSource<'_>,
     check: &SelectionCheck<'_>,
 ) -> Result<Option<Vec<String>>, CliError> {
     let state = AutocompleteState::new(false, Some(placeholder), initial_input, source);
-    cancelled_or(run(state, message, max_items, source, check)).map(Option::flatten)
+    cancelled_or(run(state, message, context_label, max_items, source, check)).map(Option::flatten)
 }
 
 /// Picks several options, in the order picked. `Ok(None)`: cancelled.
@@ -403,19 +415,20 @@ pub fn autocomplete_multiselect(
             check(values)
         }
     };
-    cancelled_or(run(state, message, max_items, source, &required)).map(Option::flatten)
+    cancelled_or(run(state, message, None, max_items, source, &required)).map(Option::flatten)
 }
 
 fn run(
     mut state: AutocompleteState,
     message: &str,
+    context_label: Option<&str>,
     max_items: usize,
     source: &mut OptionSource<'_>,
     check: &SelectionCheck<'_>,
 ) -> std::io::Result<Option<Vec<String>>> {
     let mut screen = Screen::open()?;
     loop {
-        screen.draw(&state.render(message, max_items, screen.size().0))?;
+        screen.draw(&state.render(message, context_label, max_items, screen.size().0))?;
         match state.phase {
             Phase::Submit => return Ok(Some(state.selected)),
             Phase::Cancel => return Ok(None),

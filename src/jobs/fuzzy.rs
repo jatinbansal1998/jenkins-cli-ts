@@ -89,6 +89,19 @@ fn job_candidates(job: &JenkinsJob) -> Vec<String> {
         .collect()
 }
 
+/// Highest fuzzy score for `query` against a single job's name / full name.
+pub fn best_job_score(query: &str, job: &JenkinsJob) -> u32 {
+    let normalized_query = normalize_text(query);
+    let query_tokens = tokenize(&normalized_query);
+    job_candidates(job)
+        .iter()
+        .map(|candidate| {
+            score_candidate(&normalized_query, &query_tokens, &normalize_text(candidate))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 pub fn rank_jobs(query: &str, jobs: &[JenkinsJob]) -> Vec<RankedJob> {
     let normalized_query = normalize_text(query);
     let query_tokens = tokenize(&normalized_query);
@@ -404,6 +417,9 @@ mod tests {
             url: format!("https://ci/job/{name}/"),
             disabled: None,
             last_build: None,
+            remotes: None,
+            last_built_branch: None,
+            multibranch: None,
         }
     }
 

@@ -12,7 +12,9 @@ import hudson.model.PasswordParameterDefinition
 import hudson.model.StringParameterDefinition
 import hudson.model.TextParameterDefinition
 import hudson.model.View
+import hudson.plugins.git.BranchSpec
 import hudson.plugins.git.GitSCM
+import hudson.plugins.git.UserRemoteConfig
 import hudson.security.AuthorizationMatrixProperty
 import hudson.security.HudsonPrivateSecurityRealm
 import hudson.security.ProjectMatrixAuthorizationStrategy
@@ -430,6 +432,32 @@ def multibranchJob = jenkins.createProject(WorkflowMultiBranchProject.class, "de
 multibranchJob.getSourcesList().add(multibranchSource)
 multibranchJob.save()
 multibranchJob.scheduleBuild2(0)
+
+// Plain deploy job targeting `main` of the same demo-app repository, for
+// module-path ranking from `worker/`.
+def workerScm = new GitSCM(
+  [new UserRemoteConfig(syntheticRepository, null, null, null)],
+  [new BranchSpec("*/main")],
+  null,
+  null,
+  []
+)
+def workerDeployJob = jenkins.createProject(WorkflowJob.class, "demo-app-worker-deploy")
+workerDeployJob.setDefinition(new CpsScmFlowDefinition(workerScm, "Jenkinsfile"))
+workerDeployJob.save()
+
+// Decoy multibranch on a separate repository with the same branch names
+// (`main`, `feature/infer`) so inference must ignore it.
+def decoyMultibranchGitSource = new GitSCMSource(new File(runtimeDir, "decoy-app.git").getAbsolutePath())
+decoyMultibranchGitSource.setTraits([new BranchDiscoveryTrait()])
+def decoyMultibranchSource = new BranchSource(decoyMultibranchGitSource)
+decoyMultibranchSource.setStrategy(new DefaultBranchPropertyStrategy(
+  [new NoTriggerBranchProperty()] as BranchProperty[]
+))
+def decoyMultibranchJob = jenkins.createProject(WorkflowMultiBranchProject.class, "decoy-app-multibranch")
+decoyMultibranchJob.getSourcesList().add(decoyMultibranchSource)
+decoyMultibranchJob.save()
+decoyMultibranchJob.scheduleBuild2(0)
 
 def failingPipelineJob = jenkins.createProject(WorkflowJob.class, "cli-pipeline-failure")
 failingPipelineJob.setDefinition(new CpsFlowDefinition('''

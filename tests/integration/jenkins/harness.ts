@@ -76,6 +76,7 @@ export async function observeInteractiveCli(
   args: string[],
   steps: InteractiveStep[],
   envOverrides: Record<string, string | undefined> = {},
+  cwd?: string,
 ): Promise<Omit<CliResult, "exitCode">> {
   if (process.platform === "win32") {
     throw new Error(
@@ -97,6 +98,7 @@ export async function observeInteractiveCli(
     : ["script", "-qefc", interactiveCommand, "/dev/null"];
   const subprocess = Bun.spawn({
     cmd: command,
+    cwd,
     env,
     stdin: "pipe",
     stdout: "pipe",
@@ -175,8 +177,9 @@ export async function runCli(
   home: string,
   args: string[],
   envOverrides: Record<string, string | undefined> = {},
+  cwd?: string,
 ): Promise<CliResult> {
-  const result = await invokeCli(home, args, envOverrides);
+  const result = await invokeCli(home, args, envOverrides, cwd);
   expect(result.exitCode, result.output).toBe(0);
   return result;
 }
@@ -185,8 +188,9 @@ export async function runCliExpectFailure(
   home: string,
   args: string[],
   envOverrides: Record<string, string | undefined> = {},
+  cwd?: string,
 ): Promise<CliResult> {
-  const result = await invokeCli(home, args, envOverrides);
+  const result = await invokeCli(home, args, envOverrides, cwd);
   expect(result.exitCode, result.output).not.toBe(0);
   return result;
 }
@@ -195,12 +199,14 @@ export async function invokeCli(
   home: string,
   args: string[],
   envOverrides: Record<string, string | undefined> = {},
+  cwd?: string,
 ): Promise<CliResult> {
   return invokeCliExecutable(
     home,
     integrationCliExecutable,
     args,
     envOverrides,
+    cwd,
   );
 }
 
@@ -285,6 +291,7 @@ export async function invokeCliExecutable(
   executable: string,
   args: string[],
   envOverrides: Record<string, string | undefined> = {},
+  cwd?: string,
 ): Promise<CliResult> {
   const env = cliEnv(home, envOverrides);
   const audit = await auditCommand(
@@ -300,6 +307,7 @@ export async function invokeCliExecutable(
       executable: audit.command[0]!,
       args: audit.command.slice(1),
       env,
+      cwd,
       timeoutMs: 120_000,
     });
   } catch (executionError) {

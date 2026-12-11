@@ -57,6 +57,7 @@ fn session(server: &MockServer, cache: &TempDir) -> Session {
         client: JenkinsClient::new(http, "ci", None),
         cache_dir: cache.path().to_path_buf(),
         mode: OutputMode::Plain,
+        git: std::sync::OnceLock::new(),
     }
 }
 

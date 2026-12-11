@@ -61,6 +61,9 @@ pub async fn run(
             .into_iter()
             .map(|job| JenkinsJob {
                 url: canonical_job_url(&job.url),
+                remotes: None,
+                last_built_branch: None,
+                multibranch: None,
                 ..job
             })
             .collect();
@@ -101,11 +104,12 @@ async fn run_menu(
                 &session.env.jenkins_url,
                 jobs,
                 initial_query.as_deref(),
+                None,
             )?;
             Ok(match pick {
                 JobPick::Selected(job) => {
                     initial_query = None;
-                    Some(job)
+                    Some(*job)
                 }
                 JobPick::Cancelled(_) => None,
             })

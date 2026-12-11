@@ -2,10 +2,14 @@
 
 use crate::error::{CliError, ErrorCode};
 use crate::flows::job_picker::{JobPickerResult, pick_jobs};
+use crate::git::GitContext;
 use crate::jenkins::models::{BuildPermalink, JenkinsJob};
 use crate::jenkins::urls::{normalize_job_url, normalize_optional_job_url};
 use crate::jobs::fuzzy::{job_display_name, resolve_job_match};
-use crate::jobs::{load_jobs, resolve_job_match_refreshing};
+use crate::jobs::infer::{AutoSelect, auto_select_non_interactive, rank_for_git};
+use crate::jobs::state::{record_repo_recent_job, repo_recent_jobs};
+use crate::jobs::{fetch_and_cache_jobs, load_jobs_checked, resolve_job_match_refreshing};
+use crate::output;
 use crate::prompts::operation_cancelled;
 use crate::session::Session;
 
@@ -111,20 +115,35 @@ pub struct JobTarget {
     pub job_label: String,
 }
 
-/// `--job-url`, else the cached job matching `--job`, else (interactive)
-/// the job picker. Cancelling the picker fails with `OPERATION_CANCELLED`.
+/// `--job-url`, else the cached job matching `--job`, else repo-aware git
+/// inference (non-interactive) or the git-ranked job picker (interactive).
+/// Cancelling the picker fails with `OPERATION_CANCELLED`.
 pub async fn resolve_job_target(
     session: &Session,
     job: Option<&str>,
     job_url: Option<&str>,
     non_interactive: bool,
 ) -> Result<JobTarget, CliError> {
-    let mut targets = resolve_job_targets(session, job, job_url, non_interactive, false).await?;
+    let mut targets =
+        resolve_job_targets_inner(session, job, job_url, non_interactive, false, true).await?;
+    Ok(targets.remove(0))
+}
+
+/// Like [`resolve_job_target`], without repo-aware git inference (for
+/// commands like `config` and `create` where guessing a job is inappropriate).
+pub async fn resolve_job_target_explicit(
+    session: &Session,
+    job: Option<&str>,
+    job_url: Option<&str>,
+    non_interactive: bool,
+) -> Result<JobTarget, CliError> {
+    let mut targets =
+        resolve_job_targets_inner(session, job, job_url, non_interactive, false, false).await?;
     Ok(targets.remove(0))
 }
 
 /// As `resolve_job_target`; `multiple` lets the picker return several jobs,
-/// in the order picked.
+/// in the order picked (multi-job status does not use git inference).
 pub async fn resolve_job_targets(
     session: &Session,
     job: Option<&str>,
@@ -132,22 +151,36 @@ pub async fn resolve_job_targets(
     non_interactive: bool,
     multiple: bool,
 ) -> Result<Vec<JobTarget>, CliError> {
+    resolve_job_targets_inner(session, job, job_url, non_interactive, multiple, !multiple).await
+}
+
+async fn resolve_job_targets_inner(
+    session: &Session,
+    job: Option<&str>,
+    job_url: Option<&str>,
+    non_interactive: bool,
+    multiple: bool,
+    infer: bool,
+) -> Result<Vec<JobTarget>, CliError> {
     if let Some(provided) = normalize_optional_job_url(job_url) {
         let url =
             normalize_controller_target_url(&provided, &session.env.jenkins_url, UrlFlag::JobUrl)?;
+        if infer {
+            record_repo_recent_for_session(session, &url).await;
+        }
         return Ok(vec![JobTarget {
             job_url: url.clone(),
             job_label: url,
         }]);
     }
-    let jobs = load_jobs(
+    let (cache, freshly_fetched) = load_jobs_checked(
         &session.client,
         &session.job_cache_env(),
         &session.cache_dir,
         false,
     )
-    .await?
-    .jobs;
+    .await?;
+    let jobs = cache.jobs;
     if jobs.is_empty() {
         return Err(CliError::new(
             ErrorCode::JobCacheEmpty,
@@ -157,10 +190,16 @@ pub async fn resolve_job_targets(
     }
     let query = job.map(str::trim).unwrap_or_default();
     if query.is_empty() && non_interactive {
-        return Err(CliError::usage(
-            "Missing required --job.",
-            vec!["Pass --job <name> or use --job-url <url>.".to_string()],
-        ));
+        if !infer {
+            return Err(CliError::usage(
+                "Missing required --job.",
+                vec!["Pass --job <name> or use --job-url <url>.".to_string()],
+            ));
+        }
+        let selected = infer_job_non_interactive(session, &jobs, freshly_fetched).await?;
+        let target = job_target(&selected)?;
+        record_repo_recent_for_session(session, &target.job_url).await;
+        return Ok(vec![target]);
     }
     let selected = if non_interactive {
         vec![
@@ -193,20 +232,123 @@ pub async fn resolve_job_targets(
         if let (Some(job), false) = (&matched, multiple) {
             vec![job.clone()]
         } else {
-            let candidates = matched.map_or(jobs, |job| vec![job]);
+            let candidates = match matched {
+                Some(job) => vec![job],
+                None if infer && query.is_empty() => {
+                    maybe_refresh_for_git_branch(session, jobs, freshly_fetched).await?
+                }
+                None => jobs,
+            };
+            let git = (infer && query.is_empty())
+                .then(|| session.git_context())
+                .flatten();
             match pick_jobs(
                 &session.cache_dir,
                 &session.env.jenkins_url,
                 &candidates,
                 multiple,
                 Some(query).filter(|query| !query.is_empty()),
+                git,
             )? {
                 JobPickerResult::Selected(jobs) => jobs,
                 JobPickerResult::Cancelled(_) => return Err(operation_cancelled()),
             }
         }
     };
-    selected.iter().map(job_target).collect()
+    let targets: Vec<JobTarget> = selected.iter().map(job_target).collect::<Result<_, _>>()?;
+    if infer {
+        for target in &targets {
+            record_repo_recent_for_session(session, &target.job_url).await;
+        }
+    }
+    Ok(targets)
+}
+
+/// Runs non-interactive repo-aware inference against `jobs`, refetching the
+/// cache once on a miss when `already_refreshed` is false, and prints the
+/// visibility hint on stderr when a job is selected.
+pub async fn infer_job_non_interactive(
+    session: &Session,
+    jobs: &[JenkinsJob],
+    already_refreshed: bool,
+) -> Result<JenkinsJob, CliError> {
+    let Some(git) = session.git_context().filter(|g| !g.remotes.is_empty()) else {
+        return Err(CliError::usage(
+            "Missing required --job.",
+            vec!["Pass --job <name> or use --job-url <url>.".to_string()],
+        ));
+    };
+    let repo_keys: Vec<&str> = git.remotes.iter().map(|r| r.normalized.as_str()).collect();
+    let recents = repo_recent_jobs(&session.cache_dir, &session.env.jenkins_url, &repo_keys);
+    match auto_select_non_interactive(git, jobs, &recents, already_refreshed) {
+        AutoSelect::Selected { job, hint } => {
+            output::print_hint(&hint);
+            Ok(job)
+        }
+        AutoSelect::Ambiguous(error) | AutoSelect::Missing(error) => Err(error),
+        AutoSelect::NeedsRefresh => {
+            let refreshed = fetch_and_cache_jobs(
+                &session.client,
+                &session.job_cache_env(),
+                &session.cache_dir,
+            )
+            .await?
+            .jobs;
+            match auto_select_non_interactive(git, &refreshed, &recents, true) {
+                AutoSelect::Selected { job, hint } => {
+                    output::print_hint(&hint);
+                    Ok(job)
+                }
+                AutoSelect::Ambiguous(error) | AutoSelect::Missing(error) => Err(error),
+                AutoSelect::NeedsRefresh => unreachable!("already_refreshed is true"),
+            }
+        }
+    }
+}
+
+/// Refetches the job cache once when interactive inference finds a multibranch
+/// parent for this repo whose cached leaves do not yet contain the current git
+/// branch.
+pub async fn maybe_refresh_for_git_branch(
+    session: &Session,
+    jobs: Vec<JenkinsJob>,
+    already_refreshed: bool,
+) -> Result<Vec<JenkinsJob>, CliError> {
+    if already_refreshed {
+        return Ok(jobs);
+    }
+    let Some(git) = session.git_context() else {
+        return Ok(jobs);
+    };
+    if git.branch.is_none() || git.remotes.is_empty() {
+        return Ok(jobs);
+    }
+    let needs_refresh = rank_for_git(git, &jobs, &[], &[], true)
+        .is_some_and(|ranked| ranked.has_multibranch_parent && !ranked.has_branch_subjob_match);
+    if !needs_refresh {
+        return Ok(jobs);
+    }
+    Ok(fetch_and_cache_jobs(
+        &session.client,
+        &session.job_cache_env(),
+        &session.cache_dir,
+    )
+    .await?
+    .jobs)
+}
+
+/// Records `job_url` in the per-repo recent list when running inside a git
+/// checkout with a remote.
+pub async fn record_repo_recent_for_session(session: &Session, job_url: &str) {
+    if let Some(repo_key) = session.git_context().and_then(GitContext::primary_repo_key) {
+        record_repo_recent_job(
+            &session.cache_dir,
+            &session.env.jenkins_url,
+            repo_key,
+            job_url,
+        )
+        .await;
+    }
 }
 
 fn job_target(selected: &JenkinsJob) -> Result<JobTarget, CliError> {
@@ -328,7 +470,10 @@ fn invalid_selector(message: &str) -> CliError {
     )
 }
 
-fn validate_selector_combinations(args: &SelectorArgs) -> Result<(), CliError> {
+fn validate_selector_combinations(
+    args: &SelectorArgs,
+    allow_inferred_job: bool,
+) -> Result<(), CliError> {
     let has_job = has_text(&args.job);
     let has_job_url = has_text(&args.job_url);
     let has_build = args.build.is_some();
@@ -356,7 +501,7 @@ fn validate_selector_combinations(args: &SelectorArgs) -> Result<(), CliError> {
             "Provide either --build or --queue-url, not both.",
         ),
         (
-            has_build && has_job == has_job_url,
+            has_build && has_job == has_job_url && !allow_inferred_job,
             "--build requires exactly one job selector: --job or --job-url.",
         ),
         (
@@ -379,7 +524,13 @@ pub async fn resolve_build_selector(
     args: &SelectorArgs,
     non_interactive: bool,
 ) -> Result<ResolvedTarget, CliError> {
-    validate_selector_combinations(args)?;
+    // Allow `--build N` without a job selector when inside a git checkout so
+    // inference can supply the job; outside git keep the original usage error.
+    let allow_inferred_job = args.build.is_some()
+        && !has_text(&args.job)
+        && !has_text(&args.job_url)
+        && session.git_context().is_some_and(|g| !g.remotes.is_empty());
+    validate_selector_combinations(args, allow_inferred_job)?;
     if let Some(build_url) = args
         .build_url
         .as_deref()
@@ -580,8 +731,22 @@ mod tests {
             ..SelectorArgs::default()
         };
         assert_eq!(
-            validate_selector_combinations(&args).unwrap_err().message,
+            validate_selector_combinations(&args, false)
+                .unwrap_err()
+                .message,
             "Provide either --build or --queue-url, not both."
         );
+
+        let bare_build = SelectorArgs {
+            build: Some(BuildSelection::Number(1)),
+            ..SelectorArgs::default()
+        };
+        assert_eq!(
+            validate_selector_combinations(&bare_build, false)
+                .unwrap_err()
+                .message,
+            "--build requires exactly one job selector: --job or --job-url."
+        );
+        assert!(validate_selector_combinations(&bare_build, true).is_ok());
     }
 }

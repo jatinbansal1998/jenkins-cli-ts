@@ -64,6 +64,7 @@ fn session(server: &MockServer, cache: &tempfile::TempDir) -> Session {
         client: client(&server.uri(), "ci"),
         cache_dir: cache.path().to_path_buf(),
         mode: OutputMode::Plain,
+        git: std::sync::OnceLock::new(),
     }
 }
 
@@ -521,4 +522,68 @@ async fn a_post_build_action_ignores_a_build_running_before_the_trigger() {
     let started = active.target_flag(&session, &job_url).await.unwrap();
     assert_eq!(started, format!("--build-url={job_url}6/"));
     assert_eq!(active.build_number, Some(6));
+}
+
+#[tokio::test]
+async fn explicit_job_wins_over_git_inference_and_config_never_infers() {
+    let server = MockServer::start().await;
+    let cache = tempfile::tempdir().unwrap();
+    let base = server.uri();
+    let cache_payload = serde_json::json!({
+        "jenkinsUrl": base,
+        "user": "ci",
+        "fetchedAt": "2099-01-01T00:00:00.000Z",
+        "folderDepth": 0.0,
+        "jobs": [
+            {
+                "name": "main",
+                "fullName": "demo-mb/main",
+                "url": format!("{base}/job/demo-mb/job/main"),
+                "disabled": false,
+                "remotes": ["github.com/acme/demo-app"],
+                "lastBuiltBranch": "main",
+                "multibranch": true
+            },
+            {
+                "name": "other-job",
+                "url": format!("{base}/job/other-job"),
+                "disabled": false
+            }
+        ]
+    });
+    std::fs::write(
+        jenkins_cli::jobs::job_cache_path(cache.path(), &base),
+        cache_payload.to_string(),
+    )
+    .unwrap();
+
+    let session = session(&server, &cache);
+    let _ = session.git.set(Some(jenkins_cli::git::GitContext {
+        branch: Some("main".to_string()),
+        remotes: vec![jenkins_cli::git::GitRemote {
+            name: "origin".to_string(),
+            normalized: "github.com/acme/demo-app".to_string(),
+        }],
+        prefix: String::new(),
+    }));
+
+    // Explicit --job wins even inside a matching checkout.
+    let explicit =
+        jenkins_cli::targets::resolve_job_target(&session, Some("other-job"), None, true)
+            .await
+            .unwrap();
+    assert_eq!(explicit.job_label, "other-job");
+
+    // Without --job, resolve_job_target infers the multibranch sub-job.
+    let inferred = jenkins_cli::targets::resolve_job_target(&session, None, None, true)
+        .await
+        .unwrap();
+    assert_eq!(inferred.job_label, "demo-mb/main");
+
+    // Commands opted out (config, create) still fail with Missing required --job.
+    let opted_out = jenkins_cli::targets::resolve_job_target_explicit(&session, None, None, true)
+        .await
+        .unwrap_err();
+    assert_eq!(opted_out.code, ErrorCode::InvalidUsage);
+    assert_eq!(opted_out.message, "Missing required --job.");
 }

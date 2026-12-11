@@ -4,8 +4,10 @@
 //! `.refreshing` marker keeps concurrent commands from starting a second one.
 
 pub mod fuzzy;
+pub mod infer;
 pub mod state;
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,7 +20,7 @@ use crate::config::resolve::EnvConfig;
 use crate::error::{CliError, ErrorCode};
 use crate::jenkins::client::JenkinsClient;
 use crate::jenkins::models::JenkinsJob;
-use crate::jenkins::urls::normalize_optional_job_url;
+use crate::jenkins::urls::{job_url_key, normalize_optional_job_url};
 use crate::logger::iso;
 use crate::output;
 
@@ -142,16 +144,26 @@ pub async fn load_jobs(
     cache_dir: &Path,
     refresh: bool,
 ) -> Result<JobCache, CliError> {
+    Ok(load_jobs_checked(client, env, cache_dir, refresh).await?.0)
+}
+
+/// Like [`load_jobs`], plus whether this call fetched fresh data from Jenkins.
+pub async fn load_jobs_checked(
+    client: &JenkinsClient,
+    env: &JobCacheEnv,
+    cache_dir: &Path,
+    refresh: bool,
+) -> Result<(JobCache, bool), CliError> {
     if refresh {
-        return fetch_and_cache_jobs(client, env, cache_dir).await;
+        return Ok((fetch_and_cache_jobs(client, env, cache_dir).await?, true));
     }
     let Some(cache) = read_job_cache(cache_dir, &env.jenkins_url) else {
-        return fetch_and_cache_jobs(client, env, cache_dir).await;
+        return Ok((fetch_and_cache_jobs(client, env, cache_dir).await?, true));
     };
     // An empty list matches nothing, so every command would end in a fetch
     // or a "no jobs" error until the cache expires.
     if cache.jobs.is_empty() || !cache_matches_env(&cache, env) {
-        return fetch_and_cache_jobs(client, env, cache_dir).await;
+        return Ok((fetch_and_cache_jobs(client, env, cache_dir).await?, true));
     }
     // An unparsable date reads as fresh, as it did in 1.x.
     if let Ok(fetched_at) = DateTime::parse_from_rfc3339(&cache.fetched_at) {
@@ -165,7 +177,7 @@ pub async fn load_jobs(
             ));
         }
     }
-    Ok(cache)
+    Ok((cache, false))
 }
 
 /// [`fuzzy::resolve_job_match`] over `jobs`, fetching the list again once
@@ -217,12 +229,41 @@ fn cache_matches_env(cache: &JobCache, env: &JobCacheEnv) -> bool {
         && cache.folder_depth == Some(env.folder_depth as f64)
 }
 
-async fn fetch_and_cache_jobs(
+/// Keeps a job's previously known git remotes when a fresh fetch reports none
+/// (for example, when its new last build failed before checkout).
+fn preserve_previous_remotes(fresh: &mut [JenkinsJob], previous: Option<&[JenkinsJob]>) {
+    let Some(previous) = previous else {
+        return;
+    };
+    let by_key: HashMap<String, Vec<String>> = previous
+        .iter()
+        .filter_map(|job| {
+            let remotes = job.remotes.as_ref().filter(|r| !r.is_empty())?;
+            let key = job_url_key(Some(&job.url))?;
+            Some((key, remotes.clone()))
+        })
+        .collect();
+    if by_key.is_empty() {
+        return;
+    }
+    for job in fresh {
+        if job.remotes.as_ref().is_none_or(Vec::is_empty)
+            && let Some(key) = job_url_key(Some(&job.url))
+            && let Some(prev) = by_key.get(&key)
+        {
+            job.remotes = Some(prev.clone());
+        }
+    }
+}
+
+pub async fn fetch_and_cache_jobs(
     client: &JenkinsClient,
     env: &JobCacheEnv,
     cache_dir: &Path,
 ) -> Result<JobCache, CliError> {
-    let jobs = client.list_jobs().await?;
+    let previous = read_job_cache(cache_dir, &env.jenkins_url);
+    let mut jobs = client.list_jobs().await?;
+    preserve_previous_remotes(&mut jobs, previous.as_ref().map(|c| c.jobs.as_slice()));
     let cache = JobCache {
         jenkins_url: env.jenkins_url.clone(),
         user: env.jenkins_user.clone(),
@@ -446,5 +487,66 @@ mod tests {
         for job in &cache.jobs[2..] {
             assert_eq!(job.last_build, None, "{}", job.name);
         }
+        // Old cache entries without git metadata still load cleanly.
+        assert_eq!(cache.jobs[0].remotes, None);
+        assert_eq!(cache.jobs[0].last_built_branch, None);
+        assert_eq!(cache.jobs[0].multibranch, None);
+    }
+
+    #[test]
+    fn refresh_keeps_previous_remotes_when_new_last_build_has_none() {
+        let previous = vec![
+            JenkinsJob {
+                name: "deploy".to_string(),
+                full_name: None,
+                url: "https://ci/job/deploy/".to_string(),
+                disabled: Some(false),
+                last_build: None,
+                remotes: Some(vec!["github.com/acme/app".to_string()]),
+                last_built_branch: Some("main".to_string()),
+                multibranch: None,
+            },
+            JenkinsJob {
+                name: "moved".to_string(),
+                full_name: None,
+                url: "https://ci/job/moved".to_string(),
+                disabled: Some(false),
+                last_build: None,
+                remotes: Some(vec!["github.com/acme/old".to_string()]),
+                last_built_branch: None,
+                multibranch: None,
+            },
+        ];
+        let mut fresh = vec![
+            JenkinsJob {
+                name: "deploy".to_string(),
+                full_name: None,
+                url: "https://CI/job/deploy".to_string(),
+                disabled: Some(false),
+                last_build: None,
+                remotes: None,
+                last_built_branch: None,
+                multibranch: None,
+            },
+            JenkinsJob {
+                name: "moved".to_string(),
+                full_name: None,
+                url: "https://ci/job/moved/".to_string(),
+                disabled: Some(false),
+                last_build: None,
+                remotes: Some(vec!["github.com/acme/new".to_string()]),
+                last_built_branch: Some("main".to_string()),
+                multibranch: None,
+            },
+        ];
+        preserve_previous_remotes(&mut fresh, Some(&previous));
+        assert_eq!(
+            fresh[0].remotes,
+            Some(vec!["github.com/acme/app".to_string()])
+        );
+        assert_eq!(
+            fresh[1].remotes,
+            Some(vec!["github.com/acme/new".to_string()])
+        );
     }
 }

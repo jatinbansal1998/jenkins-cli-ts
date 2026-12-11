@@ -2,6 +2,7 @@
 //! client and its output mode.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use crate::auth::keychain::Keychain;
 use crate::auth::migration::maybe_migrate_token;
@@ -12,6 +13,7 @@ use crate::config::file::read_config;
 use crate::config::resolve::{EnvConfig, LoadEnvOptions, load_env, resolve_api_token};
 use crate::context::Context;
 use crate::error::CliError;
+use crate::git::{self, GitContext};
 use crate::jenkins::client::JenkinsClient;
 use crate::jenkins::http::{Http, HttpOptions};
 use crate::jobs::JobCacheEnv;
@@ -22,6 +24,8 @@ pub struct Session {
     pub client: JenkinsClient,
     pub cache_dir: PathBuf,
     pub mode: OutputMode,
+    /// Detected lazily on commands that use repo-aware job inference.
+    pub git: OnceLock<Option<GitContext>>,
 }
 
 /// How a run talks to its user, decided once from the flags and terminals.
@@ -93,6 +97,7 @@ impl Session {
             client,
             cache_dir: ctx.paths.cache_dir.clone(),
             mode,
+            git: OnceLock::new(),
         })
     }
 
@@ -102,6 +107,11 @@ impl Session {
 
     pub fn interactive(&self) -> bool {
         self.mode == OutputMode::Interactive
+    }
+
+    /// Local git facts, probed at most once per session.
+    pub fn git_context(&self) -> Option<&GitContext> {
+        self.git.get_or_init(git::detect).as_ref()
     }
 }
 
