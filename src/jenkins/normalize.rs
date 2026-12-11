@@ -336,12 +336,16 @@ fn change_id(value: Option<&Value>) -> Option<String> {
     }
 }
 
-fn normalize_change_item(item: &ApiChangeItem, include_paths: bool) -> BuildChange {
-    // Plugins disagree on the id field: git reports commitId, Subversion a
-    // numeric revision, others only the generic Entry id.
-    let id = [&item.commit_id, &item.id, &item.revision]
+/// Plugins disagree on the id field: git reports commitId, Subversion a
+/// numeric revision, others only the generic Entry id.
+fn item_id(item: &ApiChangeItem) -> Option<String> {
+    [&item.commit_id, &item.id, &item.revision]
         .into_iter()
-        .find_map(|candidate| change_id(candidate.as_ref()));
+        .find_map(|candidate| change_id(candidate.as_ref()))
+}
+
+fn normalize_change_item(item: &ApiChangeItem, include_paths: bool) -> BuildChange {
+    let id = item_id(item);
     let timestamp_ms = item.timestamp.filter(|t| *t >= 0.0).map(|t| t as i64);
     // `comment` carries the full multiline message where `msg` is one line.
     let message = item
@@ -414,19 +418,13 @@ pub fn normalize_change_sets(
     change_sets: Option<&Vec<ApiChangeSet>>,
     include_paths: bool,
 ) -> Vec<BuildChangeSet> {
-    let revisions = extract_git_revisions(actions);
-    // Freestyle builds expose one change set, Pipeline builds one per checkout.
-    let raw_sets: Vec<&ApiChangeSet> = match (change_set, change_sets) {
-        (Some(set), _) => vec![set],
-        (None, Some(sets)) => sets.iter().collect(),
-        (None, None) => Vec::new(),
-    };
-    let mut sets: Vec<BuildChangeSet> = raw_sets
+    let mut sets: Vec<BuildChangeSet> = raw_change_sets(change_set, change_sets)
         .into_iter()
         .map(|set| BuildChangeSet {
             source_type: normalize_optional_string(set.kind.as_deref())
                 .unwrap_or_else(|| "unknown".to_string()),
             revision: None,
+            head_listed: false,
             changes: set
                 .items
                 .iter()
@@ -435,34 +433,95 @@ pub fn normalize_change_sets(
                 .collect(),
         })
         .collect();
-    let is_git = |set: &BuildChangeSet| set.source_type.eq_ignore_ascii_case("git");
-    let mut used = vec![false; revisions.len()];
-    // A set lists its checkout's head commit, unless the request cut it off:
-    // Jenkins lists commits oldest first.
-    for set in sets.iter_mut().filter(|set| is_git(set)) {
-        let ids: Vec<String> = set
-            .changes
+    let ids = change_set_ids(change_set, change_sets);
+    attribute_change_sets(&mut sets, &extract_git_revisions(actions), &ids);
+    sets
+}
+
+/// Freestyle builds expose one change set, Pipeline builds one per checkout.
+fn raw_change_sets<'a>(
+    change_set: Option<&'a ApiChangeSet>,
+    change_sets: Option<&'a Vec<ApiChangeSet>>,
+) -> Vec<&'a ApiChangeSet> {
+    match (change_set, change_sets) {
+        (Some(set), _) => vec![set],
+        (None, Some(sets)) => sets.iter().collect(),
+        (None, None) => Vec::new(),
+    }
+}
+
+/// Each change set's commit IDs, in the order `normalize_change_sets` lists
+/// the sets.
+pub fn change_set_ids(
+    change_set: Option<&ApiChangeSet>,
+    change_sets: Option<&Vec<ApiChangeSet>>,
+) -> Vec<Vec<String>> {
+    raw_change_sets(change_set, change_sets)
+        .into_iter()
+        .map(|set| set.items.iter().flatten().filter_map(item_id).collect())
+        .collect()
+}
+
+fn is_git_set(set: &BuildChangeSet) -> bool {
+    set.source_type.eq_ignore_ascii_case("git")
+}
+
+/// Whether a git set was cut at `limit` before its head commit: Jenkins lists
+/// oldest first, so only the set's full commit IDs can tell its checkout.
+/// Without checkouts there is nothing to tell.
+pub fn cut_before_head(sets: &[BuildChangeSet], revisions: &[Revision], limit: u64) -> bool {
+    !revisions.is_empty()
+        && sets
             .iter()
-            .filter_map(|change| change.id.as_ref().map(|id| id.to_lowercase()))
-            .collect();
+            .any(|set| is_git_set(set) && !set.head_listed && set.changes.len() as u64 > limit)
+}
+
+/// Matches each git set to the checkout whose head commit `ids` (each set's
+/// commit IDs, in set order) holds. Ignored unless there is one ID list per
+/// set.
+pub fn attribute_change_sets(
+    sets: &mut [BuildChangeSet],
+    revisions: &[Revision],
+    ids: &[Vec<String>],
+) {
+    if ids.len() != sets.len() {
+        return;
+    }
+    let mut used = vec![false; revisions.len()];
+    for (set, ids) in sets.iter_mut().zip(ids) {
+        set.revision = None;
+        set.head_listed = false;
+        if !is_git_set(set) {
+            continue;
+        }
         let matching: Vec<usize> = (0..revisions.len())
-            .filter(|&i| !used[i] && ids.contains(&revisions[i].sha.to_lowercase()))
+            .filter(|&i| {
+                !used[i]
+                    && ids
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(&revisions[i].sha))
+            })
             .collect();
         if let [only] = matching[..] {
             used[only] = true;
             set.revision = Some(revisions[only].clone());
+            set.head_listed = true;
         }
     }
     // Every other checkout has its set, so one set left without a head and
-    // one checkout left without a set belong together.
+    // one checkout left without a set belong together. The set may still
+    // list that head, if it was ambiguous above rather than cut.
     let unmatched: Vec<usize> = (0..sets.len())
-        .filter(|&i| is_git(&sets[i]) && sets[i].revision.is_none())
+        .filter(|&i| is_git_set(&sets[i]) && sets[i].revision.is_none())
         .collect();
     let unused: Vec<usize> = (0..revisions.len()).filter(|&i| !used[i]).collect();
     if let ([set], [revision]) = (&unmatched[..], &unused[..]) {
-        sets[*set].revision = Some(revisions[*revision].clone());
+        let head = &revisions[*revision];
+        sets[*set].head_listed = ids[*set]
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(&head.sha));
+        sets[*set].revision = Some(head.clone());
     }
-    sets
 }
 
 fn repo_name_from_remote_url(remote_url: &str) -> String {
@@ -1297,6 +1356,62 @@ mod tests {
             .map(|set| set.revision.as_ref().map(|r| r.sha.as_str()))
             .collect();
         assert_eq!(named, [Some("s9"), Some("i2")]);
+    }
+
+    #[test]
+    fn a_set_matched_by_elimination_still_lists_a_head_it_holds() {
+        // The first set holds both heads, so only elimination matches it to
+        // a; its list reaches a all the same.
+        let payload = parse_build_changes(
+            br#"{"actions":[
+              {"_class":"hudson.plugins.git.util.BuildData","lastBuiltRevision":{"SHA1":"a","branch":[{"name":"origin/main"}]},"remoteUrls":["/r/a.git"]},
+              {"_class":"hudson.plugins.git.util.BuildData","lastBuiltRevision":{"SHA1":"b","branch":[{"name":"origin/main"}]},"remoteUrls":["/r/b.git"]}
+            ],"changeSets":[
+              {"kind":"git","items":[{"commitId":"b"},{"commitId":"a"}]},
+              {"kind":"git","items":[{"commitId":"b"}]}
+            ]}"#,
+        )
+        .unwrap();
+        let sets = normalize_build_changes(&payload, "u", false).change_sets;
+        assert_eq!(sets[0].revision.as_ref().map(|r| r.sha.as_str()), Some("a"));
+        assert!(sets[0].head_listed);
+        assert!(sets[1].head_listed);
+    }
+
+    #[test]
+    fn a_cut_set_is_matched_by_its_full_commit_list() {
+        // Only infra changed, and the request cut its set before the head
+        // (i3); with service's checkout also unmatched, elimination cannot
+        // decide, so the full commit IDs must.
+        let payload = parse_build_changes(
+            br#"{"actions":[
+              {"_class":"hudson.plugins.git.util.BuildData","lastBuiltRevision":{"SHA1":"i3","branch":[{"name":"origin/main"}]},"remoteUrls":["/r/infra.git"]},
+              {"_class":"hudson.plugins.git.util.BuildData","lastBuiltRevision":{"SHA1":"s1","branch":[{"name":"origin/main"}]},"remoteUrls":["/r/service.git"]}
+            ],"changeSets":[{"kind":"git","items":[{"commitId":"i1"},{"commitId":"i2"}]}]}"#,
+        )
+        .unwrap();
+        let mut sets = normalize_build_changes(&payload, "u", false).change_sets;
+        let revisions = extract_git_revisions(payload.actions.as_ref());
+        assert_eq!(sets[0].revision, None);
+        assert!(cut_before_head(&sets, &revisions, 1));
+        assert!(!cut_before_head(&sets, &revisions, 2));
+        assert!(!cut_before_head(&sets, &[], 1));
+        let full: ApiBuildChangesResponse = serde_json::from_str(
+            r#"{"changeSets":[{"items":[{"commitId":"i1"},{"commitId":"i2"},{"commitId":"I3"}]}]}"#,
+        )
+        .unwrap();
+        let ids = change_set_ids(full.change_set.as_ref(), full.change_sets.as_ref());
+        attribute_change_sets(
+            &mut sets,
+            &extract_git_revisions(payload.actions.as_ref()),
+            &ids,
+        );
+        assert_eq!(
+            sets[0].revision.as_ref().map(|r| r.sha.as_str()),
+            Some("i3")
+        );
+        assert!(sets[0].head_listed);
+        assert!(!cut_before_head(&sets, &revisions, 1));
     }
 
     #[test]
