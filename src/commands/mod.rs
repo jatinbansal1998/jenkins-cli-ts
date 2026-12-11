@@ -53,24 +53,32 @@ impl ActiveBuild {
         }
     }
 
-    /// The build once known, else its queue item, else the build found by
-    /// the baseline. Never the job: its running build or queue item may be
-    /// someone else's.
+    /// Leaves the build or its queue item known: when neither is, the build
+    /// found by the baseline. Never the job: its running build or queue item
+    /// may be someone else's.
+    pub async fn locate(&mut self, session: &Session, job_url: &str) -> Result<(), CliError> {
+        let present = |url: &Option<String>| url.clone().filter(|url| !url.trim().is_empty());
+        self.build_url = present(&self.build_url);
+        self.queue_url = present(&self.queue_url);
+        if self.build_url.is_none() && self.queue_url.is_none() {
+            let started = started_triggered_build(&session.client, job_url, self.baseline).await?;
+            self.watched(Some(started.build_url), Some(started.build_number));
+        }
+        Ok(())
+    }
+
+    /// `--build-url=…` once the build is known, else `--queue-url=…`.
     pub async fn target_flag(
         &mut self,
         session: &Session,
         job_url: &str,
     ) -> Result<String, CliError> {
-        let present = |url: &Option<String>| url.clone().filter(|url| !url.trim().is_empty());
-        if let Some(url) = present(&self.build_url) {
-            return Ok(format!("--build-url={url}"));
-        }
-        if let Some(url) = present(&self.queue_url) {
-            return Ok(format!("--queue-url={url}"));
-        }
-        let started = started_triggered_build(&session.client, job_url, self.baseline).await?;
-        self.watched(Some(started.build_url.clone()), Some(started.build_number));
-        Ok(format!("--build-url={}", started.build_url))
+        self.locate(session, job_url).await?;
+        Ok(match (&self.build_url, &self.queue_url) {
+            (Some(url), _) => format!("--build-url={url}"),
+            (None, Some(url)) => format!("--queue-url={url}"),
+            (None, None) => unreachable!("locate leaves one known"),
+        })
     }
 
     /// Moves on to what a watch learned.

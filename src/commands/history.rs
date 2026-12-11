@@ -296,6 +296,7 @@ async fn rebuild_post_flow(
                     logs::run_with(ctx, session, &command_args(&[flag])).await?;
                 }
                 MenuAction::PendingInputs => {
+                    active.locate(session, &target.job_url).await?;
                     let opened_from = PendingInputsTarget {
                         job_url: &target.job_url,
                         job_label: Some(&target.job_label),

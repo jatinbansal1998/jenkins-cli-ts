@@ -465,7 +465,8 @@ async fn a_trigger_reads_its_baseline_before_the_post() {
 #[tokio::test]
 async fn a_post_build_action_ignores_a_build_running_before_the_trigger() {
     // No queue item and no build known yet: the job's running #5 predates
-    // the trigger, so Logs and Cancel must not act on it; #6 is ours.
+    // the trigger, so Logs, Cancel and Pending inputs must not act on it;
+    // #6 is ours.
     let server = MockServer::start().await;
     let reads = Arc::new(AtomicUsize::new(0));
     let counter = reads.clone();
@@ -486,7 +487,7 @@ async fn a_post_build_action_ignores_a_build_running_before_the_trigger() {
         baseline: 5,
     };
 
-    let before_start = active.target_flag(&session, &job_url).await;
+    let before_start = active.locate(&session, &job_url).await;
     assert_eq!(before_start.unwrap_err().code, ErrorCode::NoActiveBuild);
 
     let started = active.target_flag(&session, &job_url).await.unwrap();

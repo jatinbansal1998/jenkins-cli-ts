@@ -380,8 +380,8 @@ async fn wait_for_a_job_takes_a_build_that_left_the_queue_after_the_baseline() {
 /// after the build starts, so only a fake can leave the watch to find the
 /// build by the job's builds: with no `Location`, or with `gone_queue_item`
 /// named and already gone. Before the trigger someone else's build #5 is
-/// running; the watch must ignore it and follow #6, the first build newer
-/// than the baseline read before the POST.
+/// running; the watch must ignore it and follow #6, the newest build above
+/// the baseline read before the POST.
 async fn trigger_without_queue_location(server: &MockServer, gone_queue_item: bool) -> String {
     let last_build = recorded("wait-last-build");
     let last_path = last_build["source"]["request"]["path"]

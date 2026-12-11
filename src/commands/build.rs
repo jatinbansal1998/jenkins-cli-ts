@@ -770,6 +770,7 @@ impl PostBuild<'_> {
                 }
             }
             MenuAction::PendingInputs => {
+                active.locate(session, self.job_url).await?;
                 let target = PendingInputsTarget {
                     job_url: self.job_url,
                     job_label: Some(self.display),
