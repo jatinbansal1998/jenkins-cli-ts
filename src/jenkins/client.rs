@@ -1497,7 +1497,7 @@ impl JenkinsClient {
             }
         }
         // A failed lookup falls back to `build`, whose response then says
-        // what is wrong with the job (404 for a missing one).
+        // what is wrong with the job.
         let parameterized = !filtered.is_empty()
             || self
                 .get_job_parameter_definitions(job_url)

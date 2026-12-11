@@ -1,14 +1,15 @@
 //! The built binary against a fake Jenkins, only for what a real controller
 //! cannot produce: an artifact whose `relativePath` escapes `--dest`, an
 //! error page where a queue item should be, a history request whose range
-//! Jenkins ignored, and a build that leaves the queue between two reads. The
-//! normal paths are proven by the real-Jenkins suites.
+//! Jenkins ignored, a build that leaves the queue between two reads, and a
+//! trigger answered without a queue `Location`. The normal paths are proven
+//! by the real-Jenkins suites.
 
 use std::time::Duration;
 
 use assert_cmd::Command;
 use tempfile::TempDir;
-use wiremock::matchers::{method, path, path_regex, query_param};
+use wiremock::matchers::{method, path, path_regex, query_param, query_param_contains};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// The binary with only synthetic credentials in a clean environment.
@@ -373,4 +374,158 @@ async fn wait_for_a_job_takes_a_build_that_left_the_queue_after_the_baseline() {
         )
     });
     assert_eq!(result["data"]["build"]["number"], 2, "{stdout}");
+}
+
+/// Jenkins names the queue item a trigger created and keeps it for minutes
+/// after the build starts, so only a fake can leave the watch to find the
+/// build by the job's builds: with no `Location`, or with `gone_queue_item`
+/// named and already gone. Before the trigger someone else's build #5 is
+/// running; the watch must ignore it and follow #6, the newest build above
+/// the baseline read before the POST.
+async fn trigger_without_queue_location(server: &MockServer, gone_queue_item: bool) -> String {
+    let last_build = recorded("wait-last-build");
+    let last_path = last_build["source"]["request"]["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let job_path = last_path.split_once("api/json").unwrap().0.to_string();
+    let recorded_body: serde_json::Value =
+        serde_json::from_str(last_build["response"]["body"].as_str().unwrap()).unwrap();
+    // The baseline read and the first poll see #5 running; later polls #6.
+    for (number, building, times) in [(5, true, Some(2)), (6, false, None)] {
+        let mut answer = recorded_body.clone();
+        answer["lastBuild"]["number"] = number.into();
+        answer["lastBuild"]["building"] = building.into();
+        answer["lastBuild"]["result"] = if building {
+            serde_json::Value::Null
+        } else {
+            "SUCCESS".into()
+        };
+        serve_recorded(server, &last_build, &last_path, &answer, times).await;
+    }
+    // No parameter definitions: the trigger posts to `build`.
+    Mock::given(method("GET"))
+        .and(path(format!("{job_path}api/json")))
+        .and(query_param_contains("tree", "parameterDefinitions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "_class": "hudson.model.FreeStyleProject",
+            "property": []
+        })))
+        .mount(server)
+        .await;
+    let mut created = ResponseTemplate::new(201);
+    if gone_queue_item {
+        let missing = recorded("queue-item-missing");
+        let request_path = missing["source"]["request"]["path"].as_str().unwrap();
+        let (item_path, _) = request_path.split_once("api/json").unwrap();
+        let page = missing["response"]["body"].as_str().unwrap();
+        serve(
+            server,
+            &format!("{item_path}api/json"),
+            404,
+            &missing,
+            page.to_string(),
+        )
+        .await;
+        created = created.insert_header("location", item_path);
+    }
+    Mock::given(method("POST"))
+        .and(path(format!("{job_path}build")))
+        .respond_with(created)
+        .expect(1)
+        .mount(server)
+        .await;
+
+    let status = recorded("build-status");
+    let status_body: serde_json::Value =
+        serde_json::from_str(status["response"]["body"].as_str().unwrap()).unwrap();
+    for (number, building) in [(5, true), (6, false)] {
+        let mut answer = status_body.clone();
+        answer["number"] = number.into();
+        answer["building"] = building.into();
+        answer["result"] = if building {
+            serde_json::Value::Null
+        } else {
+            "SUCCESS".into()
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("{job_path}{number}/api/json")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .mount(server)
+            .await;
+    }
+    format!("{}{job_path}", server.uri())
+}
+
+#[tokio::test]
+async fn a_build_watch_without_a_queue_location_ignores_a_build_running_before_the_trigger() {
+    let server = MockServer::start().await;
+    let job_url = trigger_without_queue_location(&server, false).await;
+    let home = TempDir::new().unwrap();
+    let output = cli(&home, &server)
+        .env("JENKINS_USE_CRUMB", "false")
+        .args([
+            "build",
+            "--non-interactive",
+            "--watch",
+            "--interval",
+            "50ms",
+        ])
+        .args(["--job-url", &job_url])
+        .timeout(Duration::from_secs(30))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stdout {stdout}, stderr {stderr}");
+    assert!(stdout.contains("#6 SUCCESS"), "{stdout}");
+    assert!(!stdout.contains("#5"), "{stdout}");
+}
+
+#[tokio::test]
+async fn a_json_build_watch_without_a_queue_location_ignores_a_build_running_before_the_trigger() {
+    let server = MockServer::start().await;
+    let job_url = trigger_without_queue_location(&server, false).await;
+    let home = TempDir::new().unwrap();
+    let output = cli(&home, &server)
+        .env("JENKINS_USE_CRUMB", "false")
+        .args(["build", "--json", "--watch", "--interval", "50ms"])
+        .args(["--job-url", &job_url])
+        .timeout(Duration::from_secs(30))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| {
+        panic!(
+            "stdout {stdout}, stderr {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    assert_eq!(result["data"]["buildNumber"], 6, "{stdout}");
+    assert_eq!(result["data"]["result"], "SUCCESS", "{stdout}");
+}
+
+#[tokio::test]
+async fn a_build_watch_whose_queue_item_is_gone_ignores_a_build_running_before_the_trigger() {
+    let server = MockServer::start().await;
+    let job_url = trigger_without_queue_location(&server, true).await;
+    let home = TempDir::new().unwrap();
+    let output = cli(&home, &server)
+        .env("JENKINS_USE_CRUMB", "false")
+        .args([
+            "build",
+            "--non-interactive",
+            "--watch",
+            "--interval",
+            "50ms",
+        ])
+        .args(["--job-url", &job_url])
+        .timeout(Duration::from_secs(30))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stdout {stdout}, stderr {stderr}");
+    assert!(stdout.contains("#6 SUCCESS"), "{stdout}");
+    assert!(!stdout.contains("#5"), "{stdout}");
 }

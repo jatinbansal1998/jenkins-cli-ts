@@ -7,13 +7,14 @@
 //! Lost responses are proven by `jenkins-network.test.ts`.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use jenkins_cli::error::ErrorCode;
 use jenkins_cli::jenkins::client::{InputOperation, JenkinsClient};
 use jenkins_cli::jenkins::http::{Http, HttpOptions, PostSubmission, RejectionKind};
 use jenkins_cli::jenkins::models::ReplayScripts;
 use jenkins_cli::logger::Logger;
+use jenkins_cli::session::{OutputMode, Session};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use wiremock::matchers::{method, path, query_param};
@@ -41,6 +42,29 @@ fn client_with(base_url: &str, user: &str, timeout_ms: u64, use_crumb: bool) -> 
 
 fn client(base_url: &str, user: &str) -> JenkinsClient {
     client_with(base_url, user, 2_000, false)
+}
+
+/// A session on `server` for user `ci`, caching under `cache`.
+fn session(server: &MockServer, cache: &tempfile::TempDir) -> Session {
+    Session {
+        env: jenkins_cli::config::resolve::EnvConfig {
+            jenkins_url: server.uri(),
+            jenkins_user: "ci".to_string(),
+            jenkins_api_token: "secret-token".to_string().into(),
+            profile_name: None,
+            branch_param_default: "BRANCH".to_string(),
+            use_crumb: false,
+            folder_depth: 0,
+            timeout_ms: None,
+            transport_retries: None,
+            token_storage: None,
+            protected_profile_name: None,
+            confirm_protected: false,
+        },
+        client: client(&server.uri(), "ci"),
+        cache_dir: cache.path().to_path_buf(),
+        mode: OutputMode::Plain,
+    }
 }
 
 /// A response recorded from the disposable controller by
@@ -364,28 +388,109 @@ async fn rerun_last_build_triggers_nothing_when_its_parameters_cannot_be_read() 
         .mount(&server)
         .await;
     let cache = tempfile::tempdir().unwrap();
-    let session = jenkins_cli::session::Session {
-        env: jenkins_cli::config::resolve::EnvConfig {
-            jenkins_url: server.uri(),
-            jenkins_user: "ci".to_string(),
-            jenkins_api_token: "secret-token".to_string().into(),
-            profile_name: None,
-            branch_param_default: "BRANCH".to_string(),
-            use_crumb: false,
-            folder_depth: 0,
-            timeout_ms: None,
-            transport_retries: None,
-            token_storage: None,
-            protected_profile_name: None,
-            confirm_protected: false,
-        },
-        client: client(&server.uri(), "ci"),
-        cache_dir: cache.path().to_path_buf(),
-        mode: jenkins_cli::session::OutputMode::Plain,
-    };
+    let session = session(&server, &cache);
     let job_url = format!("{}{job_path}", server.uri());
 
     let result = jenkins_cli::commands::rerun::rerun_last_build(&session, &job_url, "job").await;
 
     assert!(result.is_err());
+}
+
+/// The recorded last-build read, answered with build `number`, running.
+async fn serve_last_build(
+    server: &MockServer,
+    number: impl Fn() -> i64 + Send + Sync + 'static,
+) -> String {
+    let recording = recorded("wait-last-build");
+    let (job_path, tree) = recording["source"]["request"]["path"]
+        .as_str()
+        .unwrap()
+        .split_once("api/json?tree=")
+        .unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(recording["response"]["body"].as_str().unwrap()).unwrap();
+    Mock::given(method("GET"))
+        .and(path(format!("{job_path}api/json")))
+        .and(query_param("tree", tree))
+        .respond_with(move |_: &wiremock::Request| {
+            let mut answer = body.clone();
+            answer["lastBuild"]["number"] = number().into();
+            answer["lastBuild"]["building"] = true.into();
+            answer["lastBuild"]["result"] = serde_json::Value::Null;
+            ResponseTemplate::new(200).set_body_json(answer)
+        })
+        .mount(server)
+        .await;
+    format!("{}{job_path}", server.uri())
+}
+
+#[tokio::test]
+async fn a_trigger_reads_its_baseline_before_the_post() {
+    // Jenkins cannot hold a build back until a POST returns, so the fake
+    // answers #5 before the POST and #6, as if the build started at once,
+    // after it.
+    let server = MockServer::start().await;
+    let posted = Arc::new(AtomicBool::new(false));
+    let seen = posted.clone();
+    let job_url = serve_last_build(
+        &server,
+        move || {
+            if seen.load(Ordering::SeqCst) { 6 } else { 5 }
+        },
+    )
+    .await;
+    let job_path = job_url.strip_prefix(&server.uri()).unwrap().to_string();
+    Mock::given(method("POST"))
+        .and(path(format!("{job_path}buildWithParameters")))
+        .respond_with(move |_: &wiremock::Request| {
+            posted.store(true, Ordering::SeqCst);
+            ResponseTemplate::new(201)
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cache = tempfile::tempdir().unwrap();
+    let session = session(&server, &cache);
+    let params = [("BRANCH".to_string(), "main".to_string())]
+        .into_iter()
+        .collect();
+
+    let triggered = jenkins_cli::commands::trigger::trigger(&session, &job_url, &params, None)
+        .await
+        .unwrap();
+
+    assert_eq!(triggered.baseline, 5);
+}
+
+#[tokio::test]
+async fn a_post_build_action_ignores_a_build_running_before_the_trigger() {
+    // No queue item and no build known yet: the job's running #5 predates
+    // the trigger, so Logs, Cancel and Pending inputs must not act on it;
+    // #6 is ours.
+    let server = MockServer::start().await;
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counter = reads.clone();
+    let job_url = serve_last_build(&server, move || {
+        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            5
+        } else {
+            6
+        }
+    })
+    .await;
+    let cache = tempfile::tempdir().unwrap();
+    let session = session(&server, &cache);
+    let mut active = jenkins_cli::commands::ActiveBuild {
+        build_url: None,
+        build_number: None,
+        queue_url: None,
+        baseline: 5,
+    };
+
+    let before_start = active.locate(&session, &job_url).await;
+    assert_eq!(before_start.unwrap_err().code, ErrorCode::NoActiveBuild);
+
+    let started = active.target_flag(&session, &job_url).await.unwrap();
+    assert_eq!(started, format!("--build-url={job_url}6/"));
+    assert_eq!(active.build_number, Some(6));
 }

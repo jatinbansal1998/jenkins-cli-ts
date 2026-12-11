@@ -6,8 +6,10 @@ use chrono::{Local, TimeZone};
 use indexmap::IndexMap;
 
 use super::input::{PendingInputsTarget, run_pending_inputs_menu};
-use super::wait::watch_from_menu;
-use super::{ActiveBuild, cancel, command_args, job_query, logs, open_session, parse_limit, rerun};
+use super::trigger::{print_started, trigger};
+use super::{
+    ActiveBuild, build, cancel, command_args, job_query, logs, open_session, parse_limit, rerun,
+};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::HistoryArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -22,7 +24,6 @@ use crate::format::{format_duration, pad_end, truncate_cell};
 use crate::jenkins::client::HistoryWindow;
 use crate::jenkins::models::{BuildHistoryPage, BuildStatus};
 use crate::jenkins::normalize::{extract_branch_from_params, to_param_record};
-use crate::jobs::state::{record_branch_selection, record_recent_job};
 use crate::output::{emit_json_success, print_line, print_ok};
 use crate::prompts::{self, PromptOption};
 use crate::session::{OutputMode, Session};
@@ -240,30 +241,18 @@ async fn build_action(
                         "last build",
                         &rerun,
                     );
-                    (rerun.params, ActiveBuild::triggered(&rerun.result))
+                    (rerun.params, ActiveBuild::triggered(&rerun.triggered))
                 } else {
                     let params = to_param_record(build.parameters.as_deref());
-                    let result = session
-                        .client
-                        .trigger_build(&target.job_url, &params)
-                        .await?;
-                    record_rebuild(session, &target.job_url, build.branch.as_deref()).await;
+                    let triggered =
+                        trigger(session, &target.job_url, &params, build.branch.as_deref()).await?;
                     let source = match build.build_number {
                         Some(number) => format!("#{number}"),
                         None => build_url.clone(),
                     };
                     print_ok(&format!("Rebuilding {} from {source}.", target.job_label));
-                    if let Some(started) = &result.build_url {
-                        print_ok(&format!("Build started at {started}."));
-                    } else if let Some(queued) = &result.queue_url {
-                        print_ok(&format!(
-                            "Build queued for {}. Track at {queued}.",
-                            target.job_label
-                        ));
-                    } else {
-                        print_ok(&format!("Build triggered for {}.", target.job_label));
-                    }
-                    (params, ActiveBuild::triggered(&result))
+                    print_started(&target.job_label, &target.job_url, &triggered);
+                    (params, ActiveBuild::triggered(&triggered))
                 };
                 let branch = extract_branch_from_params(&params).or_else(|| build.branch.clone());
                 let active =
@@ -288,26 +277,26 @@ async fn rebuild_post_flow(
         let result: Result<ActionEffect, CliError> = async {
             match action {
                 MenuAction::Watch => {
-                    let flag = active.target_flag(&target.job_url);
-                    let waited = watch_from_menu(ctx, session, flag, None).await?;
-                    active = ActiveBuild {
-                        queue_url: if waited.build_url.is_some() {
-                            None
-                        } else {
-                            active.queue_url.clone()
-                        },
-                        build_url: waited.build_url.or(active.build_url.clone()),
-                        build_number: waited.build_number.or(active.build_number),
-                    };
+                    let waited = build::watch_active(
+                        ctx,
+                        session,
+                        &target.job_label,
+                        &target.job_url,
+                        &active,
+                        None,
+                    )
+                    .await?;
+                    active.watched(waited.build_url, waited.build_number);
                     if waited.cancelled {
                         return Ok(ActionEffect::WatchCancelled);
                     }
                 }
                 MenuAction::Logs => {
-                    let flag = active.target_flag(&target.job_url);
+                    let flag = active.target_flag(session, &target.job_url).await?;
                     logs::run_with(ctx, session, &command_args(&[flag])).await?;
                 }
                 MenuAction::PendingInputs => {
+                    active.locate(session, &target.job_url).await?;
                     let opened_from = PendingInputsTarget {
                         job_url: &target.job_url,
                         job_label: Some(&target.job_label),
@@ -317,14 +306,14 @@ async fn rebuild_post_flow(
                     run_pending_inputs_menu(ctx, session, opened_from).await?;
                 }
                 MenuAction::Cancel => {
-                    let flag = active.target_flag(&target.job_url);
+                    let flag = active.target_flag(session, &target.job_url).await?;
                     cancel::run_with(ctx, session, &command_args(&[flag])).await?;
                 }
                 MenuAction::RerunLast => {
                     let rerun =
                         rerun::rerun_last_build(session, &target.job_url, &target.job_label)
                             .await?;
-                    active = ActiveBuild::triggered(&rerun.result);
+                    active = ActiveBuild::triggered(&rerun.triggered);
                     rerun::print_rerun_result(
                         &target.job_label,
                         &target.job_url,
@@ -340,19 +329,10 @@ async fn rebuild_post_flow(
                     }
                 }
                 MenuAction::Rerun => {
-                    let rerun = session
-                        .client
-                        .trigger_build(&target.job_url, params)
-                        .await?;
-                    record_rebuild(session, &target.job_url, branch.as_deref()).await;
-                    if let Some(started) = &rerun.build_url {
-                        print_ok(&format!("Build started at {started}."));
-                    } else if rerun.queue_url.is_some() {
-                        print_ok(&format!("Build queued for {}.", target.job_label));
-                    } else {
-                        print_ok(&format!("Build triggered for {}.", target.job_label));
-                    }
-                    active = ActiveBuild::triggered(&rerun);
+                    let triggered =
+                        trigger(session, &target.job_url, params, branch.as_deref()).await?;
+                    print_started(&target.job_label, &target.job_url, &triggered);
+                    active = ActiveBuild::triggered(&triggered);
                 }
                 _ => return Ok(ActionEffect::Error),
             }
@@ -363,21 +343,6 @@ async fn rebuild_post_flow(
     })
     .await?;
     Ok(active)
-}
-
-/// A rebuild makes the job recent and its branch the first suggestion;
-/// a failed cache write does not fail the rebuild.
-async fn record_rebuild(session: &Session, job_url: &str, branch: Option<&str>) {
-    record_recent_job(&session.cache_dir, &session.env.jenkins_url, job_url).await;
-    if let Some(branch) = branch.filter(|branch| !branch.is_empty()) {
-        let _ = record_branch_selection(
-            &session.cache_dir,
-            &session.env.jenkins_url,
-            job_url,
-            branch,
-        )
-        .await;
-    }
 }
 
 /// A whole, non-negative offset; anything else reads as 0.

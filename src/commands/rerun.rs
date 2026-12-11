@@ -4,6 +4,7 @@
 use indexmap::IndexMap;
 use serde::Serialize;
 
+use super::trigger::{Triggered, print_started, trigger};
 use super::{job_query, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::BuildTargetArgs;
@@ -11,9 +12,8 @@ use crate::config::resolve::assert_protected_mutation_allowed;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::format::json::{JsonMutationTarget, json_trigger_target};
-use crate::jenkins::models::{BuildPermalink, BuildStatus, TriggerBuildResult};
+use crate::jenkins::models::{BuildPermalink, BuildStatus};
 use crate::jenkins::normalize::{extract_branch_from_params, to_param_record};
-use crate::jobs::state::{record_branch_selection, record_recent_job};
 use crate::output::{emit_json_success, print_ok};
 use crate::session::{OutputMode, Session};
 use crate::targets::{
@@ -38,7 +38,7 @@ struct RerunReceipt {
 /// A triggered rerun and the build it copied.
 pub struct Rerun {
     pub params: IndexMap<String, String>,
-    pub result: TriggerBuildResult,
+    pub triggered: Triggered,
     source_build_url: Option<String>,
     source_build_number: Option<i64>,
 }
@@ -124,7 +124,7 @@ pub async fn run_with(session: &Session, args: &BuildTargetArgs) -> Result<(), C
                     build_url: rerun.source_build_url,
                     build_number: rerun.source_build_number,
                 },
-                target: json_trigger_target(&rerun.result),
+                target: json_trigger_target(&rerun.triggered.result),
             },
         );
         return Ok(());
@@ -175,21 +175,11 @@ async fn trigger_with_recorded_params(
     source_build_number: Option<i64>,
 ) -> Result<Rerun, CliError> {
     let params = to_param_record(status.parameters.as_deref());
-    let result = session.client.trigger_build(job_url, &params).await?;
-    record_recent_job(&session.cache_dir, &session.env.jenkins_url, job_url).await;
-    if let Some(branch) = extract_branch_from_params(&params) {
-        // The build is already queued; a cache write must not fail it.
-        let _ = record_branch_selection(
-            &session.cache_dir,
-            &session.env.jenkins_url,
-            job_url,
-            &branch,
-        )
-        .await;
-    }
+    let branch = extract_branch_from_params(&params);
+    let triggered = trigger(session, job_url, &params, branch.as_deref()).await?;
     Ok(Rerun {
         params,
-        result,
+        triggered,
         source_build_url,
         source_build_number,
     })
@@ -202,19 +192,5 @@ pub fn print_rerun_result(job_label: &str, job_url: &str, source: &str, rerun: &
         (None, None) => format!("the {source}"),
     };
     print_ok(&format!("Rerunning {job_label} from {reference}."));
-    let result = &rerun.result;
-    if let Some(build_url) = &result.build_url {
-        print_ok(&format!("Build started at {build_url}."));
-    } else if result.queue_url.is_some() {
-        let tracking = result
-            .job_url
-            .as_deref()
-            .filter(|url| !url.is_empty())
-            .unwrap_or(job_url);
-        print_ok(&format!(
-            "Build queued for {job_label}. Track at {tracking}."
-        ));
-    } else {
-        print_ok(&format!("Build triggered for {job_label}."));
-    }
+    print_started(job_label, job_url, &rerun.triggered);
 }

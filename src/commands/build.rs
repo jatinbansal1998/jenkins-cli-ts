@@ -10,6 +10,7 @@ use indexmap::IndexMap;
 use serde::Serialize;
 
 use super::input::{PendingInputsTarget, run_pending_inputs_menu};
+use super::trigger::{print_started, trigger};
 use super::{ActiveBuild, cancel, command_args, history, job_query, logs, open_session, rerun};
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::BuildArgs;
@@ -28,14 +29,13 @@ use crate::flows::{
 use crate::format::format_duration;
 use crate::format::locale_compare;
 use crate::format::status::{format_compact_status, format_status_details, format_status_summary};
-use crate::jenkins::models::{JenkinsJob, TriggerBuildResult};
+use crate::jenkins::models::JenkinsJob;
 use crate::jenkins::normalize::{is_likely_sensitive_parameter_name, validate_build_parameters};
 use crate::jenkins::urls::{are_same_job_urls, canonical_job_url, normalize_optional_job_url};
 use crate::jobs::fuzzy::job_display_name;
 use crate::jobs::state::{
     cached_branch_history, cached_branches, dedupe_case_insensitive, known_stage_total,
-    record_branch_selection, record_known_stage_total, record_recent_job, remove_branch,
-    remove_cached_branch,
+    record_known_stage_total, remove_branch, remove_cached_branch,
 };
 use crate::jobs::{load_jobs, resolve_job_match_refreshing};
 use crate::output::{
@@ -50,7 +50,8 @@ use crate::watch::output::{
 };
 use crate::watch::{
     JenkinsOutage, WatchAction, WatchCancel, WatchControls, find_watched_build, next_watch_poll_ms,
-    parse_watch_interval_ms, request_cancellation_for_watch_target, wait_for_poll_interval,
+    parse_watch_interval_ms, request_cancellation_for_watch_target, started_triggered_build,
+    wait_for_poll_interval,
 };
 
 use super::auth::shell_escape;
@@ -103,12 +104,12 @@ struct InteractiveBuild {
 }
 
 /// A finished watch: the result and the build it was for.
-struct Watched {
+pub struct Watched {
     result: String,
-    build_number: Option<i64>,
-    build_url: Option<String>,
+    pub build_number: Option<i64>,
+    pub build_url: Option<String>,
     /// Esc: the build may still be running.
-    cancelled: bool,
+    pub cancelled: bool,
     /// `c` asked Jenkins to stop the build.
     cancel_issued: bool,
 }
@@ -422,47 +423,6 @@ async fn load_build_jobs(session: &Session) -> Result<Vec<JenkinsJob>, CliError>
     Ok(jobs)
 }
 
-/// The job's last build number before a trigger. Best effort: without it
-/// the watch still finds the build by its queue item. A folder URL fails
-/// here, before the POST, which on a multibranch project starts a scan.
-async fn last_build_number(session: &Session, job_url: &str) -> Result<Option<i64>, CliError> {
-    match session.client.get_last_build(job_url).await {
-        Ok(last) => Ok(last.map(|last| last.build_number)),
-        Err(error) if error.code == ErrorCode::JobNotFound => Err(error),
-        Err(_) => Ok(None),
-    }
-}
-
-/// A triggered build makes its branch the first suggestion and the job
-/// recent. The build is already queued; a cache write must not fail it.
-async fn record_trigger(session: &Session, job_url: &str, branch: Option<&str>) {
-    if let Some(branch) = branch.filter(|branch| !branch.is_empty()) {
-        let _ = record_branch_selection(
-            &session.cache_dir,
-            &session.env.jenkins_url,
-            job_url,
-            branch,
-        )
-        .await;
-    }
-    record_recent_job(&session.cache_dir, &session.env.jenkins_url, job_url).await;
-}
-
-fn print_triggered(display: &str, job_url: &str, result: &TriggerBuildResult) {
-    if let Some(build_url) = &result.build_url {
-        print_ok(&format!("Build started at {build_url}."));
-    } else if result.queue_url.is_some() {
-        let tracking = result
-            .job_url
-            .as_deref()
-            .filter(|url| !url.is_empty())
-            .unwrap_or(job_url);
-        print_ok(&format!("Build queued for {display}. Track at {tracking}."));
-    } else {
-        print_ok(&format!("Build triggered for {display}."));
-    }
-}
-
 async fn run_build_once(
     ctx: &Context,
     session: &Session,
@@ -485,13 +445,13 @@ async fn run_build_once(
     } else {
         request.branch.as_str()
     };
-    let trigger = resolve_trigger_config(
+    let config = resolve_trigger_config(
         branch,
         &request.custom_params,
         request.default_branch,
         &request.branch_param,
     )?;
-    let mut params = trigger.params;
+    let mut params = config.params;
     // Only supplied values need checking; the trigger itself reads the
     // definitions when there are none.
     let definitions = if params.is_empty() {
@@ -512,7 +472,7 @@ async fn run_build_once(
     };
     // Jenkins drops a parameter the job does not define and builds its
     // default, so a misnamed branch parameter would build the wrong branch.
-    if !trigger.branch.is_empty()
+    if !config.branch.is_empty()
         && !definitions.is_empty()
         && !definitions.iter().any(|d| d.name == request.branch_param)
     {
@@ -543,14 +503,13 @@ async fn run_build_once(
         }
     }
 
-    let baseline = last_build_number(session, &job_url).await?;
-    let result = client.trigger_build(&job_url, &params).await?;
-    record_trigger(session, &job_url, Some(&trigger.branch)).await;
-
-    let receipt_job_url = canonical_job_url(result.job_url.as_deref().unwrap_or(&job_url));
+    let triggered = trigger(session, &job_url, &params, Some(&config.branch)).await?;
     if !structured {
-        print_triggered(&display, &job_url, &result);
+        print_started(&display, &job_url, &triggered);
     }
+    let active = ActiveBuild::triggered(&triggered);
+    let result = triggered.result;
+    let receipt_job_url = canonical_job_url(result.job_url.as_deref().unwrap_or(&job_url));
 
     if !request.watch {
         return Ok((
@@ -567,14 +526,7 @@ async fn run_build_once(
             0,
         ));
     }
-    let start = WatchStart {
-        job_url: job_url.clone(),
-        build_url: result.build_url.clone(),
-        build_number: result.build_number,
-        queue_url: result.queue_url.clone(),
-        baseline,
-        interval_ms: request.interval_ms,
-    };
+    let start = WatchStart::new(&job_url, &active, request.interval_ms);
     let watched = if structured {
         watch_build_status_structured(session, start).await?
     } else {
@@ -634,7 +586,7 @@ async fn run_interactive(
         };
         let job_url = selection.job_url.clone();
         let display = selection.job_label.clone();
-        let trigger = resolve_trigger_config(
+        let config = resolve_trigger_config(
             &selection.branch,
             &selection.custom_params,
             selection.default_branch,
@@ -643,13 +595,8 @@ async fn run_interactive(
         if selection.matched_from_search {
             print_ok(&format!("Selected job: {display}."));
         }
-        let baseline = last_build_number(session, &job_url).await?;
-        let result = session
-            .client
-            .trigger_build(&job_url, &trigger.params)
-            .await?;
-        record_trigger(session, &job_url, Some(&trigger.branch)).await;
-        print_triggered(&display, &job_url, &result);
+        let triggered = trigger(session, &job_url, &config.params, Some(&config.branch)).await?;
+        print_started(&display, &job_url, &triggered);
 
         let should_watch = match request.watch {
             Some(watch) => watch,
@@ -658,25 +605,19 @@ async fn run_interactive(
         };
         print_build_tip(&BuildTip {
             job_url: &job_url,
-            branch: &trigger.branch,
-            default_branch: trigger.default_branch,
-            custom_params: &trigger.custom_params,
+            branch: &config.branch,
+            default_branch: config.default_branch,
+            custom_params: &config.custom_params,
             sensitive_names: &selection.sensitive_names,
             branch_param: &request.branch_param,
             watch: should_watch,
         });
-        let mut active = ActiveBuild::triggered(&result);
+        let mut active = ActiveBuild::triggered(&triggered);
         if should_watch {
-            let start = WatchStart {
-                job_url: job_url.clone(),
-                build_url: active.build_url.clone(),
-                build_number: active.build_number,
-                queue_url: active.queue_url.clone(),
-                baseline,
-                interval_ms: request.interval_ms,
-            };
+            let start = WatchStart::new(&job_url, &active, request.interval_ms);
             let watched =
                 watch_build_status(ctx, session, &display, start, ctx.stdout_is_tty).await?;
+            active.watched(watched.build_url.clone(), watched.build_number);
             if let Some(failed) = finish_watch(ctx, &display, &watched).await {
                 exit_code.set(failed);
             }
@@ -688,10 +629,9 @@ async fn run_interactive(
         let post = PostBuild {
             job_url: &job_url,
             display: &display,
-            params: &trigger.params,
+            params: &config.params,
             sensitive_names: &selection.sensitive_names,
             branch_param: &request.branch_param,
-            interval_ms: request.interval_ms,
         };
         let terminal =
             run_build_post_flow(
@@ -707,9 +647,22 @@ async fn run_interactive(
                             }
                         }
                     }
-                    MenuAction::Watch => match post.watch(ctx, session, &active).await {
-                        Ok(watched) if watched.cancelled => ActionEffect::WatchCancelled,
+                    MenuAction::Watch => match watch_active(
+                        ctx,
+                        session,
+                        &display,
+                        &job_url,
+                        &active,
+                        request.interval_ms,
+                    )
+                    .await
+                    {
+                        Ok(watched) if watched.cancelled => {
+                            active.watched(watched.build_url, watched.build_number);
+                            ActionEffect::WatchCancelled
+                        }
                         Ok(watched) => {
+                            active.watched(watched.build_url.clone(), watched.build_number);
                             if let Some(failed) = finish_watch(ctx, &display, &watched).await {
                                 exit_code.set(failed);
                             }
@@ -752,27 +705,9 @@ struct PostBuild<'a> {
     /// The selection's sensitive parameters, which rerun tips redact too.
     sensitive_names: &'a BTreeSet<String>,
     branch_param: &'a str,
-    interval_ms: Option<u64>,
 }
 
 impl PostBuild<'_> {
-    async fn watch(
-        &self,
-        ctx: &Context,
-        session: &Session,
-        active: &ActiveBuild,
-    ) -> Result<Watched, CliError> {
-        let start = WatchStart {
-            job_url: self.job_url.to_string(),
-            build_url: active.build_url.clone(),
-            build_number: active.build_number,
-            queue_url: active.queue_url.clone(),
-            baseline: None,
-            interval_ms: self.interval_ms,
-        };
-        watch_build_status(ctx, session, self.display, start, ctx.stdout_is_tty).await
-    }
-
     async fn rerun(
         &self,
         session: &Session,
@@ -781,24 +716,14 @@ impl PostBuild<'_> {
     ) -> Result<(), CliError> {
         let params = if action == MenuAction::RerunLast {
             let rerun = rerun::rerun_last_build(session, self.job_url, self.display).await?;
-            *active = ActiveBuild::triggered(&rerun.result);
+            *active = ActiveBuild::triggered(&rerun.triggered);
             rerun::print_rerun_result(self.display, self.job_url, "last build", &rerun);
             rerun.params
         } else {
-            let result = session
-                .client
-                .trigger_build(self.job_url, self.params)
-                .await?;
-            *active = ActiveBuild::triggered(&result);
             let branch = self.params.get(self.branch_param).map(String::as_str);
-            record_trigger(session, self.job_url, branch).await;
-            if let Some(build_url) = &result.build_url {
-                print_ok(&format!("Build started at {build_url}."));
-            } else if result.queue_url.is_some() {
-                print_ok(&format!("Build queued for {}.", self.display));
-            } else {
-                print_ok(&format!("Build triggered for {}.", self.display));
-            }
+            let triggered = trigger(session, self.job_url, self.params, branch).await?;
+            *active = ActiveBuild::triggered(&triggered);
+            print_started(self.display, self.job_url, &triggered);
             self.params.clone()
         };
         // The last build's parameters may not be the selection's, so their
@@ -835,7 +760,7 @@ impl PostBuild<'_> {
     ) -> Result<ActionEffect, CliError> {
         match action {
             MenuAction::Logs => {
-                let args = command_args(&[active.target_flag(self.job_url)]);
+                let args = command_args(&[active.target_flag(session, self.job_url).await?]);
                 logs::run_with(ctx, session, &args).await?;
             }
             MenuAction::History => {
@@ -845,6 +770,7 @@ impl PostBuild<'_> {
                 }
             }
             MenuAction::PendingInputs => {
+                active.locate(session, self.job_url).await?;
                 let target = PendingInputsTarget {
                     job_url: self.job_url,
                     job_label: Some(self.display),
@@ -854,7 +780,7 @@ impl PostBuild<'_> {
                 run_pending_inputs_menu(ctx, session, target).await?;
             }
             MenuAction::Cancel => {
-                let args = command_args(&[active.target_flag(self.job_url)]);
+                let args = command_args(&[active.target_flag(session, self.job_url).await?]);
                 cancel::run_with(ctx, session, &args).await?;
             }
             _ => return Ok(ActionEffect::Error),
@@ -1132,10 +1058,35 @@ struct WatchStart {
     build_url: Option<String>,
     build_number: Option<i64>,
     queue_url: Option<String>,
-    /// The job's last build number before the trigger; only a newer build
-    /// can be the triggered one.
-    baseline: Option<i64>,
+    /// `Triggered::baseline`: only a newer build can be the triggered one.
+    baseline: i64,
     interval_ms: Option<u64>,
+}
+
+impl WatchStart {
+    fn new(job_url: &str, active: &ActiveBuild, interval_ms: Option<u64>) -> WatchStart {
+        WatchStart {
+            job_url: job_url.to_string(),
+            build_url: active.build_url.clone(),
+            build_number: active.build_number,
+            queue_url: active.queue_url.clone(),
+            baseline: active.baseline,
+            interval_ms,
+        }
+    }
+}
+
+/// A post-build menu's "Watch" of the build a trigger started.
+pub async fn watch_active(
+    ctx: &Context,
+    session: &Session,
+    display: &str,
+    job_url: &str,
+    active: &ActiveBuild,
+    interval_ms: Option<u64>,
+) -> Result<Watched, CliError> {
+    let start = WatchStart::new(job_url, active, interval_ms);
+    watch_build_status(ctx, session, display, start, ctx.stdout_is_tty).await
 }
 
 /// What a poll leaves the watch loop to do.
@@ -1201,7 +1152,7 @@ async fn follow_build(
     let mut build_url = start.build_url;
     let mut build_number = start.build_number;
     let mut queue_url = start.queue_url;
-    let mut baseline = start.baseline;
+    let baseline = start.baseline;
     let mut cancel_issued = false;
     let started_at = Instant::now();
     let mut outage = JenkinsOutage::new(start.interval_ms);
@@ -1214,15 +1165,6 @@ async fn follow_build(
         )
     };
     let mut known_total_stages = stage_total(build_url.as_deref());
-    if build_url.is_none() && baseline.is_none() {
-        let last = client.get_last_build(job_url).await?;
-        baseline = last.as_ref().map(|last| last.build_number);
-        // A queued build has not started, so a running build is never it.
-        if let Some(last) = last.filter(|last| last.building && queue_url.is_none()) {
-            build_url = Some(last.build_url);
-            build_number = Some(last.build_number);
-        }
-    }
     let elapsed = |started_at: Instant| format_duration(started_at.elapsed().as_millis() as i64);
     let mut completed_polls = 0;
     loop {
@@ -1233,6 +1175,7 @@ async fn follow_build(
                 }
                 return Ok(Watched {
                     cancelled: true,
+                    build_url,
                     ..Watched::ended("CANCELLED", build_number)
                 });
             }
@@ -1240,14 +1183,26 @@ async fn follow_build(
                 if let Some(controls) = controls {
                     controls.clear();
                 }
-                match request_cancellation_for_watch_target(
-                    session,
-                    Some(job_url),
-                    build_url.as_deref(),
-                    queue_url.as_deref(),
-                )
-                .await
-                {
+                let cancel = async {
+                    // Before its build or queue item is known, only a build
+                    // above the baseline is ours.
+                    let target = match (&build_url, &queue_url) {
+                        (None, None) => Some(
+                            started_triggered_build(client, job_url, baseline)
+                                .await?
+                                .build_url,
+                        ),
+                        _ => build_url.clone(),
+                    };
+                    request_cancellation_for_watch_target(
+                        session,
+                        None,
+                        target.as_deref(),
+                        queue_url.as_deref(),
+                    )
+                    .await
+                };
+                match cancel.await {
                     Ok(WatchCancel::Build {
                         build_url: cancelled_url,
                         build_number: cancelled_number,
@@ -1322,10 +1277,11 @@ async fn follow_build(
                 } else {
                     format!("{summary}\n{details}")
                 });
-                // Like the TS watch, the result carries no URL: the receipt
-                // keeps the trigger's.
+                // The text receipt is never printed, so the URL only moves
+                // a post-build menu on to the build.
                 return Ok(Step::Done(Watched {
                     cancel_issued,
+                    build_url: Some(final_url),
                     ..Watched::ended(&result, number)
                 }));
             }
@@ -1352,7 +1308,8 @@ async fn follow_build(
                 }
                 // The job's build is only a fallback once the queue item is gone.
                 if item.is_none()
-                    && let Some(watched) = find_watched_build(client, job_url, baseline).await?
+                    && let Some(watched) =
+                        find_watched_build(client, job_url, Some(baseline)).await?
                 {
                     queue_url = None;
                     build_number = Some(watched.build_number);
@@ -1367,7 +1324,7 @@ async fn follow_build(
                 return Ok(Step::Sleep);
             }
             // Once the build is known, the build-URL branch reports its status.
-            if let Some(watched) = find_watched_build(client, job_url, baseline).await? {
+            if let Some(watched) = find_watched_build(client, job_url, Some(baseline)).await? {
                 build_number = Some(watched.build_number);
                 build_url = Some(watched.build_url);
                 return Ok(Step::Now);
@@ -1445,7 +1402,7 @@ async fn watch_build_status_structured(
                 }
             } else if queue_url.is_none()
                 && let Some(watched) =
-                    find_watched_build(client, &start.job_url, start.baseline).await?
+                    find_watched_build(client, &start.job_url, Some(start.baseline)).await?
             {
                 build_number = Some(watched.build_number);
                 build_url = Some(watched.build_url.clone());

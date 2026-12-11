@@ -151,8 +151,8 @@ fn selector(args: &WaitArgs) -> Result<SelectorArgs, CliError> {
     })
 }
 
-/// A menu's "Watch": an interactive wait on `target_flag` (`--job-url=…`,
-/// `--build-url=…` or `--queue-url=…`). Its result is not the exit code.
+/// The list and status menus' "Watch": an interactive wait on `target_flag`
+/// (`--job-url=…`). Its result is not the exit code.
 pub async fn watch_from_menu(
     ctx: &Context,
     session: &Session,

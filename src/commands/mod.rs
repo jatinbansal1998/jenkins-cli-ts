@@ -21,40 +21,73 @@ pub mod rerun;
 pub mod run;
 pub mod status;
 pub mod tests;
+pub mod trigger;
 pub mod wait;
 
 use crate::cli::args::{GlobalArgs, JobArgs};
 use crate::context::Context;
 use crate::error::CliError;
-use crate::jenkins::models::TriggerBuildResult;
 use crate::session::Session;
+use crate::watch::started_triggered_build;
+use trigger::Triggered;
 
 /// The build a menu's later actions follow: what a trigger returned, then
 /// whatever a watch or the history browser moved on to.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ActiveBuild {
     pub build_url: Option<String>,
     pub build_number: Option<i64>,
     pub queue_url: Option<String>,
+    /// The trigger's baseline (`Triggered::baseline`), for finding its build.
+    pub baseline: i64,
 }
 
 impl ActiveBuild {
-    pub fn triggered(result: &TriggerBuildResult) -> ActiveBuild {
+    pub fn triggered(triggered: &Triggered) -> ActiveBuild {
+        let result = &triggered.result;
         ActiveBuild {
             build_url: result.build_url.clone(),
             build_number: result.build_number,
             queue_url: result.queue_url.clone(),
+            baseline: triggered.baseline,
         }
     }
 
-    /// The build once known, else its queue item, else the job.
-    pub fn target_flag(&self, job_url: &str) -> String {
+    /// Leaves the build or its queue item known: when neither is, the build
+    /// found by the baseline. Never the job: its running build or queue item
+    /// may be someone else's.
+    pub async fn locate(&mut self, session: &Session, job_url: &str) -> Result<(), CliError> {
         let present = |url: &Option<String>| url.clone().filter(|url| !url.trim().is_empty());
-        match (present(&self.build_url), present(&self.queue_url)) {
+        self.build_url = present(&self.build_url);
+        self.queue_url = present(&self.queue_url);
+        if self.build_url.is_none() && self.queue_url.is_none() {
+            let started = started_triggered_build(&session.client, job_url, self.baseline).await?;
+            self.watched(Some(started.build_url), Some(started.build_number));
+        }
+        Ok(())
+    }
+
+    /// `--build-url=…` once the build is known, else `--queue-url=…`.
+    pub async fn target_flag(
+        &mut self,
+        session: &Session,
+        job_url: &str,
+    ) -> Result<String, CliError> {
+        self.locate(session, job_url).await?;
+        Ok(match (&self.build_url, &self.queue_url) {
             (Some(url), _) => format!("--build-url={url}"),
             (None, Some(url)) => format!("--queue-url={url}"),
-            (None, None) => format!("--job-url={job_url}"),
+            (None, None) => unreachable!("locate leaves one known"),
+        })
+    }
+
+    /// Moves on to what a watch learned.
+    pub fn watched(&mut self, build_url: Option<String>, build_number: Option<i64>) {
+        if build_url.is_some() {
+            self.queue_url = None;
+            self.build_url = build_url;
         }
+        self.build_number = build_number.or(self.build_number);
     }
 }
 
