@@ -978,7 +978,9 @@ async fn prompt_for_branch(
             let picked = picked.trim();
             if remove_cached_branch(cache_dir, jenkins_url, job_url, picked).await? {
                 removable = remove_branch(&removable, picked);
-                if !git_branch.is_some_and(|current| current.eq_ignore_ascii_case(picked)) {
+                if !git_branch
+                    .is_some_and(|current| current.to_lowercase() == picked.to_lowercase())
+                {
                     choices = remove_branch(&choices, picked);
                 }
             }

@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::{CliError, ErrorCode, ErrorDetails, JobCandidate};
 use crate::format::locale_compare;
-use crate::git::{GitContext, display_repo, remote_owner_repo, remote_repo_name};
+use crate::git::{
+    GitContext, display_repo, is_ssh_alias_host, remote_owner_repo, remote_repo_name,
+};
 use crate::jenkins::models::JenkinsJob;
 use crate::jenkins::urls::{
     canonical_job_url, decode_uri_component, job_url_key, normalize_job_url,
@@ -117,14 +119,24 @@ pub fn picker_context_label(inference: &RankedInference) -> String {
     }
 }
 
-fn remote_matches(local: &str, job_remote: &str, strength: MatchStrength) -> bool {
+fn remote_matches(
+    local: &str,
+    job_remote: &str,
+    strength: MatchStrength,
+    require_ssh_alias_host: bool,
+) -> bool {
     match strength {
         MatchStrength::Exact => local == job_remote,
-        MatchStrength::HostAlias => match (remote_owner_repo(local), remote_owner_repo(job_remote))
-        {
-            (Some(a), Some(b)) => a == b,
-            _ => false,
-        },
+        MatchStrength::HostAlias => {
+            if require_ssh_alias_host && !is_ssh_alias_host(local) && !is_ssh_alias_host(job_remote)
+            {
+                return false;
+            }
+            match (remote_owner_repo(local), remote_owner_repo(job_remote)) {
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            }
+        }
         MatchStrength::RepoNameOnly => {
             match (remote_repo_name(local), remote_repo_name(job_remote)) {
                 (Some(a), Some(b)) => a == b,
@@ -142,6 +154,7 @@ fn find_matching_repo_jobs<'a>(
     if git.remotes.is_empty() {
         return None;
     }
+    let require_ssh_alias_host = !allow_repo_name_fallback;
     let strengths: &[MatchStrength] = if allow_repo_name_fallback {
         &[
             MatchStrength::Exact,
@@ -158,10 +171,14 @@ fn find_matching_repo_jobs<'a>(
         // strength (forks match via upstream as well as origin).
         let winning_remote = git.remotes.iter().find(|local| {
             jobs.iter().any(|job| {
-                job.remotes
-                    .iter()
-                    .flatten()
-                    .any(|job_remote| remote_matches(&local.normalized, job_remote, strength))
+                job.remotes.iter().flatten().any(|job_remote| {
+                    remote_matches(
+                        &local.normalized,
+                        job_remote,
+                        strength,
+                        require_ssh_alias_host,
+                    )
+                })
             })
         });
         let Some(winning_remote) = winning_remote else {
@@ -174,9 +191,14 @@ fn find_matching_repo_jobs<'a>(
 
         for job in jobs {
             let hits = job.remotes.iter().flatten().any(|job_remote| {
-                git.remotes
-                    .iter()
-                    .any(|local| remote_matches(&local.normalized, job_remote, strength))
+                git.remotes.iter().any(|local| {
+                    remote_matches(
+                        &local.normalized,
+                        job_remote,
+                        strength,
+                        require_ssh_alias_host,
+                    )
+                })
             });
             if hits {
                 if let Some(key) = job_url_key(Some(&job.url)) {
@@ -223,15 +245,15 @@ fn find_matching_repo_jobs<'a>(
     None
 }
 
-/// Best `(segment_depth, fuzzy_score)` for any module path segment that meets
-/// `MIN_SCORE`. Deeper segments win ties because they are more specific.
-fn module_match_score(segments: &[&str], job: &JenkinsJob) -> Option<(usize, u32)> {
+/// Best `(fuzzy_score, segment_depth)` for any module path segment that meets
+/// `MIN_SCORE`. Higher scores win; deeper segments break equal-score ties.
+fn module_match_score(segments: &[&str], job: &JenkinsJob) -> Option<(u32, usize)> {
     segments
         .iter()
         .enumerate()
         .filter_map(|(depth, segment)| {
             let score = best_job_score(segment, job);
-            (score >= MIN_SCORE).then_some((depth, score))
+            (score >= MIN_SCORE).then_some((score, depth))
         })
         .max()
 }
@@ -259,7 +281,7 @@ pub fn rank_for_git(
         job: &'a JenkinsJob,
         tier: u8,
         branch_subjob: bool,
-        module: Option<(usize, u32)>,
+        module: Option<(u32, usize)>,
         recent_pos: Option<usize>,
     }
 
@@ -382,6 +404,24 @@ pub fn auto_select_non_interactive(
     // A newly indexed branch or first build may not be in the cached job list.
     if !ranked.has_branch_subjob_match && !already_refreshed {
         return AutoSelect::NeedsRefresh;
+    }
+
+    // A lone multibranch leaf matched only by module name is for a different
+    // branch, not a non-multibranch job or a tie.
+    if let [only] = ranked.tier1_2_candidates.as_slice()
+        && only.multibranch == Some(true)
+    {
+        let repo = display_repo(&ranked.matched_repo_normalized);
+        return AutoSelect::Missing(CliError::usage(
+            "Missing required --job.",
+            vec![
+                format!(
+                    "No multibranch job matched branch {branch} for git repo {repo} (found {} for another branch).",
+                    job_display_name(only)
+                ),
+                "Pass --job <name> or use --job-url <url>.".to_string(),
+            ],
+        ));
     }
 
     if !ranked.tier1_2_candidates.is_empty() {
@@ -628,6 +668,20 @@ mod tests {
             AutoSelect::Selected { .. }
         ));
 
+        // Two different dotted FQDNs are not an SSH host alias: interactive
+        // may suggest them, but non-interactive refuses to guess.
+        let other_host = git_ctx(
+            Some("main"),
+            &[("origin", "git-b.example/acme/demo-app")],
+            "",
+        );
+        assert!(matches!(
+            auto_select_non_interactive(&other_host, &jobs, &[], true),
+            AutoSelect::Missing(_)
+        ));
+        let interactive_cross_host = rank_for_git(&other_host, &jobs, &[], &jobs, true).unwrap();
+        assert_eq!(interactive_cross_host.strength, MatchStrength::HostAlias);
+
         // Fork-only clone (`github.com/alice/demo-app`): interactive suggests it,
         // non-interactive refuses.
         let fork = git_ctx(Some("main"), &[("origin", "github.com/alice/demo-app")], "");
@@ -683,5 +737,33 @@ mod tests {
         };
         assert_eq!(err.message, "Missing required --job.");
         assert!(err.hints[0].contains("acme/demo-app"));
+    }
+
+    #[test]
+    fn module_ranking_prefers_higher_fuzzy_score_over_deeper_weak_match() {
+        let repo = "github.com/acme/mono";
+        let jobs = vec![
+            plain_job("payments", &[repo], Some("main")),
+            plain_job("paymnts-deploy", &[repo], Some("main")),
+        ];
+        // `payments` is an exact 100 match on depth 0; `paymnts-deploy` is an
+        // 80 prefix match on depth 1. Score must win over depth.
+        let git = git_ctx(Some("other"), &[("origin", repo)], "payments/paymnts/");
+        let ranked = rank_for_git(&git, &jobs, &[], &jobs, true).unwrap();
+        assert_eq!(ranked.ordered_jobs[0].name, "payments");
+    }
+
+    #[test]
+    fn lone_wrong_branch_multibranch_leaf_reports_missing_not_non_multibranch() {
+        let repo = "github.com/acme/mono";
+        let jobs = vec![mb_job("payments", "main", &[repo], Some("main"))];
+        let git = git_ctx(Some("topic"), &[("origin", repo)], "payments/");
+        let AutoSelect::Missing(err) = auto_select_non_interactive(&git, &jobs, &[], true) else {
+            panic!("wrong-branch multibranch leaf must return Missing");
+        };
+        assert_eq!(err.code, ErrorCode::InvalidUsage);
+        assert_eq!(err.message, "Missing required --job.");
+        assert!(err.hints[0].contains("payments/main"), "{:?}", err.hints);
+        assert!(err.hints[0].contains("topic"), "{:?}", err.hints);
     }
 }

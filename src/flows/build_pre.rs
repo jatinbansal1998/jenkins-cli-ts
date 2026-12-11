@@ -555,7 +555,7 @@ async fn remove_branch_choice(context: &mut BuildPreContext, branch: &str) -> Re
         if !context
             .git_branch
             .as_deref()
-            .is_some_and(|current| current.eq_ignore_ascii_case(branch))
+            .is_some_and(|current| current.to_lowercase() == branch.to_lowercase())
         {
             context.branch_choices = remove_branch(&context.branch_choices, branch);
         }
@@ -747,5 +747,23 @@ mod tests {
         assert_eq!(options[0].label, "feature/infer (current git branch)");
         assert_eq!(options[1].value, "development");
         assert_eq!(options[1].label, "development");
+    }
+
+    #[tokio::test]
+    async fn removing_unicode_case_equivalent_cached_branch_keeps_current_git_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        record_branch_selection(dir.path(), "https://jenkins.example.com", JOB, "äfeature")
+            .await
+            .unwrap();
+        let mut ctx = context(dir.path());
+        ctx.git_branch = Some("Äfeature".to_string());
+        ctx.build_mode_prompted = true;
+        ctx.parameter_mode = Some(ParameterMode::Branch);
+        assert_eq!(ctx.after_discovery(), Step::Go(BuildPreState::BranchSelect));
+        assert_eq!(ctx.branch_choices[0], "Äfeature");
+
+        remove_branch_choice(&mut ctx, "äfeature").await.unwrap();
+        assert_eq!(ctx.branch_choices[0], "Äfeature");
+        assert!(ctx.removable_branches.is_empty());
     }
 }

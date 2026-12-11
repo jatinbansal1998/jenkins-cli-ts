@@ -43,6 +43,9 @@ pub struct AutocompleteState {
     pub selected: Vec<String>,
     /// Arrow keys were used last, so Space toggles instead of typing.
     pub navigating: bool,
+    /// True only until a non-empty query is entered; erasing a query keeps
+    /// showing that query's matches rather than reverting to git-ranked options.
+    showing_context: bool,
     pub phase: Phase,
 }
 
@@ -72,6 +75,7 @@ impl AutocompleteState {
             options,
             cursor: 0,
             navigating: false,
+            showing_context: initial_input.trim().is_empty(),
             phase: Phase::Active,
         };
         state.input = initial_input.chars().collect();
@@ -186,6 +190,9 @@ impl AutocompleteState {
         if typed == self.filtered_for {
             return;
         }
+        if !typed.trim().is_empty() {
+            self.showing_context = false;
+        }
         self.filtered_for = typed.clone();
         self.options = source(&typed);
         self.cursor = self
@@ -290,7 +297,7 @@ impl AutocompleteState {
             style(S_BAR_END).cyan()
         };
         let mut lines = vec![format!("{gray_bar}"), format!("{symbol}  {message}")];
-        if let Some(label) = context_label.filter(|_| self.input.is_empty()) {
+        if let Some(label) = context_label.filter(|_| self.showing_context) {
             lines.push(format!("{bar}  {}", style(label).dim()));
         } else {
             lines.push(format!("{bar}"));
@@ -518,5 +525,21 @@ mod tests {
         assert_eq!(state.phase, Phase::Active);
         press(&mut state, &[Key::Escape]);
         assert_eq!(state.phase, Phase::Cancel);
+    }
+
+    #[test]
+    fn context_label_stays_hidden_after_erasing_a_typed_search() {
+        let mut state = AutocompleteState::new(false, None, "", &mut jobs);
+        let initial = state.render("Job", Some("from git: acme/app @ main"), 10, 40);
+        assert!(initial.contains("from git: acme/app @ main"));
+
+        press(&mut state, &[Key::Char('b')]);
+        let filtered = state.render("Job", Some("from git: acme/app @ main"), 10, 40);
+        assert!(!filtered.contains("from git: acme/app @ main"));
+
+        press(&mut state, &[Key::Backspace]);
+        assert_eq!(state.user_input(), "");
+        let erased = state.render("Job", Some("from git: acme/app @ main"), 10, 40);
+        assert!(!erased.contains("from git: acme/app @ main"));
     }
 }

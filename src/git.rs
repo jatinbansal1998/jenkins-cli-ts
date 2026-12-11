@@ -159,17 +159,16 @@ pub fn normalize_remote_url(raw: &str) -> Option<String> {
 
     // `file:` scheme (both `file:///path`, `file:/path` as Java's File.toURI()
     // produces, and `file://localhost/path`).
-    if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("file:") {
-        let rest = &trimmed[5..];
-        let path = if rest.len() >= 11 && rest[..11].eq_ignore_ascii_case("//localhost") {
-            let after = &rest[11..];
+    if let Some(rest) = strip_ascii_prefix(trimmed, b"file:") {
+        let path = if let Some(after) = strip_ascii_prefix(rest, b"//localhost") {
             if after.starts_with('/') { after } else { rest }
         } else if let Some(after) = rest.strip_prefix("//") {
             after
         } else {
             rest
         };
-        return normalize_local_path(path);
+        let decoded = crate::jenkins::urls::decode_uri_component(path);
+        return normalize_local_path(decoded.as_deref().unwrap_or(path));
     }
 
     // Standard URLs with scheme (`https://`, `http://`, `ssh://`, `git://`, `git+ssh://`).
@@ -205,7 +204,23 @@ pub fn normalize_remote_url(raw: &str) -> Option<String> {
         return Some(format!("{host}/{path}"));
     }
 
-    normalize_local_path(trimmed)
+    // Relative filesystem remote (e.g. `mirrors/acme/app.git`): give it an
+    // explicit `./` prefix so it stays classified as a local path rather than
+    // a `host/owner/repo` remote.
+    let local = normalize_local_path(trimmed)?;
+    if is_local_normalized_remote(&local) {
+        Some(local)
+    } else {
+        Some(format!("./{local}"))
+    }
+}
+
+fn strip_ascii_prefix<'a>(value: &'a str, prefix: &[u8]) -> Option<&'a str> {
+    value
+        .as_bytes()
+        .get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &value[prefix.len()..])
 }
 
 fn is_raw_local_path(value: &str) -> bool {
@@ -275,6 +290,17 @@ pub fn remote_owner_repo(normalized: &str) -> Option<&str> {
         return None;
     }
     Some(path)
+}
+
+/// True when a host-based remote uses a single-label host (e.g. `github-work`
+/// from `~/.ssh/config`) rather than a dotted hostname.
+pub fn is_ssh_alias_host(normalized: &str) -> bool {
+    if is_local_normalized_remote(normalized) {
+        return false;
+    }
+    normalized
+        .split_once('/')
+        .is_some_and(|(host, _)| !host.is_empty() && !host.contains('.'))
 }
 
 /// The final repository basename (`repo` in `host/owner/repo` or `/path/repo`),
@@ -350,6 +376,15 @@ mod tests {
             ),
             ("file:///C:/Repos/Demo.git/", Some("c:/repos/demo")),
             (r"C:\Repos\Demo.git", Some("c:/repos/demo")),
+            // Non-ASCII characters across prefix boundaries must not panic.
+            ("/tmpé/repo.git", Some("/tmpé/repo")),
+            ("file:/aaaaaaaaaé/repo.git", Some("/aaaaaaaaaé/repo")),
+            // File-URI percent escapes match their literal filesystem remote.
+            ("file:///srv/my%20app.git", Some("/srv/my app")),
+            ("/srv/my app.git", Some("/srv/my app")),
+            // Relative filesystem remotes stay local instead of looking like host/owner/repo.
+            ("mirrors/acme/app.git", Some("./mirrors/acme/app")),
+            ("./mirrors/acme/app.git", Some("./mirrors/acme/app")),
             ("   ", None),
         ];
         for (raw, expected) in cases {
@@ -376,7 +411,11 @@ mod tests {
             None
         );
         assert_eq!(remote_owner_repo("c:/repos/demo"), None);
+        assert_eq!(remote_owner_repo("./mirrors/acme/app"), None);
         assert_eq!(remote_owner_repo("github.com/solo"), None);
+        assert!(is_ssh_alias_host("github-work/acme/payments"));
+        assert!(!is_ssh_alias_host("github.com/acme/payments"));
+        assert!(!is_ssh_alias_host("./mirrors/acme/app"));
 
         assert_eq!(
             remote_repo_name("github.com/acme/payments"),
