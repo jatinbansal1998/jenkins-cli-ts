@@ -203,14 +203,14 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
     );
 
     test.skipIf(process.platform !== "linux")(
-      "a history rebuild's watch follows the rebuild, not the job's running build",
+      "history's post-rebuild watch and c act on the rebuild's queue item, not the running build",
       async () => {
         await withCliHome(async (home) => {
           const job = "cli-queue-wait";
           const before = await lastBuildNumber(job);
           try {
-            // Another user's build holds the only executor, so the rebuild
-            // queues behind it.
+            // Another user's build is running and the job does not run
+            // builds concurrently, so the rebuild queues behind it.
             const trigger = await post(
               `/job/${job}/buildWithParameters?delay=0sec&SLEEP=120`,
             );

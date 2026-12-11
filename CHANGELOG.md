@@ -110,6 +110,10 @@ agents hit them often.
   the same job that was already running, or wait forever on a build that
   had started. Every trigger now reads it first, and the history menu's
   Watch after a rebuild is the same watch as `build`'s ("Watching …").
+  In that case `c` during the watch, and Logs or Cancel in the post-build
+  menus, also acted on the job's running build or newest queue item; they
+  now act only on a build newer than that read, and until one starts say
+  "The triggered build has not started yet; nothing was done."
 
 ## [1.1.0-rc.4] - 2026-10-19
 

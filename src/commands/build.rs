@@ -50,7 +50,8 @@ use crate::watch::output::{
 };
 use crate::watch::{
     JenkinsOutage, WatchAction, WatchCancel, WatchControls, find_watched_build, next_watch_poll_ms,
-    parse_watch_interval_ms, request_cancellation_for_watch_target, wait_for_poll_interval,
+    parse_watch_interval_ms, request_cancellation_for_watch_target, started_triggered_build,
+    wait_for_poll_interval,
 };
 
 use super::auth::shell_escape;
@@ -104,13 +105,13 @@ struct InteractiveBuild {
 
 /// A finished watch: the result and the build it was for.
 pub struct Watched {
-    pub result: String,
+    result: String,
     pub build_number: Option<i64>,
     pub build_url: Option<String>,
     /// Esc: the build may still be running.
     pub cancelled: bool,
     /// `c` asked Jenkins to stop the build.
-    pub cancel_issued: bool,
+    cancel_issued: bool,
 }
 
 impl Watched {
@@ -616,6 +617,7 @@ async fn run_interactive(
             let start = WatchStart::new(&job_url, &active, request.interval_ms);
             let watched =
                 watch_build_status(ctx, session, &display, start, ctx.stdout_is_tty).await?;
+            active.watched(watched.build_url.clone(), watched.build_number);
             if let Some(failed) = finish_watch(ctx, &display, &watched).await {
                 exit_code.set(failed);
             }
@@ -655,8 +657,12 @@ async fn run_interactive(
                     )
                     .await
                     {
-                        Ok(watched) if watched.cancelled => ActionEffect::WatchCancelled,
+                        Ok(watched) if watched.cancelled => {
+                            active.watched(watched.build_url, watched.build_number);
+                            ActionEffect::WatchCancelled
+                        }
                         Ok(watched) => {
+                            active.watched(watched.build_url.clone(), watched.build_number);
                             if let Some(failed) = finish_watch(ctx, &display, &watched).await {
                                 exit_code.set(failed);
                             }
@@ -754,7 +760,7 @@ impl PostBuild<'_> {
     ) -> Result<ActionEffect, CliError> {
         match action {
             MenuAction::Logs => {
-                let args = command_args(&[active.target_flag(self.job_url)]);
+                let args = command_args(&[active.target_flag(session, self.job_url).await?]);
                 logs::run_with(ctx, session, &args).await?;
             }
             MenuAction::History => {
@@ -773,7 +779,7 @@ impl PostBuild<'_> {
                 run_pending_inputs_menu(ctx, session, target).await?;
             }
             MenuAction::Cancel => {
-                let args = command_args(&[active.target_flag(self.job_url)]);
+                let args = command_args(&[active.target_flag(session, self.job_url).await?]);
                 cancel::run_with(ctx, session, &args).await?;
             }
             _ => return Ok(ActionEffect::Error),
@@ -1145,7 +1151,7 @@ async fn follow_build(
     let mut build_url = start.build_url;
     let mut build_number = start.build_number;
     let mut queue_url = start.queue_url;
-    let baseline = Some(start.baseline);
+    let baseline = start.baseline;
     let mut cancel_issued = false;
     let started_at = Instant::now();
     let mut outage = JenkinsOutage::new(start.interval_ms);
@@ -1176,14 +1182,26 @@ async fn follow_build(
                 if let Some(controls) = controls {
                     controls.clear();
                 }
-                match request_cancellation_for_watch_target(
-                    session,
-                    Some(job_url),
-                    build_url.as_deref(),
-                    queue_url.as_deref(),
-                )
-                .await
-                {
+                let cancel = async {
+                    // Before its build or queue item is known, only a build
+                    // above the baseline is ours.
+                    let target = match (&build_url, &queue_url) {
+                        (None, None) => Some(
+                            started_triggered_build(client, job_url, baseline)
+                                .await?
+                                .build_url,
+                        ),
+                        _ => build_url.clone(),
+                    };
+                    request_cancellation_for_watch_target(
+                        session,
+                        None,
+                        target.as_deref(),
+                        queue_url.as_deref(),
+                    )
+                    .await
+                };
+                match cancel.await {
                     Ok(WatchCancel::Build {
                         build_url: cancelled_url,
                         build_number: cancelled_number,
@@ -1289,7 +1307,8 @@ async fn follow_build(
                 }
                 // The job's build is only a fallback once the queue item is gone.
                 if item.is_none()
-                    && let Some(watched) = find_watched_build(client, job_url, baseline).await?
+                    && let Some(watched) =
+                        find_watched_build(client, job_url, Some(baseline)).await?
                 {
                     queue_url = None;
                     build_number = Some(watched.build_number);
@@ -1304,7 +1323,7 @@ async fn follow_build(
                 return Ok(Step::Sleep);
             }
             // Once the build is known, the build-URL branch reports its status.
-            if let Some(watched) = find_watched_build(client, job_url, baseline).await? {
+            if let Some(watched) = find_watched_build(client, job_url, Some(baseline)).await? {
                 build_number = Some(watched.build_number);
                 build_url = Some(watched.build_url);
                 return Ok(Step::Now);

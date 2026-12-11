@@ -286,17 +286,13 @@ async fn rebuild_post_flow(
                         None,
                     )
                     .await?;
-                    if waited.build_url.is_some() {
-                        active.queue_url = None;
-                    }
-                    active.build_url = waited.build_url.or(active.build_url.take());
-                    active.build_number = waited.build_number.or(active.build_number);
+                    active.watched(waited.build_url, waited.build_number);
                     if waited.cancelled {
                         return Ok(ActionEffect::WatchCancelled);
                     }
                 }
                 MenuAction::Logs => {
-                    let flag = active.target_flag(&target.job_url);
+                    let flag = active.target_flag(session, &target.job_url).await?;
                     logs::run_with(ctx, session, &command_args(&[flag])).await?;
                 }
                 MenuAction::PendingInputs => {
@@ -309,7 +305,7 @@ async fn rebuild_post_flow(
                     run_pending_inputs_menu(ctx, session, opened_from).await?;
                 }
                 MenuAction::Cancel => {
-                    let flag = active.target_flag(&target.job_url);
+                    let flag = active.target_flag(session, &target.job_url).await?;
                     cancel::run_with(ctx, session, &command_args(&[flag])).await?;
                 }
                 MenuAction::RerunLast => {

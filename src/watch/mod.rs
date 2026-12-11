@@ -144,6 +144,26 @@ pub async fn find_watched_build(
     Ok(watched.then_some(last))
 }
 
+/// The build a trigger started, found as the job's newest build above the
+/// trigger's baseline. Only a build can be told apart this way: the job's
+/// running build or newest queue item may be someone else's, so until it
+/// starts there is nothing to act on.
+pub async fn started_triggered_build(
+    client: &JenkinsClient,
+    job_url: &str,
+    baseline: i64,
+) -> Result<LastBuildSummary, CliError> {
+    find_watched_build(client, job_url, Some(baseline))
+        .await?
+        .ok_or_else(|| {
+            CliError::new(
+                ErrorCode::NoActiveBuild,
+                "The triggered build has not started yet; nothing was done.",
+                vec!["Try again once it has started.".to_string()],
+            )
+        })
+}
+
 /// The job's most recently queued item.
 pub fn find_queue_item_for_job<'a>(
     items: &'a [QueueItemSummary],

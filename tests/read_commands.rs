@@ -376,11 +376,13 @@ async fn wait_for_a_job_takes_a_build_that_left_the_queue_after_the_baseline() {
     assert_eq!(result["data"]["build"]["number"], 2, "{stdout}");
 }
 
-/// Jenkins always names the queue item a trigger created, so only a fake can
-/// leave the watch to find the build by the job's builds. Before the trigger
-/// someone else's build #5 is running; the watch must ignore it and follow
-/// #6, the first build newer than the baseline read before the POST.
-async fn trigger_without_queue_location(server: &MockServer) -> String {
+/// Jenkins names the queue item a trigger created and keeps it for minutes
+/// after the build starts, so only a fake can leave the watch to find the
+/// build by the job's builds: with no `Location`, or with `gone_queue_item`
+/// named and already gone. Before the trigger someone else's build #5 is
+/// running; the watch must ignore it and follow #6, the first build newer
+/// than the baseline read before the POST.
+async fn trigger_without_queue_location(server: &MockServer, gone_queue_item: bool) -> String {
     let last_build = recorded("wait-last-build");
     let last_path = last_build["source"]["request"]["path"]
         .as_str()
@@ -411,9 +413,25 @@ async fn trigger_without_queue_location(server: &MockServer) -> String {
         })))
         .mount(server)
         .await;
+    let mut created = ResponseTemplate::new(201);
+    if gone_queue_item {
+        let missing = recorded("queue-item-missing");
+        let request_path = missing["source"]["request"]["path"].as_str().unwrap();
+        let (item_path, _) = request_path.split_once("api/json").unwrap();
+        let page = missing["response"]["body"].as_str().unwrap();
+        serve(
+            server,
+            &format!("{item_path}api/json"),
+            404,
+            &missing,
+            page.to_string(),
+        )
+        .await;
+        created = created.insert_header("location", item_path);
+    }
     Mock::given(method("POST"))
         .and(path(format!("{job_path}build")))
-        .respond_with(ResponseTemplate::new(201))
+        .respond_with(created)
         .expect(1)
         .mount(server)
         .await;
@@ -442,7 +460,7 @@ async fn trigger_without_queue_location(server: &MockServer) -> String {
 #[tokio::test]
 async fn a_build_watch_without_a_queue_location_ignores_a_build_running_before_the_trigger() {
     let server = MockServer::start().await;
-    let job_url = trigger_without_queue_location(&server).await;
+    let job_url = trigger_without_queue_location(&server, false).await;
     let home = TempDir::new().unwrap();
     let output = cli(&home, &server)
         .env("JENKINS_USE_CRUMB", "false")
@@ -467,7 +485,7 @@ async fn a_build_watch_without_a_queue_location_ignores_a_build_running_before_t
 #[tokio::test]
 async fn a_json_build_watch_without_a_queue_location_ignores_a_build_running_before_the_trigger() {
     let server = MockServer::start().await;
-    let job_url = trigger_without_queue_location(&server).await;
+    let job_url = trigger_without_queue_location(&server, false).await;
     let home = TempDir::new().unwrap();
     let output = cli(&home, &server)
         .env("JENKINS_USE_CRUMB", "false")
@@ -485,4 +503,29 @@ async fn a_json_build_watch_without_a_queue_location_ignores_a_build_running_bef
     });
     assert_eq!(result["data"]["buildNumber"], 6, "{stdout}");
     assert_eq!(result["data"]["result"], "SUCCESS", "{stdout}");
+}
+
+#[tokio::test]
+async fn a_build_watch_whose_queue_item_is_gone_ignores_a_build_running_before_the_trigger() {
+    let server = MockServer::start().await;
+    let job_url = trigger_without_queue_location(&server, true).await;
+    let home = TempDir::new().unwrap();
+    let output = cli(&home, &server)
+        .env("JENKINS_USE_CRUMB", "false")
+        .args([
+            "build",
+            "--non-interactive",
+            "--watch",
+            "--interval",
+            "50ms",
+        ])
+        .args(["--job-url", &job_url])
+        .timeout(Duration::from_secs(30))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stdout {stdout}, stderr {stderr}");
+    assert!(stdout.contains("#6 SUCCESS"), "{stdout}");
+    assert!(!stdout.contains("#5"), "{stdout}");
 }

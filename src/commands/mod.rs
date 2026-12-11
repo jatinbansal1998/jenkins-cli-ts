@@ -28,6 +28,7 @@ use crate::cli::args::{GlobalArgs, JobArgs};
 use crate::context::Context;
 use crate::error::CliError;
 use crate::session::Session;
+use crate::watch::started_triggered_build;
 use trigger::Triggered;
 
 /// The build a menu's later actions follow: what a trigger returned, then
@@ -52,14 +53,33 @@ impl ActiveBuild {
         }
     }
 
-    /// The build once known, else its queue item, else the job.
-    pub fn target_flag(&self, job_url: &str) -> String {
+    /// The build once known, else its queue item, else the build found by
+    /// the baseline. Never the job: its running build or queue item may be
+    /// someone else's.
+    pub async fn target_flag(
+        &mut self,
+        session: &Session,
+        job_url: &str,
+    ) -> Result<String, CliError> {
         let present = |url: &Option<String>| url.clone().filter(|url| !url.trim().is_empty());
-        match (present(&self.build_url), present(&self.queue_url)) {
-            (Some(url), _) => format!("--build-url={url}"),
-            (None, Some(url)) => format!("--queue-url={url}"),
-            (None, None) => format!("--job-url={job_url}"),
+        if let Some(url) = present(&self.build_url) {
+            return Ok(format!("--build-url={url}"));
         }
+        if let Some(url) = present(&self.queue_url) {
+            return Ok(format!("--queue-url={url}"));
+        }
+        let started = started_triggered_build(&session.client, job_url, self.baseline).await?;
+        self.watched(Some(started.build_url.clone()), Some(started.build_number));
+        Ok(format!("--build-url={}", started.build_url))
+    }
+
+    /// Moves on to what a watch learned.
+    pub fn watched(&mut self, build_url: Option<String>, build_number: Option<i64>) {
+        if build_url.is_some() {
+            self.queue_url = None;
+            self.build_url = build_url;
+        }
+        self.build_number = build_number.or(self.build_number);
     }
 }
 

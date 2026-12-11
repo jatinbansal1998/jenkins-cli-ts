@@ -1,13 +1,15 @@
 //! Every build this CLI starts goes through `trigger`: the job's last build
 //! number is read before the POST, the POST is sent once, and the job and
-//! branch become recent. The returned handle carries that baseline, so a
-//! watch that has to find the build by the job's builds (no queue
-//! `Location`, or the queue item is gone) can never take an older build,
-//! such as someone else's running one, for it.
+//! branch become recent. The returned handle carries that baseline, so when
+//! the build has to be found by the job's builds (no queue `Location`, or
+//! the queue item is gone), the watch, its cancel key and the post-build
+//! menus' Logs and Cancel never take an older build, such as someone else's
+//! running one, for it.
 //!
-//! The fallback only looks at the job's builds, never at the queue, so no
-//! queue-id baseline is needed here; `replay`, whose response names nothing,
-//! searches both and captures both itself.
+//! None of them searches the queue: until the build starts they wait or
+//! refuse (`watch::started_triggered_build`), so no queue-id baseline is
+//! needed here. `replay`, whose response names nothing, must search the
+//! queue and captures both baselines itself.
 
 use indexmap::IndexMap;
 
