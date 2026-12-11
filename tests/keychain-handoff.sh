@@ -2,7 +2,7 @@
 # Stores a token with the released jenkins-cli 1.1.1 (`auth login --keychain`)
 # and checks the Rust build reads the same token back from the OS keychain.
 # Usage: keychain-handoff.sh <path to the 1.1.1 binary>
-# On Linux run it inside `bun scripts/run-with-linux-keyring.ts --` so both
+# On Linux run it inside `scripts/run-with-linux-keyring.sh` so both
 # CLIs share one unlocked Secret Service session.
 set -euo pipefail
 

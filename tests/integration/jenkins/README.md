@@ -21,14 +21,14 @@ removed when the run finishes.
 Docker must be available:
 
 ```sh
-bun scripts/run-with-linux-keyring.ts -- bun scripts/test-jenkins-integration.ts --build-errors
+bash scripts/run-with-linux-keyring.sh bun scripts/test-jenkins-integration.ts --build-errors
 ```
 
 The standard `bun run test:integration:jenkins` command also runs this suite,
 so the existing pull-request and post-merge GitHub Actions Jenkins jobs validate
 these responses against their disposable controller.
 
-The test builds `dist/jenkins-cli`, prints the raw response status, `x-error`,
+The test builds `target/release/jenkins-cli`, prints the raw response status, `x-error`,
 content type, and normalized body for every scenario, then verifies the
 compiled CLI output.
 
@@ -36,7 +36,7 @@ To include before/after output from another executable:
 
 ```sh
 JENKINS_INTEGRATION_BEFORE_CLI=/path/to/baseline/jenkins-cli \
-  bun scripts/run-with-linux-keyring.ts -- bun scripts/test-jenkins-integration.ts --build-errors
+  bash scripts/run-with-linux-keyring.sh bun scripts/test-jenkins-integration.ts --build-errors
 ```
 
 ## Findings
