@@ -47,10 +47,11 @@ lists everything since the previous stable release, including its prereleases.
   an error first, then test failures (`UNSTABLE`), then an abort.
 - `list --json` adds a top-level `cachedAt`, the UTC time its jobs were
   fetched from Jenkins. Jobs come from the job cache, so a job's
-  `lastBuild` could show `building: true` or an old `result` for up to a
-  day with nothing saying how old it was. `data` is unchanged.
-- The job cache is refreshed in the background once it is older than 3
-  hours instead of 24, so cached build state is at most a few hours old.
+  `lastBuild` could show `building: true` or an old `result` with nothing
+  saying how old it was. `data` is unchanged.
+- The job cache starts a background refresh once it is older than 3 hours
+  instead of 24. The command that notices still returns the cached data,
+  however old; run `list --refresh` when you need fresh data.
 
 ### Fixed
 
