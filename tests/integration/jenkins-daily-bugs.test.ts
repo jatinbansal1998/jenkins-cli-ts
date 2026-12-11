@@ -262,10 +262,12 @@ describe.skipIf(!jenkinsUrl)("daily-use bug fixes on real Jenkins", () => {
           );
         }
       });
-      const queue = await jenkinsJson<{ items: Array<{ task: { url: string } }> }>(
-        `${jenkinsUrl}/queue/api/json?tree=items[task[url]]`,
-      );
-      expect(queue.items.filter((item) => item.task.url.includes(folder))).toEqual([]);
+      const queue = await jenkinsJson<{
+        items: Array<{ task: { url: string } }>;
+      }>(`${jenkinsUrl}/queue/api/json?tree=items[task[url]]`);
+      expect(
+        queue.items.filter((item) => item.task.url.includes(folder)),
+      ).toEqual([]);
     } finally {
       await deleteItem(folder);
     }
