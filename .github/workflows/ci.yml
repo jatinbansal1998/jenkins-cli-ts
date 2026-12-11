@@ -140,7 +140,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           NO_COLOR: "1"
-        run: bun scripts/run-with-linux-keyring.ts -- bun run test
+        run: bash scripts/run-with-linux-keyring.sh bun run test
 
       - name: Test
         if: runner.os != 'Linux'
@@ -427,7 +427,7 @@ jobs:
 
       - name: Store with 1.1.1, read with the Rust build (Linux)
         if: runner.os == 'Linux'
-        run: bun scripts/run-with-linux-keyring.ts -- bash tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
+        run: bash scripts/run-with-linux-keyring.sh bash tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
 
       - name: Store with 1.1.1, read with the Rust build
         if: runner.os != 'Linux'
