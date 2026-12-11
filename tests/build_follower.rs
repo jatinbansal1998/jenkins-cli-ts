@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jenkins_cli::config::resolve::EnvConfig;
+use jenkins_cli::error::ErrorCode;
 use jenkins_cli::jenkins::client::JenkinsClient;
 use jenkins_cli::jenkins::http::{Http, HttpOptions};
 use jenkins_cli::logger::Logger;
@@ -573,4 +574,51 @@ async fn a_timeout_ends_the_follow() {
         !waiting.is_empty() && waiting.iter().all(|event| event == "Queued"),
         "{events:?}"
     );
+}
+
+/// `logs --queue-url` and `wait --queue-url` name no job, so once Jenkins
+/// forgets the item (5 minutes after it leaves the queue) nothing names its
+/// build: the follower fails instead of reporting it queued forever.
+#[tokio::test]
+async fn a_queue_item_gone_without_its_job_fails_instead_of_waiting_forever() {
+    let server = MockServer::start().await;
+    let cache = TempDir::new().unwrap();
+    let gone = queue_path("queue-item-missing");
+    serve_queue_item(&server, &gone, &["queue-item-missing"]).await;
+
+    let session = session(&server, &cache);
+    let queue_url = format!("{}{gone}", server.uri());
+    let target = FollowTarget::Queue {
+        queue_url: queue_url.clone(),
+        job_url: None,
+    };
+    let mut follower = BuildFollower::new(&session, target, INTERVAL_MS, None, None);
+    let error = tokio::time::timeout(Duration::from_secs(10), follower.next())
+        .await
+        .expect("an answer within 10s")
+        .expect_err("a gone queue item without its job is an error");
+    assert_eq!(error.code, ErrorCode::QueueItemNotFound);
+    assert_eq!(
+        error.message,
+        format!(
+            "Queue item {queue_url} is not in the queue: its build already started, or it never existed."
+        )
+    );
+}
+
+/// `wait --timeout 1s --interval 1m` ends after a second, not a minute.
+#[tokio::test]
+async fn a_timeout_shorter_than_the_poll_interval_ends_the_follow_on_time() {
+    let server = MockServer::start().await;
+    let cache = TempDir::new().unwrap();
+    let queue = queue_path("queue-item-waiting");
+    serve_queue_item(&server, &queue, &["queue-item-waiting"]).await;
+
+    let session = session(&server, &cache);
+    let target = FollowTarget::Queue {
+        queue_url: format!("{}{queue}", server.uri()),
+        job_url: None,
+    };
+    let mut follower = BuildFollower::new(&session, target, Some(60_000), Some(200), None);
+    assert_eq!(follow(&server, &mut follower).await, ["Queued", "TimedOut"]);
 }

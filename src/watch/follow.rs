@@ -39,7 +39,7 @@ pub enum FollowTarget {
     },
     /// A queue item someone named. With its job, the job's last build is
     /// read before the item, so a build found once the item is gone must be
-    /// newer than it.
+    /// newer than it; without, a gone item is an error.
     Queue {
         queue_url: String,
         job_url: Option<String>,
@@ -205,6 +205,11 @@ impl<'a> BuildFollower<'a> {
                 return Ok(event);
             }
             if let Some(delay_ms) = self.delay_ms.take() {
+                // The timeout holds whatever the interval or outage delay.
+                let left_ms = self.timeout_ms.map(|timeout| {
+                    timeout.saturating_sub(self.started_at.elapsed().as_millis() as u64)
+                });
+                let delay_ms = left_ms.map_or(delay_ms, |left_ms| delay_ms.min(left_ms));
                 wait_for_poll_interval(self.controls.as_ref(), delay_ms).await;
             }
             let elapsed_ms = self.started_at.elapsed().as_millis() as u64;
@@ -286,11 +291,14 @@ impl<'a> BuildFollower<'a> {
                         return Ok(Some(FollowEvent::QueueCancelled));
                     }
                 }
-                // The job's build is only a fallback once the queue item is gone.
+                // The job's build is only a fallback once the queue item is
+                // gone. Without the job nothing else names the build, so
+                // waiting would never end.
                 None => {
-                    if let (Some(job_url), Some(baseline)) = (&self.job_url, self.baseline)
-                        && let Some(build) =
-                            find_watched_build(client, job_url, Some(baseline)).await?
+                    let (Some(job_url), Some(baseline)) = (&self.job_url, self.baseline) else {
+                        return Err(queue_item_gone(&queue_url));
+                    };
+                    if let Some(build) = find_watched_build(client, job_url, Some(baseline)).await?
                     {
                         self.started(build.build_url, Some(build.build_number));
                         return Ok(None);
@@ -419,6 +427,20 @@ impl<'a> BuildFollower<'a> {
             vec!["The build may have already completed.".to_string()],
         ))
     }
+}
+
+/// A queue item Jenkins no longer has (404), followed without its job.
+fn queue_item_gone(queue_url: &str) -> CliError {
+    CliError::new(
+        ErrorCode::QueueItemNotFound,
+        format!(
+            "Queue item {queue_url} is not in the queue: its build already started, or it never existed."
+        ),
+        vec![
+            "Jenkins forgets a queue item 5 minutes after it leaves the queue. Find its build with `jenkins-cli history`."
+                .to_string(),
+        ],
+    )
 }
 
 fn outage_event(message: &str) -> FollowEvent {
