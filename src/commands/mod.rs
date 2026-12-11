@@ -21,29 +21,34 @@ pub mod rerun;
 pub mod run;
 pub mod status;
 pub mod tests;
+pub mod trigger;
 pub mod wait;
 
 use crate::cli::args::{GlobalArgs, JobArgs};
 use crate::context::Context;
 use crate::error::CliError;
-use crate::jenkins::models::TriggerBuildResult;
 use crate::session::Session;
+use trigger::Triggered;
 
 /// The build a menu's later actions follow: what a trigger returned, then
 /// whatever a watch or the history browser moved on to.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ActiveBuild {
     pub build_url: Option<String>,
     pub build_number: Option<i64>,
     pub queue_url: Option<String>,
+    /// The trigger's baseline (`Triggered::baseline`), for watching it.
+    pub baseline: i64,
 }
 
 impl ActiveBuild {
-    pub fn triggered(result: &TriggerBuildResult) -> ActiveBuild {
+    pub fn triggered(triggered: &Triggered) -> ActiveBuild {
+        let result = &triggered.result;
         ActiveBuild {
             build_url: result.build_url.clone(),
             build_number: result.build_number,
             queue_url: result.queue_url.clone(),
+            baseline: triggered.baseline,
         }
     }
 

@@ -52,6 +52,11 @@ lists everything since the previous stable release, including its prereleases.
 - The job cache starts a background refresh once it is older than 3 hours
   instead of 24. The command that notices still returns the cached data,
   however old; run `list --refresh` when you need fresh data.
+- Every trigger reports a queued build as "Build queued for JOB. Track at
+  JOB_URL."; the history menu's rebuild named the queue item instead, and
+  the post-build "Rerun same inputs" left out where to track it. A failed
+  read of the job's last build before a trigger now stops the command
+  before anything is posted; `build` used to ignore it.
 
 ### Fixed
 
@@ -99,6 +104,12 @@ agents hit them often.
 - `wait --json` on `--timeout` reported the build as finished with result
   `TIMEOUT`. The top-level result is still `TIMEOUT`, but `build` now says
   it is still running (`building: true`, `result: null`).
+- `rerun`, the history menu's rebuild and the post-build menu's reruns did
+  not read the job's last build before triggering, as `build` does. When
+  Jenkins named no queue item, their watch could follow another build of
+  the same job that was already running, or wait forever on a build that
+  had started. Every trigger now reads it first, and the history menu's
+  Watch after a rebuild is the same watch as `build`'s ("Watching …").
 
 ## [1.1.0-rc.4] - 2026-10-19
 

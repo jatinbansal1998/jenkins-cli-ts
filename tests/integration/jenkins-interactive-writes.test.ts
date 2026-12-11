@@ -202,6 +202,64 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
       120_000,
     );
 
+    test.skipIf(process.platform !== "linux")(
+      "a history rebuild's watch follows the rebuild, not the job's running build",
+      async () => {
+        await withCliHome(async (home) => {
+          const job = "cli-queue-wait";
+          const before = await lastBuildNumber(job);
+          try {
+            // Another user's build holds the only executor, so the rebuild
+            // queues behind it.
+            const trigger = await post(
+              `/job/${job}/buildWithParameters?delay=0sec&SLEEP=120`,
+            );
+            expect(trigger.status).toBe(201);
+            const queueUrl = trigger.headers.get("location")!;
+            const runningUrl = await until(async () => {
+              const item = await jenkinsJson<{ executable?: { url: string } }>(
+                `${queueUrl}api/json`,
+              );
+              return item.executable?.url;
+            });
+            const running = await buildState(runningUrl);
+            const { exitCode, output } = await runInteractiveCliToExit(
+              home,
+              ["history", "--job", job, "--no-banner"],
+              [
+                // The newest build, the running one, is first.
+                { text: "Select a build or action", input: "\r" },
+                // Rebuild selected build is the first action.
+                { text: `Build #${running.number} for ${job}`, input: "\r" },
+                // Watch is the third action.
+                {
+                  text: `Next action for ${job}`,
+                  input: `${down.repeat(2)}\r`,
+                },
+                // Following the running build would show its number here.
+                {
+                  text: `${job}: Queued | Waiting for executor`,
+                  partial: true,
+                  input: "c",
+                },
+                { text: `Next action for ${job}`, input: esc },
+                { text: "Select a build or action", input: esc },
+              ],
+            );
+            // c cancelled the rebuild's queue item, not the running build.
+            expect(output).toContain("Cancelled queue item: ");
+            expect(output).not.toContain("Cancellation requested for build");
+            expect((await buildState(runningUrl)).building).toBe(true);
+            expect(await lastBuildNumber(job)).toBe(running.number);
+            expect(exitCode, output).toBe(0);
+          } finally {
+            await stopBuildsAfter(job, before);
+          }
+        });
+      },
+      120_000,
+    );
+
     test("Rerun same inputs keeps a password parameter out of the tip", async () => {
       await withCliHome(async (home) => {
         const secret = "pty-secret-value";
