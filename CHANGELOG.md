@@ -64,6 +64,34 @@ agents hit them often.
 - `rerun` of a build with a password parameter sent it empty, because
   Jenkins does not report its value. The parameter is now left out, so the
   job's default applies.
+- `run` and the interactive `cancel` picker showed only each job's newest
+  build, so of two concurrent Pipeline builds the older one was missing, and
+  both were once the newer one finished. Running builds are now read from
+  the executors, which list every one.
+- `history` and `status` on a folder or multibranch project URL reported no
+  builds with exit 0. They now fail with `JOB_NOT_FOUND`, as do `wait`,
+  `logs`, `cancel` and `build` (before its POST, which on a multibranch
+  project starts a scan).
+- `queue --job folder/job` (or `repo/branch` in a multibranch project)
+  matched nothing, because Jenkins names a queued task by its short name.
+  The filter now also matches the full name.
+- `logs --stage deploy` failed with exit 4 when the stage is `Deploy`. A
+  stage name now matches in any case when no stage has the exact name.
+- `build --branch` on a job whose branch parameter has another name (the
+  default `BRANCH`, the job's `GIT_REF`) triggered a build of the job's
+  default branch, with only a stderr hint in text mode and nothing under
+  `--json`, because Jenkins drops parameters a job does not define. It now
+  fails with `INVALID_USAGE`, lists the job's parameters and points to
+  `--branch-param` (or `--param BRANCH=…` to send it anyway).
+- `build --job-url` with a URL on another controller sent the profile's
+  credentials there; like every other command it now fails with
+  `CROSS_CONTROLLER_URL`, and a malformed URL gives `INVALID_BUILD_SELECTOR`
+  instead of `INVALID_USAGE` (exit 2 either way).
+- An HTTP 404 error, such as `BUILD_NOT_FOUND`, quoted Jenkins' whole page
+  (header, search box, user menu, version). It now quotes only the message.
+- `wait --json` on `--timeout` reported the build as finished with result
+  `TIMEOUT`. The top-level result is still `TIMEOUT`, but `build` now says
+  it is still running (`building: true`, `result: null`).
 
 ## [1.1.0-rc.4] - 2026-10-19
 

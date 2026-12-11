@@ -218,8 +218,9 @@ pub struct ApiBuildsResponse {
 pub struct ApiJobStatusResponse {
     #[serde(default, deserialize_with = "lenient")]
     pub disabled: Option<bool>,
-    #[serde(rename = "lastBuild", default, deserialize_with = "lenient")]
-    pub last_build: Option<ApiBuild>,
+    /// `null` for a job never built; absent when the URL names a folder.
+    #[serde(rename = "lastBuild", default, deserialize_with = "lenient_nullable")]
+    pub last_build: Option<Option<ApiBuild>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -282,9 +283,9 @@ pub struct ApiQueueItemsResponse {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ApiComputerExecutor {
-    /// Only presence matters: an executor with a current build is busy.
-    #[serde(rename = "currentExecutable", default)]
-    pub current_executable: Option<serde_json::Value>,
+    /// `null` on an idle executor.
+    #[serde(rename = "currentExecutable", default, deserialize_with = "lenient")]
+    pub current_executable: Option<ApiBuild>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -744,7 +745,6 @@ pub struct JenkinsJob {
 pub struct RunningBuild {
     pub job_name: String,
     pub full_job_name: Option<String>,
-    pub job_url: String,
     pub build_number: i64,
     pub build_url: String,
 }

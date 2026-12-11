@@ -25,10 +25,15 @@ export async function jenkinsText(url: string): Promise<string> {
   return await response.text();
 }
 
-/** Creates a top-level item from its config.xml. */
-export async function createItem(name: string, configXml: string) {
+/** Creates an item from its config.xml, at the top level or in `folder`. */
+export async function createItem(
+  name: string,
+  configXml: string,
+  folder?: string,
+) {
+  const parent = folder ? `/job/${encodeURIComponent(folder)}` : "";
   const response = await fetch(
-    `${jenkinsUrl}/createItem?name=${encodeURIComponent(name)}`,
+    `${jenkinsUrl}${parent}/createItem?name=${encodeURIComponent(name)}`,
     {
       method: "POST",
       headers: {
@@ -72,9 +77,15 @@ export async function until<T>(read: () => Promise<T | undefined>): Promise<T> {
   throw new Error("Jenkins did not reach the expected state within 60s.");
 }
 
-/** Triggers `job` and waits until its build runs; returns the build URL. */
-export async function startedBuild(job: string): Promise<string> {
-  const trigger = await post(`/job/${job}/build?delay=0sec`);
+/**
+ * Triggers `job` and waits until its build runs; returns the build URL. A
+ * parameterized job needs `buildWithParameters` to start with its defaults.
+ */
+export async function startedBuild(
+  job: string,
+  endpoint: "build" | "buildWithParameters" = "build",
+): Promise<string> {
+  const trigger = await post(`/job/${job}/${endpoint}?delay=0sec`);
   expect(trigger.status).toBe(201);
   const queueUrl = trigger.headers.get("location")!;
   return await until(async () => {

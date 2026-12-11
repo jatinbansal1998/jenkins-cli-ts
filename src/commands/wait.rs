@@ -113,11 +113,13 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &WaitArgs) -> Result<
     .await?;
     if global.json {
         let status = result.status.clone().unwrap_or_default();
+        // TIMEOUT is the wait's outcome, not the build's: a build that has
+        // started is still running.
         let build = json_build(&BuildStatus {
             build_number: result.build_number,
             build_url: result.build_url.clone(),
-            result: Some(result.result.clone()),
-            building: false,
+            result: (!result.timed_out).then(|| result.result.clone()),
+            building: result.timed_out && result.build_number.is_some(),
             duration_ms: status.duration_ms,
             queue_time_ms: status.queue_time_ms,
             parameters: status.parameters,

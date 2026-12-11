@@ -9,7 +9,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::models::*;
-use super::urls::origin;
+use super::urls::{job_url_to_full_name, origin};
 use crate::error::{CliError, ErrorCode};
 use crate::util::normalize_optional_string;
 
@@ -62,20 +62,26 @@ fn normalize_job_last_build(build: &ApiBuild) -> Option<JobLastBuild> {
     })
 }
 
-pub fn normalize_running_build(job: &ApiJob) -> Option<RunningBuild> {
-    let name = job.name.clone().filter(|n| !n.trim().is_empty())?;
-    let job_url = job.url.clone().filter(|u| is_valid_http_url(u))?;
-    let last_build = job.last_build.as_ref()?.as_ref()?;
-    if last_build.building != Some(true) {
+/// The build an executor runs, when its URL ends `/job/<name>/<number>/`.
+/// A matrix configuration's run (`/job/m/axis=x/3/`) is skipped: its parent
+/// build holds an executor of its own.
+pub fn normalize_running_build(executable: &ApiBuild) -> Option<RunningBuild> {
+    let build_number = executable.number.filter(|n| *n >= 0)?;
+    let build_url = executable.url.clone().filter(|u| is_valid_http_url(u))?;
+    let parsed = url::Url::parse(&build_url).ok()?;
+    let segments: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
+    let [.., "job", _, number] = segments.as_slice() else {
+        return None;
+    };
+    if *number != build_number.to_string() {
         return None;
     }
-    let number = last_build.number.filter(|n| *n >= 0)?;
-    let build_url = last_build.url.clone().filter(|u| is_valid_http_url(u))?;
+    let full_job_name = job_url_to_full_name(&build_url)?;
+    let job_name = full_job_name.rsplit('/').next()?.to_string();
     Some(RunningBuild {
-        job_name: name,
-        full_job_name: job.full_name.clone().filter(|n| !n.trim().is_empty()),
-        job_url,
-        build_number: number,
+        job_name,
+        full_job_name: Some(full_job_name),
+        build_number,
         build_url,
     })
 }
@@ -90,7 +96,7 @@ pub fn normalize_node_summary(computer: &ApiComputer) -> NodeSummary {
     let busy = executors
         .iter()
         .chain(one_off.iter())
-        .filter(|executor| is_truthy(executor.current_executable.as_ref()))
+        .filter(|executor| executor.current_executable.is_some())
         .count() as f64;
     let num_executors = computer
         .num_executors
@@ -116,17 +122,6 @@ pub fn normalize_node_summary(computer: &ApiComputer) -> NodeSummary {
         busy_executors: busy,
         total_executors: num_executors.max(busy),
         labels,
-    }
-}
-
-/// JS truthiness for an arbitrary JSON value.
-fn is_truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
     }
 }
 

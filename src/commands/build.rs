@@ -46,7 +46,7 @@ use crate::output::{
 };
 use crate::prompts::{self, PromptOption, Text, operation_cancelled};
 use crate::session::Session;
-use crate::targets::ensure_valid_url;
+use crate::targets::{UrlFlag, ensure_valid_url, normalize_controller_target_url};
 use crate::watch::notify::notify_build_complete;
 use crate::watch::output::{
     WatchSpinner, emit_watch_message, persist_watch_message, report_outage,
@@ -158,6 +158,11 @@ pub async fn run(
         &custom_params,
         default_branch,
     )?;
+    // Only the typed flag is checked: a job URL from the cache is Jenkins'
+    // own, whose root URL can differ from the profile's behind a proxy.
+    let job_url = normalize_optional_job_url(args.job.job_url.as_deref())
+        .map(|url| normalize_controller_target_url(&url, &session.env.jenkins_url, UrlFlag::JobUrl))
+        .transpose()?;
     let branch_param = normalize_branch_param(&branch_param)?;
     let interval_ms = parse_watch_interval_ms(args.interval.interval.as_deref())?;
     let watch = flag(args.watch, args.no_watch);
@@ -169,7 +174,7 @@ pub async fn run(
             global,
             InteractiveBuild {
                 job,
-                job_url: args.job.job_url.clone(),
+                job_url: job_url.clone(),
                 branch: args.branch.clone().filter(|branch| !branch.is_empty()),
                 custom_params,
                 branch_param,
@@ -184,7 +189,7 @@ pub async fn run(
     }
     let request = BuildRequest {
         job,
-        job_url: args.job.job_url.clone(),
+        job_url: job_url.clone(),
         branch,
         custom_params,
         default_branch,
@@ -427,15 +432,14 @@ async fn load_build_jobs(session: &Session) -> Result<Vec<JenkinsJob>, CliError>
 }
 
 /// The job's last build number before a trigger. Best effort: without it
-/// the watch still finds the build by its queue item.
-async fn last_build_number(session: &Session, job_url: &str) -> Option<i64> {
-    session
-        .client
-        .get_last_build(job_url)
-        .await
-        .ok()
-        .flatten()
-        .map(|last| last.build_number)
+/// the watch still finds the build by its queue item. A folder URL fails
+/// here, before the POST, which on a multibranch project starts a scan.
+async fn last_build_number(session: &Session, job_url: &str) -> Result<Option<i64>, CliError> {
+    match session.client.get_last_build(job_url).await {
+        Ok(last) => Ok(last.map(|last| last.build_number)),
+        Err(error) if error.code == ErrorCode::JobNotFound => Err(error),
+        Err(_) => Ok(None),
+    }
 }
 
 /// A triggered build makes its branch the first suggestion and the job
@@ -515,6 +519,27 @@ async fn run_build_once(
             }
         }
     };
+    // Jenkins drops a parameter the job does not define and builds its
+    // default, so a misnamed branch parameter would build the wrong branch.
+    if !trigger.branch.is_empty()
+        && !definitions.is_empty()
+        && !definitions.iter().any(|d| d.name == request.branch_param)
+    {
+        let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
+        return Err(CliError::usage(
+            format!(
+                "{display} has no parameter \"{}\" to take --branch.",
+                request.branch_param
+            ),
+            vec![
+                format!("Its parameters: {}.", names.join(", ")),
+                format!(
+                    "Name it with --branch-param <name>, or send it anyway with --param {}=<branch> instead of --branch.",
+                    request.branch_param
+                ),
+            ],
+        ));
+    }
     if !definitions.is_empty() {
         let validated = validate_build_parameters(&definitions, &params)?;
         params = validated.params;
@@ -527,7 +552,7 @@ async fn run_build_once(
         }
     }
 
-    let baseline = last_build_number(session, &job_url).await;
+    let baseline = last_build_number(session, &job_url).await?;
     let result = client.trigger_build(&job_url, &params).await?;
     record_trigger(session, &job_url, Some(&trigger.branch)).await;
 
@@ -628,7 +653,7 @@ async fn run_interactive(
         if selection.matched_from_search {
             print_ok(&format!("Selected job: {display}."));
         }
-        let baseline = last_build_number(session, &job_url).await;
+        let baseline = last_build_number(session, &job_url).await?;
         let result = session
             .client
             .trigger_build(&job_url, &trigger.params)

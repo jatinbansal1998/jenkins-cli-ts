@@ -949,6 +949,15 @@ fn normalize_error_body(body: &str) -> String {
     static MESSAGE_END: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)\s+(?:SERVLET|URI|STATUS):").unwrap());
 
+    // A Jenkins page wraps its message in the whole layout (header, search,
+    // user menu, footer); only the main panel says what went wrong.
+    let body = match body.find("<div id=\"main-panel\"") {
+        Some(start) => {
+            let panel = &body[start..];
+            &panel[..panel.find("<footer").unwrap_or(panel.len())]
+        }
+        None => body,
+    };
     let without_code = SCRIPT
         .replace_all(&STYLE.replace_all(body, " "), " ")
         .to_string();
