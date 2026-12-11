@@ -197,6 +197,12 @@ pub struct ApiBuild {
     pub queue_id: Option<i64>,
     #[serde(default, deserialize_with = "lenient_list")]
     pub actions: Option<Vec<ApiBuildAction>>,
+    /// Requested only by `history --json`; malformed change data drops the
+    /// commits, not the build.
+    #[serde(rename = "changeSet", default, deserialize_with = "lenient")]
+    pub change_set: Option<ApiChangeSet>,
+    #[serde(rename = "changeSets", default, deserialize_with = "lenient")]
+    pub change_sets: Option<Vec<ApiChangeSet>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -211,6 +217,9 @@ pub struct ApiBuildsResponse {
     pub builds: Option<Vec<ApiBuild>>,
     #[serde(rename = "lastBuild", default, deserialize_with = "lenient")]
     pub last_build: Option<ApiBuildNumber>,
+    /// The oldest build the controller still keeps.
+    #[serde(rename = "firstBuild", default, deserialize_with = "lenient")]
+    pub first_build: Option<ApiBuildNumber>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -621,6 +630,44 @@ pub struct Revision {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     pub sha: String,
+    /// History only: this repo's SHA in the next older build on the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_sha: Option<String>,
+    /// History only: whether the build's commit list covers
+    /// `previous_sha..sha`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_since_previous: Option<ChangesSincePrevious>,
+}
+
+/// How a build's commit list relates to the previous build's checkout of
+/// the same repo. The git plugin lists commits since the last build of the
+/// same branch, so after a branch switch its list (if any) has another base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangesSincePrevious {
+    /// Same commit as the previous build.
+    Unchanged,
+    /// The build's change set for this repo is exactly what is new.
+    Listed,
+    /// The commit moved but Jenkins listed nothing for that range: compare
+    /// `previous_sha..sha` on the git host.
+    Unlisted,
+}
+
+/// The branch a build ran, and where the CLI read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResolvedBranch {
+    pub name: String,
+    pub source: BranchSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BranchSource {
+    /// A build parameter, as `branch` reports it.
+    Parameter,
+    /// The git checkout recorded by the git plugin.
+    Revision,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -771,6 +818,9 @@ pub struct BuildStatus {
     pub disabled: Option<bool>,
     /// History only: where the build failed, when Pipeline data says.
     pub failure: Option<BuildFailure>,
+    /// History only: the commits Jenkins listed, uncapped by the CLI;
+    /// `None` when not requested.
+    pub change_sets: Option<Vec<BuildChangeSet>>,
 }
 
 impl BuildStatus {
@@ -899,17 +949,15 @@ pub struct BuildChangesReport {
     pub build_number: Option<i64>,
     pub build_url: String,
     pub causes: Vec<BuildCause>,
+    /// As Jenkins returned them: at most limit + 1 commits per set.
     pub change_sets: Vec<BuildChangeSet>,
-    pub limit: u64,
-    pub returned: u64,
-    /// Known only when nothing was truncated.
-    pub total: Option<u64>,
-    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildHistoryPage {
     pub builds: Vec<BuildStatus>,
+    /// The oldest build the controller keeps; older ones were discarded.
+    pub oldest_retained_build: Option<i64>,
     pub offset: u64,
     pub limit: u64,
     pub has_next: bool,

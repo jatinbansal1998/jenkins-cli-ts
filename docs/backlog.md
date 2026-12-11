@@ -51,13 +51,6 @@ How to read this file:
 
 ### Logs
 
-- [ ] **P9. The interactive `logs` build picker fetches pipeline details for
-      10 builds and shows none of it.** - Today: `logs.ts:285-289` calls `listBuildHistory(limit 10)`. That
-      method (`client.ts:484-495`) also calls `wfapi/describe` per build, and
-      a stage-node fetch for failed ones. `formatInteractiveBuildLabel`
-      (`logs.ts:938-945`) only displays number, result and building. - Why it matters: 10-20 wasted requests before the picker appears. - Do: add an `enrich: false` option to `listBuildHistory`, or a separate
-      method that runs only the `builds[...]{0,10}` tree query.
-
 - [ ] **P19. Pipeline graph building has quadratic loops.** - Today: `pipeline-logs.ts:223` uses `graph.find` for every added node.
       `isDescendantOf` (`:342-361`) rebuilds a `byId` map for every node
       inside the filter at `:61-69`, and uses `pending.shift()`. - Why it matters: only noticeable on pipelines with hundreds of steps. - Do: build one `Map` at the start and reuse it.

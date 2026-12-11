@@ -21,15 +21,18 @@ use crate::flows::{
 use crate::format::json::{JsonBuild, json_build};
 use crate::format::status::resolve_duration_ms;
 use crate::format::{format_duration, pad_end, truncate_cell};
-use crate::jenkins::client::HistoryWindow;
+use crate::jenkins::changes::{ChangeFilter, resolve_branch, select_changes};
+use crate::jenkins::client::{HistoryDetail, HistoryWindow};
 use crate::jenkins::models::{BuildHistoryPage, BuildStatus};
 use crate::jenkins::normalize::{extract_branch_from_params, to_param_record};
-use crate::output::{emit_json_success, print_line, print_ok};
+use crate::output::{JsonMeta, emit_json_success_with, print_line, print_ok};
 use crate::prompts::{self, PromptOption};
 use crate::session::{OutputMode, Session};
 use crate::targets::{JobTarget, resolve_job_target};
 
 pub const HISTORY_PAGE_SIZE: u64 = 5;
+/// Commits listed per build in `history --json`; `changes` lists more.
+const HISTORY_CHANGE_LIMIT: u64 = 20;
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &HistoryArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "history")?;
@@ -66,16 +69,17 @@ pub async fn run_with(
         non_interactive,
     )
     .await?;
+    let filter = args.filter.filter();
     if !non_interactive {
-        return browse(
-            ctx,
-            session,
-            &target,
-            normalize_page_offset(args.offset),
-            limit,
-        )
-        .await;
+        let page = Page {
+            offset: normalize_page_offset(args.offset),
+            size: limit,
+            stages: !args.no_stages,
+            filter: &filter,
+        };
+        return browse(ctx, session, &target, page).await;
     }
+    let json = session.mode == OutputMode::Json;
     let page = session
         .client
         .list_build_history(
@@ -84,15 +88,43 @@ pub async fn run_with(
                 offset: normalize_page_offset(args.offset),
                 limit,
             },
+            HistoryDetail {
+                stages: !args.no_stages,
+                // Only JSON shows commits; they ride on the one history request.
+                change_limit: (json && !args.no_changes)
+                    .then(|| filter.fetch_limit(HISTORY_CHANGE_LIMIT)),
+            },
         )
         .await?;
-    if session.mode == OutputMode::Json {
-        let builds: Vec<JsonBuild> = page.builds.iter().map(json_build).collect();
-        emit_json_success("history", &builds);
+    if json {
+        let builds: Vec<JsonBuild> = page
+            .builds
+            .iter()
+            .map(|build| history_json_build(build, &filter))
+            .collect();
+        emit_json_success_with(
+            "history",
+            JsonMeta {
+                oldest_retained_build: page.oldest_retained_build,
+                ..JsonMeta::default()
+            },
+            &builds,
+        );
         return Ok(None);
     }
-    render_build_history(&page, &target.job_label);
+    render_build_history(&page, &target.job_label, &filter);
     Ok(None)
+}
+
+fn history_json_build(build: &BuildStatus, filter: &ChangeFilter) -> JsonBuild {
+    let mut json = json_build(build);
+    json.resolved_branch = resolve_branch(build, filter);
+    if let Some(change_sets) = &build.change_sets {
+        let selected = select_changes(change_sets, filter, HISTORY_CHANGE_LIMIT);
+        json.change_sets = Some(selected.change_sets);
+        json.changes_truncated = Some(selected.truncated);
+    }
+    json
 }
 
 const NEXT_PAGE_VALUE: &str = "__jenkins_cli_history_next__";
@@ -104,15 +136,28 @@ const LOGS_VALUE: &str = "__jenkins_cli_history_logs__";
 const INPUTS_VALUE: &str = "__jenkins_cli_history_inputs__";
 const URL_VALUE: &str = "__jenkins_cli_history_url__";
 
+/// What the interactive browser shows, from the command's flags.
+struct Page<'a> {
+    offset: u64,
+    size: u64,
+    stages: bool,
+    filter: &'a ChangeFilter,
+}
+
 /// Pages through the builds until Back or Esc; returns the last build a
 /// rebuild from here started.
 async fn browse(
     ctx: &Context,
     session: &Session,
     target: &JobTarget,
-    mut offset: u64,
-    page_size: u64,
+    page_args: Page<'_>,
 ) -> Result<Option<ActiveBuild>, CliError> {
+    let Page {
+        mut offset,
+        size: page_size,
+        stages,
+        filter,
+    } = page_args;
     let mut latest_active: Option<ActiveBuild> = None;
     loop {
         let page = session
@@ -123,13 +168,17 @@ async fn browse(
                     offset,
                     limit: page_size,
                 },
+                HistoryDetail {
+                    stages,
+                    change_limit: None,
+                },
             )
             .await?;
         if page.builds.is_empty() {
             print_ok(&format!("No builds found for {}.", target.job_label));
             return Ok(latest_active);
         }
-        render_build_history(&page, &target.job_label);
+        render_build_history(&page, &target.job_label, filter);
         let mut options: Vec<PromptOption> = page
             .builds
             .iter()
@@ -322,8 +371,15 @@ async fn rebuild_post_flow(
                     );
                 }
                 MenuAction::History => {
+                    let no_filter = ChangeFilter::default();
+                    let page = Page {
+                        offset: 0,
+                        size: HISTORY_PAGE_SIZE,
+                        stages: true,
+                        filter: &no_filter,
+                    };
                     // Boxed: history can open this menu again.
-                    let nested = Box::pin(browse(ctx, session, target, 0, HISTORY_PAGE_SIZE));
+                    let nested = Box::pin(browse(ctx, session, target, page));
                     if let Some(nested) = nested.await? {
                         active = nested;
                     }
@@ -354,7 +410,7 @@ fn normalize_page_offset(value: f64) -> u64 {
     }
 }
 
-fn render_build_history(page: &BuildHistoryPage, job_label: &str) {
+fn render_build_history(page: &BuildHistoryPage, job_label: &str, filter: &ChangeFilter) {
     if page.builds.is_empty() {
         print_ok(&format!("No builds found for {job_label}."));
         return;
@@ -369,7 +425,7 @@ fn render_build_history(page: &BuildHistoryPage, job_label: &str) {
     print_ok(&format!(
         "Showing builds {start}-{end} for {job_label}{more}."
     ));
-    print_line(&format_history_table(&page.builds));
+    print_line(&format_history_table(&page.builds, filter));
     let details = format_failure_details(&page.builds);
     if !details.is_empty() {
         print_line("");
@@ -387,8 +443,8 @@ fn failed_step(build: &BuildStatus) -> Option<String> {
 }
 
 /// Unlike the shared table, this one keeps trailing spaces and sizes the
-/// separator to the first data row, so the output stays identical to 1.x's.
-fn format_history_table(builds: &[BuildStatus]) -> String {
+/// separator to the first data row, so the layout stays 1.x's.
+fn format_history_table(builds: &[BuildStatus], filter: &ChangeFilter) -> String {
     let mut rows: Vec<Vec<String>> = vec![
         [
             "#",
@@ -411,11 +467,7 @@ fn format_history_table(builds: &[BuildStatus]) -> String {
             format_history_timestamp(build.timestamp_ms),
             format_history_duration(build),
             truncate_cell(
-                build
-                    .branch
-                    .as_deref()
-                    .filter(|branch| !branch.is_empty())
-                    .unwrap_or("-"),
+                &resolve_branch(build, filter).map_or("-".to_string(), |branch| branch.name),
                 18,
             ),
             truncate_cell(&failed_step(build).unwrap_or_else(|| "-".to_string()), 24),
@@ -530,7 +582,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            format_history_table(&builds),
+            format_history_table(&builds, &ChangeFilter::default()),
             "#   Status   Started  Duration  Branch              Failed Step\n\
              ---------------------------------------------------------------\n\
              12  FAILURE  -        1m 1s     -                   Test       \n\

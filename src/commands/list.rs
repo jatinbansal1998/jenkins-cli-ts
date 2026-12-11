@@ -20,7 +20,7 @@ use crate::jobs::fuzzy::{
     MIN_SCORE, job_display_label, job_display_name, rank_jobs, sort_jobs_by_display_name,
 };
 use crate::jobs::load_jobs;
-use crate::output::{emit_json_success_cached_at, print_line, print_ok};
+use crate::output::{JsonMeta, emit_json_success_with, print_line, print_ok};
 use crate::session::{OutputMode, Session};
 use crate::targets::resolve_job_target;
 
@@ -64,7 +64,14 @@ pub async fn run(
                 ..job
             })
             .collect();
-        emit_json_success_cached_at("list", &cache.fetched_at, &data);
+        emit_json_success_with(
+            "list",
+            JsonMeta {
+                cached_at: Some(&cache.fetched_at),
+                ..JsonMeta::default()
+            },
+            &data,
+        );
         return Ok(0);
     }
     if !search.is_empty() && matches.is_empty() {

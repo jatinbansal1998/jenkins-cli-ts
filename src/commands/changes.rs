@@ -9,6 +9,7 @@ use crate::cli::commands::ChangesArgs;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::format::{format_table, truncate_cell};
+use crate::jenkins::changes::{SelectedChanges, select_changes};
 use crate::jenkins::models::{
     BuildCause, BuildCauseType, BuildChange, BuildChangeSet, BuildChangesReport,
 };
@@ -62,10 +63,12 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ChangesArgs) -> Resu
         other => last_build_url(&session, other).await?,
     };
     let include_paths = flag(args.paths, args.no_paths) == Some(true);
+    let filter = args.filter.filter();
     let report = session
         .client
-        .get_build_changes(&build_url, limit, include_paths)
+        .get_build_changes(&build_url, filter.fetch_limit(limit), include_paths)
         .await?;
+    let selected = select_changes(&report.change_sets, &filter, limit);
     if session.mode == OutputMode::Json {
         emit_json_success(
             "changes",
@@ -75,18 +78,18 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ChangesArgs) -> Resu
                     url: report.build_url.clone(),
                 },
                 causes: report.causes.clone(),
-                change_sets: report.change_sets.clone(),
                 pagination: JsonPagination {
-                    limit: report.limit,
-                    returned: report.returned,
-                    total: report.total,
-                    truncated: report.truncated,
+                    limit,
+                    returned: selected.returned,
+                    total: (!selected.truncated).then_some(selected.returned),
+                    truncated: selected.truncated,
                 },
+                change_sets: selected.change_sets,
             },
         );
         return Ok(());
     }
-    write_stdout(&render_changes(&report));
+    write_stdout(&render_changes(&report, &selected, limit));
     Ok(())
 }
 
@@ -120,7 +123,7 @@ fn parse_limit(value: f64) -> Result<u64, CliError> {
     Ok(value as u64)
 }
 
-fn render_changes(report: &BuildChangesReport) -> String {
+fn render_changes(report: &BuildChangesReport, selected: &SelectedChanges, limit: u64) -> String {
     let build = match report.build_number.filter(|number| *number != 0) {
         Some(number) => format!("#{number}"),
         None => report.build_url.clone(),
@@ -138,16 +141,21 @@ fn render_changes(report: &BuildChangesReport) -> String {
         );
     }
     lines.push(String::new());
-    if report.change_sets.is_empty() {
-        lines.push("No changes in this build.".to_string());
-    } else {
-        let count = if report.truncated {
-            format!("first {}", report.returned)
+    if selected.change_sets.is_empty() {
+        let listed = report.change_sets.iter().any(|set| !set.changes.is_empty());
+        lines.push(if listed {
+            "No changes match the filters.".to_string()
         } else {
-            report.returned.to_string()
+            "No changes in this build.".to_string()
+        });
+    } else {
+        let count = if selected.truncated {
+            format!("first {}", selected.returned)
+        } else {
+            selected.returned.to_string()
         };
         lines.push(format!("Changes ({count}):"));
-        for (index, change_set) in report.change_sets.iter().enumerate() {
+        for (index, change_set) in selected.change_sets.iter().enumerate() {
             if index > 0 {
                 lines.push(String::new());
             }
@@ -163,12 +171,13 @@ fn render_changes(report: &BuildChangesReport) -> String {
             render_affected_paths(&mut lines, &change_set.changes);
         }
     }
-    if report.truncated {
+    if selected.truncated {
         lines.push(String::new());
-        lines.push(format!(
-            "More changes exist; showing the first {}. Raise --limit to see more.",
-            report.limit
-        ));
+        lines.push(if selected.returned == 0 {
+            format!("More changes exist than the {limit} searched. Raise --limit to search more.")
+        } else {
+            format!("More changes exist; showing the first {limit}. Raise --limit to see more.")
+        });
     }
     format!("{}\n", lines.join("\n"))
 }

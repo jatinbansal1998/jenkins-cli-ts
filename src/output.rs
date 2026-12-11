@@ -132,9 +132,23 @@ pub fn print_cli_error(error: &CliError) {
 struct JsonSuccess<'a, T: Serialize> {
     ok: bool,
     command: &'a str,
-    #[serde(rename = "cachedAt", skip_serializing_if = "Option::is_none")]
-    cached_at: Option<&'a str>,
+    #[serde(flatten)]
+    meta: JsonMeta<'a>,
     data: &'a T,
+}
+
+/// Envelope fields beside `data`, for what describes the whole result.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JsonMeta<'a> {
+    /// When cached job data was fetched from Jenkins: it can be hours old,
+    /// and callers must be able to tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_at: Option<&'a str>,
+    /// The oldest build Jenkins still keeps, so a short history reads as
+    /// discarded builds rather than as nothing having run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oldest_retained_build: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -226,7 +240,7 @@ pub fn json_success_line<T: Serialize>(command: &str, data: &T) -> String {
     to_json_line(&JsonSuccess {
         ok: true,
         command,
-        cached_at: None,
+        meta: JsonMeta::default(),
         data,
     })
 }
@@ -247,13 +261,12 @@ pub fn emit_json_success<T: Serialize>(command: &str, data: &T) {
     write_stdout_always(&json_success_line(command, data));
 }
 
-/// The success line plus `cachedAt`, when `data` was fetched from Jenkins:
-/// cached job data can be hours old, and callers must be able to tell.
-pub fn emit_json_success_cached_at<T: Serialize>(command: &str, cached_at: &str, data: &T) {
+/// The success line with envelope fields beside `data`.
+pub fn emit_json_success_with<T: Serialize>(command: &str, meta: JsonMeta, data: &T) {
     write_stdout_always(&to_json_line(&JsonSuccess {
         ok: true,
         command,
-        cached_at: Some(cached_at),
+        meta,
         data,
     }));
 }

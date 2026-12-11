@@ -12,6 +12,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use indexmap::IndexMap;
 use reqwest::{Method, StatusCode};
 
+use super::changes::link_previous_revisions;
 use super::http::{
     Http, PostRequest, PostSubmission, Redirects, SendRequest, WriteKind, error_chain, header_text,
     is_gateway_error, is_html_body, is_jenkins_unavailable, join_url, login_redirect_error,
@@ -80,6 +81,37 @@ pub struct JenkinsClient {
 pub struct HistoryWindow {
     pub offset: u64,
     pub limit: u64,
+}
+
+/// What `list_build_history` fetches besides the builds themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryDetail {
+    /// Stages and the failed step: one `wfapi` request per build, plus one
+    /// per failed build.
+    pub stages: bool,
+    /// Commits per build, at most this many per change set (plus one, to
+    /// tell a truncated set); added to the one history request.
+    pub change_limit: Option<u64>,
+}
+
+/// `changeSet` (freestyle) and `changeSets` (Pipeline), as `tree=` fields.
+fn change_set_tree(limit: u64, include_paths: bool) -> String {
+    let mut item_fields = vec![
+        "commitId".to_string(),
+        "id".to_string(),
+        "revision".to_string(),
+        "author[fullName]".to_string(),
+        "timestamp".to_string(),
+        "msg".to_string(),
+        "comment".to_string(),
+    ];
+    if include_paths {
+        // Bounded with one lookahead so a huge commit cannot pull an
+        // unbounded path graph; the extra entry drives the truncation flag.
+        item_fields.push(format!("affectedPaths{{0,{}}}", MAX_CHANGE_PATHS + 1));
+    }
+    let set_fields = format!("kind,items[{}]{{0,{}}}", item_fields.join(","), limit + 1);
+    format!("changeSet[{set_fields}],changeSets[{set_fields}]")
 }
 
 pub enum CreateItemSource {
@@ -323,6 +355,7 @@ impl JenkinsClient {
             stages: pipeline.and_then(|p| p.stages),
             triggered_by: metadata.triggered_by,
             failure: None,
+            change_sets: None,
         })
     }
 
@@ -558,6 +591,7 @@ impl JenkinsClient {
             triggered_by: metadata.triggered_by,
             disabled: None,
             failure: None,
+            change_sets: None,
         })
     }
 
@@ -573,18 +607,23 @@ impl JenkinsClient {
         &self,
         job_url: &str,
         window: HistoryWindow,
+        detail: HistoryDetail,
     ) -> Result<BuildHistoryPage, CliError> {
         let limit = if window.limit > 0 { window.limit } else { 5 };
         let offset = window.offset;
         // Jenkins ranges use an exclusive end; one lookahead build drives
-        // `has_next`. `lastBuild` is unaffected by the range and detects
-        // whether the controller honoured it.
+        // `has_next` and is what the last build on the page is compared
+        // with. `lastBuild` is unaffected by the range and detects whether
+        // the controller honoured it.
         let range_end = offset + limit + 1;
+        let mut build_fields = build_history_fields();
+        if let Some(change_limit) = detail.change_limit {
+            build_fields = format!("{build_fields},{}", change_set_tree(change_limit, false));
+        }
         let url = join_url(
             job_url,
             &format!(
-                "api/json?tree=builds[{}]{{{offset},{range_end}}},lastBuild[number]",
-                build_history_fields()
+                "api/json?tree=builds[{build_fields}]{{{offset},{range_end}}},lastBuild[number],firstBuild[number]"
             ),
         );
         let payload: ApiBuildsResponse = self.http.get_json(&url, "list build history").await?;
@@ -605,29 +644,39 @@ impl JenkinsClient {
         };
         // Window and lookahead are split before normalizing: a malformed
         // entry dropped by the filter must not hide the next page.
-        let page: Vec<BuildStatus> = windowed
+        let normalize = |build: &ApiBuild| normalize_history_entry(build, job_url);
+        let mut page: Vec<BuildStatus> = windowed
             .iter()
             .take(limit as usize)
-            .filter_map(|build| normalize_history_entry(build, job_url))
+            .filter_map(normalize)
             .collect();
-        let builds: Vec<BuildStatus> = stream::iter(page)
-            .map(|mut entry| async move {
-                let url = entry.build_url.clone().unwrap_or_default();
-                if let Some(pipeline) = self.get_pipeline_info(&url, true).await? {
-                    if pipeline.stages.is_some() {
-                        entry.stages = pipeline.stages;
+        let shown = page.len();
+        page.extend(windowed.get(limit as usize).and_then(normalize));
+        link_previous_revisions(&mut page);
+        page.truncate(shown);
+        let builds: Vec<BuildStatus> = if detail.stages {
+            stream::iter(page)
+                .map(|mut entry| async move {
+                    let url = entry.build_url.clone().unwrap_or_default();
+                    if let Some(pipeline) = self.get_pipeline_info(&url, true).await? {
+                        if pipeline.stages.is_some() {
+                            entry.stages = pipeline.stages;
+                        }
+                        if pipeline.failure.is_some() {
+                            entry.failure = pipeline.failure;
+                        }
                     }
-                    if pipeline.failure.is_some() {
-                        entry.failure = pipeline.failure;
-                    }
-                }
-                Ok::<BuildStatus, CliError>(entry)
-            })
-            .buffered(JENKINS_READ_LIMIT)
-            .try_collect()
-            .await?;
+                    Ok::<BuildStatus, CliError>(entry)
+                })
+                .buffered(JENKINS_READ_LIMIT)
+                .try_collect()
+                .await?
+        } else {
+            page
+        };
         Ok(BuildHistoryPage {
             builds,
+            oldest_retained_build: payload.first_build.and_then(|b| b.number),
             offset,
             limit,
             has_next: windowed.len() as u64 > limit,
@@ -685,28 +734,11 @@ impl JenkinsClient {
         limit: u64,
         include_paths: bool,
     ) -> Result<BuildChangesReport, CliError> {
-        let mut item_fields = vec![
-            "commitId".to_string(),
-            "id".to_string(),
-            "revision".to_string(),
-            "author[fullName]".to_string(),
-            "timestamp".to_string(),
-            "msg".to_string(),
-            "comment".to_string(),
-        ];
-        if include_paths {
-            // Bounded with one lookahead so a huge commit cannot pull an
-            // unbounded path graph; the extra entry drives the truncation flag.
-            item_fields.push(format!("affectedPaths{{0,{}}}", MAX_CHANGE_PATHS + 1));
-        }
-        let set_fields = format!("kind,items[{}]{{0,{}}}", item_fields.join(","), limit + 1);
-        let action_fields = format!(
-            "_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls,causes[{CAUSE_FIELDS}]"
-        );
         let url = join_url(
             build_url,
             &format!(
-                "api/json?tree=number,actions[{action_fields}],changeSet[{set_fields}],changeSets[{set_fields}]"
+                "api/json?tree=number,actions[_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls,causes[{CAUSE_FIELDS}]],{}",
+                change_set_tree(limit, include_paths)
             ),
         );
         let context = "fetch build changes";
@@ -724,12 +756,7 @@ impl JenkinsClient {
             invalid_json(context).caused_by_detail(format!("serde_json::Error: {error}"))
         })?;
         let payload = parse_build_changes(&body)?;
-        Ok(normalize_build_changes(
-            &payload,
-            build_url,
-            limit,
-            include_paths,
-        ))
+        Ok(normalize_build_changes(&payload, build_url, include_paths))
     }
 
     pub async fn list_artifacts(&self, build_url: &str) -> Result<BuildArtifacts, CliError> {

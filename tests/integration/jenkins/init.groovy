@@ -360,6 +360,33 @@ node {
 """, true))
 revisionsJob.save()
 
+// Two checkouts, the service's ref chosen by a parameter whose name does not
+// say "branch"; any ref but main ends UNSTABLE.
+def releaseInfraRepository = new File(runtimeDir, "release-infra.git").getAbsolutePath()
+def releaseServiceRepository = new File(runtimeDir, "release-service.git").getAbsolutePath()
+def releaseHistoryJob = jenkins.createProject(WorkflowJob.class, "cli-release-history")
+releaseHistoryJob.addProperty(new ParametersDefinitionProperty(
+  new StringParameterDefinition("SERVICE_REF", "main", "Service ref to deploy")
+))
+releaseHistoryJob.setDefinition(new CpsFlowDefinition("""
+node {
+  stage('Checkout') {
+    dir('release-infra') {
+      git branch: 'main', url: '${releaseInfraRepository}'
+    }
+    dir('release-service') {
+      git branch: params.SERVICE_REF, url: '${releaseServiceRepository}'
+    }
+  }
+  stage('Report') {
+    if (params.SERVICE_REF != 'main') {
+      unstable('synthetic plan drift')
+    }
+  }
+}
+""", true))
+releaseHistoryJob.save()
+
 def disabledPipelineJob = jenkins.createProject(WorkflowJob.class, "cli-pipeline-disabled")
 disabledPipelineJob.setDefinition(new CpsFlowDefinition('''
 node {

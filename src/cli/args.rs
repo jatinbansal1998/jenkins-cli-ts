@@ -12,6 +12,7 @@
 
 use clap::Args;
 
+use crate::jenkins::changes::ChangeFilter;
 use crate::secret::Secret;
 
 /// `Some(true)` for `--x`, `Some(false)` for `--no-x`, `None` for neither.
@@ -222,6 +223,36 @@ pub struct BuildArg {
 pub struct BuildUrlArg {
     #[arg(long, alias = "buildUrl", help = "Full Jenkins build URL")]
     pub build_url: Option<String>,
+}
+
+/// Commit filters for `changes` and `history --json`.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct ChangeFilterArgs {
+    #[arg(long, num_args = 1.., action = clap::ArgAction::Append, help = "Keep commits from repos whose name or remote URL contains this (repeatable)")]
+    pub repo: Vec<String>,
+    #[arg(long, num_args = 1.., action = clap::ArgAction::Append, help = "Drop commits from repos whose name or remote URL contains this (repeatable)")]
+    pub exclude_repo: Vec<String>,
+    #[arg(long, num_args = 1.., action = clap::ArgAction::Append, help = "Keep commits whose author contains this (repeatable)")]
+    pub author: Vec<String>,
+    #[arg(long, num_args = 1.., action = clap::ArgAction::Append, help = "Drop commits whose author contains this (repeatable)")]
+    pub exclude_author: Vec<String>,
+    #[arg(long, num_args = 1.., action = clap::ArgAction::Append, help = "Keep commits whose message contains this (repeatable)")]
+    pub message: Vec<String>,
+    #[arg(long, num_args = 1.., action = clap::ArgAction::Append, help = "Drop commits whose message contains this (repeatable)")]
+    pub exclude_message: Vec<String>,
+}
+
+impl ChangeFilterArgs {
+    pub fn filter(&self) -> ChangeFilter {
+        ChangeFilter {
+            repo: self.repo.clone(),
+            exclude_repo: self.exclude_repo.clone(),
+            author: self.author.clone(),
+            exclude_author: self.exclude_author.clone(),
+            message: self.message.clone(),
+            exclude_message: self.exclude_message.clone(),
+        }
+    }
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]

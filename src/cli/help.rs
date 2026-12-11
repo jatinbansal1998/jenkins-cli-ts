@@ -23,11 +23,29 @@ pub struct HelpContext {
 }
 
 pub const BUILD_METADATA_HELP: &str = "JSON build metadata (status, history, wait):
-  branch       Configured branch parameter value (an input, not
-               checkout evidence)
-  revisions[]  Git-plugin checkout evidence: repo, remote URL(s),
-               branch, SHA. Duplicate checkouts are merged; omitted
-               when the build's metadata could not be fetched.";
+  branch          Configured branch parameter value (an input, not
+                  checkout evidence)
+  resolvedBranch  {name, source}: branch (source \"parameter\"), else
+                  the branch all checkouts agree on (\"revision\");
+                  in history, --repo picks the checkout
+  revisions[]     Git-plugin checkout evidence: repo, remote URL(s),
+                  branch, SHA. Duplicate checkouts are merged; omitted
+                  when the build's metadata could not be fetched.
+                  History adds previousSha (the same repo in the next
+                  older build) and changesSincePrevious: unchanged;
+                  listed (Jenkins listed exactly the new commits;
+                  filters and the cap can still trim changeSets); or
+                  unlisted (Jenkins' list misses some, as after a
+                  branch switch: compare previousSha..sha on the git
+                  host)
+
+History only:
+  changeSets[]    Commits per checkout, oldest first, at most 20 per
+                  build (changesTruncated: `changes --build N --limit`
+                  shows more); --no-changes skips them
+  failure         Worst stage and failed step; the reason is often
+                  only in `logs --stage <name>`
+  oldestRetainedBuild  Beside data: older builds were discarded";
 
 pub const REPLAY_HELP: &str = "Replay is the Replay button on a Jenkins build page. Edit the script locally and run it without committing:
   $0 replay --job api --build 25 --print-script > Jenkinsfile
