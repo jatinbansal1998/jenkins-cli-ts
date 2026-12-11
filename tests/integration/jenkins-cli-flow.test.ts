@@ -30,6 +30,11 @@ import {
 } from "./jenkins-rest";
 
 const FREESTYLE_CONFIG = "<project><builders/></project>";
+/** A job whose branch parameter is not named BRANCH, the CLI's default. */
+const GIT_REF_JOB_CONFIG =
+  "<project><properties><hudson.model.ParametersDefinitionProperty><parameterDefinitions><hudson.model.StringParameterDefinition><name>GIT_REF</name><defaultValue>main</defaultValue></hudson.model.StringParameterDefinition></parameterDefinitions></hudson.model.ParametersDefinitionProperty></properties><builders/></project>";
+/** A bracketed Timestamper stamp at the start of a log line. */
+const LINE_TIMESTAMP = /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\] /;
 
 /** Triggers through `path` and waits until the build runs; its URL. */
 async function startedBuildAt(path: string): Promise<string> {
@@ -57,6 +62,20 @@ async function finishedPipelineBuild(): Promise<string> {
   );
   expect(await finishedResult(buildUrl)).toBe("SUCCESS");
   return buildUrl;
+}
+
+/** The parameters Jenkins recorded on a build, by name. */
+async function buildParameters(
+  buildUrl: string,
+): Promise<Record<string, string>> {
+  const build = await jenkinsJson<{
+    actions: Array<{ parameters?: Array<{ name: string; value: string }> }>;
+  }>(`${buildUrl}api/json?tree=actions[parameters[name,value]]`);
+  return Object.fromEntries(
+    build.actions
+      .flatMap((action) => action.parameters ?? [])
+      .map((parameter) => [parameter.name, parameter.value]),
+  );
 }
 
 function pipelineConfig(script: string): string {
@@ -323,5 +342,172 @@ stage('Test') {
       expect(values).toContain("message=flow-rerun\n");
       expect(values).toContain(`secret-length=${"default-secret".length}\n`);
     });
+  }, 120_000);
+
+  test("list --search keeps only matching jobs, folder jobs included", async () => {
+    await withCliHome(async (home) => {
+      type Listed = {
+        ok: boolean;
+        command: string;
+        data: Array<Record<string, unknown>>;
+      };
+      const nested = parseJson<Listed>(
+        await runCli(home, ["list", "--search", "nested smoke", "--json"]),
+      );
+      expect(nested.ok).toBe(true);
+      expect(nested.command).toBe("list");
+      expect(nested.data[0]).toEqual(
+        expect.objectContaining({
+          name: "nested smoke",
+          fullName: "team/nested smoke",
+          url: `${jenkinsUrl}/job/team/job/nested%20smoke/`,
+        }),
+      );
+      for (const job of nested.data) {
+        expect(
+          Object.keys(job).filter(
+            (key) =>
+              !["name", "fullName", "url", "disabled", "lastBuild"].includes(
+                key,
+              ),
+          ),
+        ).toEqual([]);
+      }
+      expect(nested.data.map((job) => job.name)).not.toContain("cli-no-params");
+
+      const candidates = (
+        await runCli(home, ["list", "--search", "cli-candidate"])
+      ).stdout;
+      expect(candidates).toContain("team/cli-candidate-api");
+      expect(candidates).toContain("team/cli-candidate-web");
+      expect(candidates).not.toContain("cli-no-params");
+
+      const missing = "zz-flow-no-such-job";
+      expect((await runCli(home, ["list", "--search", missing])).stdout).toBe(
+        `OK: No jobs match "${missing}".\n`,
+      );
+      expect(
+        parseJson<Listed>(
+          await runCli(home, ["list", "--search", missing, "--json"]),
+        ).data,
+      ).toEqual([]);
+    });
+  }, 60_000);
+
+  test("logs keeps Timestamper stamps unless --no-timestamps", async () => {
+    const buildUrl = await finishedBuild("cli-timestamped-logs");
+    await withCliHome(async (home) => {
+      const logs = async (args: string[]) =>
+        splitLogLines(
+          (
+            await runCli(home, [
+              "logs",
+              "--build-url",
+              buildUrl,
+              "--no-follow",
+              ...args,
+            ])
+          ).stdout,
+        ).map((line) => line.trimEnd());
+      const stamped = await logs(["--timestamps"]);
+      expect(
+        stamped.find((line) => line.endsWith("timestamped-log-old")),
+      ).toMatch(LINE_TIMESTAMP);
+      expect(await logs([])).toEqual(stamped);
+
+      const stripped = await logs(["--no-timestamps"]);
+      expect(stripped).toContain("timestamped-log-old");
+      expect(stripped.filter((line) => LINE_TIMESTAMP.test(line))).toEqual([]);
+    });
+  }, 120_000);
+
+  test("build --branch-param puts --branch in the named parameter", async () => {
+    const job = "cli-flow-branch-param";
+    await createItem(job, GIT_REF_JOB_CONFIG);
+    try {
+      await withCliHome(async (home) => {
+        const build = parseJson<{
+          data: { result: string; buildUrl: string };
+        }>(
+          await runCli(home, [
+            "build",
+            "--job-url",
+            `${jenkinsUrl}/job/${job}/`,
+            "--branch",
+            "feature/flow-build",
+            "--branch-param",
+            "GIT_REF",
+            "--watch",
+            "--json",
+          ]),
+        );
+        expect(build.data.result).toBe("SUCCESS");
+        expect(await buildParameters(build.data.buildUrl)).toEqual({
+          GIT_REF: "feature/flow-build",
+        });
+      });
+    } finally {
+      await deleteItem(job);
+    }
+  }, 120_000);
+
+  test("auth login --branch-param sets the parameter later builds fill", async () => {
+    const job = "cli-flow-login-branch-param";
+    await createItem(job, GIT_REF_JOB_CONFIG);
+    try {
+      await withCliHome(async (home) => {
+        // Only the profile may supply credentials and the parameter name.
+        const profileOnly = {
+          JENKINS_URL: undefined,
+          JENKINS_USER: undefined,
+          JENKINS_API_TOKEN: undefined,
+          JENKINS_BRANCH_PARAM: undefined,
+          TS_KEYRING_BACKEND: "null",
+        };
+        // `auth login` reads the token only from --token or a prompt.
+        await runCli(
+          home,
+          [
+            "auth",
+            "login",
+            "--profile",
+            "flow",
+            "--url",
+            jenkinsUrl!,
+            "--user",
+            process.env.JENKINS_INTEGRATION_USER!,
+            "--token",
+            process.env.JENKINS_INTEGRATION_TOKEN!,
+            "--branch-param",
+            "GIT_REF",
+            "--no-keychain",
+          ],
+          profileOnly,
+        );
+        const build = parseJson<{
+          data: { result: string; buildUrl: string };
+        }>(
+          await runCli(
+            home,
+            [
+              "build",
+              "--job-url",
+              `${jenkinsUrl}/job/${job}/`,
+              "--branch",
+              "feature/flow-login",
+              "--watch",
+              "--json",
+            ],
+            profileOnly,
+          ),
+        );
+        expect(build.data.result).toBe("SUCCESS");
+        expect(await buildParameters(build.data.buildUrl)).toEqual({
+          GIT_REF: "feature/flow-login",
+        });
+      });
+    } finally {
+      await deleteItem(job);
+    }
   }, 120_000);
 });
