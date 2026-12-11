@@ -1,4 +1,4 @@
-# Jenkins CLI
+# Jenkins CLI: the agent-ready Jenkins command line
 
 [![CI](https://github.com/jatinbansal1998/jenkins-cli/actions/workflows/post-merge.yml/badge.svg?branch=main)](https://github.com/jatinbansal1998/jenkins-cli/actions/workflows/post-merge.yml?query=branch%3Amain)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/jatinbansal1998/jenkins-cli)
@@ -8,11 +8,41 @@
 [![built with Rust](https://img.shields.io/badge/built%20with-Rust-000000?logo=rust)](https://www.rust-lang.org)
 [![License: MIT](https://img.shields.io/github/license/jatinbansal1998/jenkins-cli?color=green)](LICENSE)
 
-Build jobs, stream logs, inspect results, and manage multiple Jenkins profiles
-from your terminal. Interactive job search and menus for daily use; JSON output
-for scripts and agents. Ships as a single native executable. No Java or other runtime required.
+A Jenkins CLI built for AI coding agents (Claude Code, Codex, Cursor) and the
+people who use them. Trigger builds, stream logs, find the failing stage, and
+manage multiple Jenkins profiles from your terminal. Interactive job search and
+menus for daily use; JSON output for scripts and agents. Ships as a single
+native executable. No Java or other runtime required.
 
 ![Jenkins CLI demo](docs/media/jenkins-cli-demo.gif)
+
+## Built for agents
+
+- **Stable JSON contract.** Every command takes `--json` and returns one
+  document: `ok`, `command` and `data`, or `ok: false` and `error`. Logs stream
+  as `--jsonl`.
+- **Errors an agent can act on.** Each error has a typed `code`, `hints` with
+  the next step, and the candidate jobs when a name is ambiguous. Exit codes
+  are grouped by kind: `3` auth, `4` not found, `6` Jenkins unreachable.
+- **Never hangs on a prompt.** With no terminal attached, every command runs
+  non-interactive.
+- **Self-describing.** `jenkins-cli help --json` lists every command and flag.
+- **Fewer calls, fewer tokens.** One `history --json` call returns each build's
+  result, stages, failed stage and commits. `logs --failed` prints only the
+  failing stage, and Jenkins' hidden console markup is stripped.
+- **Safe to hand over.** A build trigger is never retried, so a lost response
+  can't start a second build. Protected profiles refuse writes. Tokens stay in
+  the OS keychain.
+- **Fast.** 0.55 ms startup and under 10 MiB of memory, so an agent can call it
+  hundreds of times per session. See [Performance](#performance).
+
+Teach your agent to use it with the bundled [skill](skills/jenkins-cli/SKILL.md):
+
+```bash
+npx skills add jatinbansal1998/jenkins-cli
+```
+
+Details are in [Scripts and agents](#scripts-and-agents).
 
 ## Install
 
@@ -309,6 +339,27 @@ when it skips the interactive job menu (with `--non-interactive`, `--quiet`,
 
 The full list of error codes and their exit codes is in
 [`src/error.rs`](src/error.rs) (`ErrorCode::exit_code`).
+
+## Performance
+
+`v2.0.0-rc.4` (Rust) against `v1.1.1`, the last TypeScript release. Medians of
+30 runs on a 4 vCPU AMD EPYC Linux VM against a local Jenkins 2.568.1, warm job
+cache, output to `/dev/null`. Wall time from `hyperfine -N --warmup 3`, CPU
+time (user + sys) from `wait4()`, peak memory from `/usr/bin/time -v`.
+
+| Command                            | Wall time, TS → Rust  | CPU time, TS → Rust   | Peak memory, TS → Rust |
+| ---------------------------------- | --------------------- | --------------------- | ---------------------- |
+| `--version` (startup)              | 14.0 → 0.55 ms (26×)  | 15.1 → 0.48 ms (31×)  | 45.7 → 4.9 MiB         |
+| `--help`                           | 57.2 → 1.79 ms (32×)  | 101.1 → 1.63 ms (62×) | 87.6 → 6.1 MiB         |
+| `list --json` (cached, no network) | 24.8 → 2.20 ms (11×)  | 33.5 → 2.14 ms (16×)  | 62.2 → 8.2 MiB         |
+| `status --job … --json`            | 36.3 → 5.84 ms (6.2×) | 48.7 → 3.25 ms (15×)  | 79.8 → 8.6 MiB         |
+| `history --job … --json`           | 38.2 → 7.63 ms (5.0×) | 53.1 → 3.56 ms (15×)  | 78.6 → 8.6 MiB         |
+| `logs --tail 200` (4.9 MB console) | 70.3 → 48.6 ms (1.4×) | 75.9 → 4.25 ms (18×)  | 84.3 → 9.6 MiB         |
+| `auth status --json`               | 25.5 → 2.85 ms (8.9×) | 37.0 → 2.43 ms (15×)  | 67.3 → 8.5 MiB         |
+
+The linux-x64 binary is 12.0 MB (was 120.3 MB) and its gzip tarball 5.0 MB
+(was 56.5 MB). Commands that call Jenkins gain less wall time because most of
+it is spent waiting on the controller: `logs` takes 49 ms but only 4 ms of CPU.
 
 ## Diagnostics and privacy
 
