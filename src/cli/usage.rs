@@ -1,5 +1,5 @@
-//! Turns a clap parse error into the yargs message the TS CLI printed, so
-//! scripts matching on `Unknown argument: x` keep working.
+//! Turns a clap parse error into the yargs message 1.x printed, so scripts
+//! matching on `Unknown argument: x` keep working.
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 

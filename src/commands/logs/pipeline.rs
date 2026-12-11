@@ -1,5 +1,5 @@
 //! Finds the Pipeline node logs `logs --stage`, `--stage-id` and `--failed`
-//! read. Ported from `src/pipeline-logs.ts`.
+//! read.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -420,7 +420,7 @@ fn add_node_recursively(
     }
 }
 
-/// Node id to graph index; a later duplicate wins, as with a JS `Map`.
+/// Node id to graph index; a later duplicate wins, as it did in 1.x.
 fn index_by_id(graph: &[GraphNode]) -> HashMap<String, usize> {
     graph
         .iter()

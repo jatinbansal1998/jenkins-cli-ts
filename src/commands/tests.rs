@@ -1,5 +1,5 @@
 //! `tests`: a completed build's JUnit summary and, with `--failed`, its
-//! failing cases. Ported from `src/commands/tests.ts`.
+//! failing cases.
 
 use serde::Serialize;
 

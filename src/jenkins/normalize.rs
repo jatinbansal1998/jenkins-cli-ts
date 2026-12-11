@@ -1,6 +1,5 @@
-//! Turns Jenkins wire data into the CLI's models. Ported from the module
-//! functions at the bottom of `src/jenkins/client.ts`, `src/job-parameters.ts`
-//! (definitions and branch detection) and `src/pipeline-inputs.ts`.
+//! Turns Jenkins wire data into the CLI's models, including job parameter
+//! definitions, branch detection and Pipeline inputs.
 
 use std::sync::LazyLock;
 
@@ -384,7 +383,7 @@ fn normalize_change_item(item: &ApiChangeItem, include_paths: bool) -> BuildChan
 }
 
 /// Parses `api/json` change data strictly: a change set or item of the wrong
-/// shape is `CHANGES_MALFORMED`, as in TS.
+/// shape is `CHANGES_MALFORMED`.
 pub fn parse_build_changes(body: &[u8]) -> Result<ApiBuildChangesResponse, CliError> {
     serde_json::from_slice::<ApiBuildChangesResponse>(body).map_err(|_| malformed_changes())
 }

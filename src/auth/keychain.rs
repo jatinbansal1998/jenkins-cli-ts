@@ -1,5 +1,5 @@
 //! OS secure storage for Jenkins API tokens, compatible with what released 1.x
-//! binaries (cross-keychain) wrote. Ported from `src/secure-store.ts`.
+//! binaries (cross-keychain) wrote.
 //!
 //! - macOS: every call runs `/usr/bin/security`. Items 1.x created trust that
 //!   tool, so reading them through it never shows an access dialog; a Rust

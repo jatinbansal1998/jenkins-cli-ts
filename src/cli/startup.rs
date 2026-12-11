@@ -1,4 +1,4 @@
-//! The flags read before the full parse, as `src/index.ts` reads them with
+//! The flags read before the full parse, as 1.x read them with
 //! yargs-parser: they pick the error format (`--json`/`--jsonl`) and the help
 //! shortcuts even when the full parse later rejects the arguments.
 

@@ -1,7 +1,6 @@
-//! Job name matching, ported from the ranking half of `src/jobs.ts` and
-//! `src/config/fuzzy.ts`. Every query token must hit a token of the job's
-//! name (exactly, as a prefix, or one typo away); then whole-name matches
-//! outrank substring matches, which outrank token overlap.
+//! Job name matching. Every query token must hit a token of the job's name
+//! (exactly, as a prefix, or one typo away); then whole-name matches outrank
+//! substring matches, which outrank token overlap.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;

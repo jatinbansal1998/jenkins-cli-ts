@@ -1,7 +1,7 @@
 //! A port of the text layout yargs uses for `--help`: cliui 9 (columns,
 //! padding, right-aligned hints drawn inline) and wrap-ansi 9 in hard-wrap
 //! mode. `help --json` embeds this text, and scripts and agents compare it to
-//! the TS CLI's, so the algorithm is copied rather than approximated.
+//! 1.x's, so the algorithm is copied rather than approximated.
 //! Help text carries no ANSI codes, so the escape handling is left out.
 
 use console::measure_text_width;
@@ -316,8 +316,9 @@ fn wrap_line(text: &str, columns: i64) -> String {
         let length = width_of(word);
         if length > columns {
             let remaining = columns - row_length;
-            // JS division: a narrow column (cliui passes 0 on an 8-column
-            // terminal) gives Infinity or NaN here instead of a panic.
+            // Float division, as cliui does it: a narrow column (cliui passes 0
+            // on an 8-column terminal) gives Infinity or NaN here instead of a
+            // panic.
             let breaks_this_line = 1.0 + js_floor_div(length - remaining - 1, columns);
             let breaks_next_line = js_floor_div(length - 1, columns);
             if breaks_next_line < breaks_this_line {

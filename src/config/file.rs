@@ -1,5 +1,5 @@
-//! `jenkins-cli-config.json`: the v2 profile schema, every legacy key the TS
-//! CLI still reads, and the flat-file migration. Ported from `src/config.ts`.
+//! `jenkins-cli-config.json`: the v2 profile schema, every legacy key 1.x
+//! still read, and the flat-file migration.
 
 use std::fs;
 use std::io::Write;
@@ -27,7 +27,7 @@ pub enum TokenStorage {
     Keychain,
 }
 
-/// One credential profile. Field order is the order the TS CLI writes.
+/// One credential profile. Field order is the order 1.x wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileConfig {
@@ -148,8 +148,8 @@ pub fn read_auth_config(config_file: &Path) -> Result<Option<JenkinsConfig>, Cli
             config.profiles.insert(name, profile);
         }
     }
-    // TS adds these to a JS object, so a recovered "2" still lists before a
-    // complete "b" and becomes the fallback default.
+    // In 1.x's key order (see `js_key_rank`), so a recovered "2" still lists
+    // before a complete "b" and becomes the fallback default.
     config
         .profiles
         .sort_by_cached_key(|name, _| js_key_rank(name));
@@ -169,7 +169,7 @@ fn parse_incomplete_auth_profile(raw: &Value) -> Option<ProfileConfig> {
     };
     let jenkins_url = pick_string(record, &["jenkinsUrl", "JENKINS_URL"])?;
     let jenkins_user = pick_string(record, &["jenkinsUser", "accountName", "JENKINS_USER"])?;
-    // The first key holding a string wins even when blank, as in TS.
+    // The first key holding a string wins even when blank, as 1.x read it.
     let token = ["jenkinsApiToken", "apiToken", "JENKINS_API_TOKEN"]
         .iter()
         .find_map(|key| record.get(*key).and_then(Value::as_str))
@@ -193,8 +193,8 @@ fn parse_incomplete_auth_profile(raw: &Value) -> Option<ProfileConfig> {
     })
 }
 
-/// Rewrites a legacy flat file in the v2 format. Best effort, as in TS: a
-/// failed write keeps using the parsed legacy data.
+/// Rewrites a legacy flat file in the v2 format. Best effort: a failed write
+/// keeps using the parsed legacy data.
 pub fn migrate_legacy_config_if_needed(
     loaded: Option<LoadedConfig>,
     config_dir: &Path,
@@ -257,7 +257,7 @@ fn parse_config_contents(contents: &str, config_file: &Path) -> Result<LoadedCon
         version: CONFIG_VERSION,
         profiles,
         default_profile: None,
-        // JS `??`: a null `debug` falls through to the legacy key.
+        // A null `debug` falls through to the legacy key, as 1.x read it.
         debug: boolean_flag_value(
             record
                 .get("debug")
@@ -318,8 +318,8 @@ fn parse_profiles(
 }
 
 /// A JS object lists integer-like keys ("2", "10") first, ascending, then the
-/// rest in insertion order. TS reads and builds the profiles as objects, so
-/// this order decides which profile is first, and so the default. Both sorts
+/// rest in insertion order. 1.x kept the profiles in such objects, so this
+/// order decides which profile is first, and so the default. Both sorts
 /// that use it are stable, which keeps the insertion order of the rest.
 fn js_key_rank(key: &str) -> (bool, u32) {
     // An array index: the canonical decimal form of a u32 below 2^32 - 1.
@@ -339,7 +339,7 @@ fn first_boolean(record: &Map<String, Value>, keys: &[&str]) -> Option<bool> {
         .find_map(|key| record.get(*key).and_then(Value::as_bool))
 }
 
-/// A finite number at least `min`, floored, as `intAtLeast` in TS.
+/// A finite number at least `min`, floored.
 fn int_at_least(value: Option<&Value>, min: u64) -> Option<u64> {
     let number = value?.as_f64()?;
     if number.is_finite() && number >= min as f64 {

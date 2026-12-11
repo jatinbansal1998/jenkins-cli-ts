@@ -1,6 +1,6 @@
-//! `build`: trigger a job, optionally watching it to the end. Ported from
-//! `src/commands/build.ts`: interactively, the job picker, branch and
-//! parameter prompts, the watch question and the follow-up menu.
+//! `build`: trigger a job, optionally watching it to the end; interactively,
+//! the job picker, branch and parameter prompts, the watch question and the
+//! follow-up menu.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -200,8 +200,8 @@ pub async fn run(
 
 /// The menus' "Build": the interactive build of one job, then control goes
 /// back to the menu. `Root` sends that menu back to its start. A failed
-/// watched build sets `exit_code`, which the menu's command exits with, as
-/// TS's `process.exitCode` outlived the return to the menu.
+/// watched build sets `exit_code`, which the menu's command exits with, so
+/// the failure outlives the return to the menu.
 pub async fn run_from_menu(
     ctx: &Context,
     session: &Session,
@@ -623,8 +623,7 @@ async fn run_interactive(
             }
         }
 
-        // A failed rerun ends the command, as in TS, where it was not a
-        // guarded menu action.
+        // A failed rerun ends the command instead of returning to the menu.
         let mut failure: Option<CliError> = None;
         let post = PostBuild {
             job_url: &job_url,

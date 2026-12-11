@@ -1,5 +1,5 @@
 //! `run`: list running builds; interactively, pick one to open in the
-//! browser. Ported from `src/commands/run.ts`.
+//! browser.
 
 use super::open_session;
 use crate::cli::args::{GlobalArgs, JsonArg};

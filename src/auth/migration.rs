@@ -1,5 +1,5 @@
 //! Moves a profile's plaintext API token into the OS keychain before a
-//! command runs. Ported from `src/token-migration.ts`.
+//! command runs.
 //!
 //! The token is written and read back before the config changes, so any
 //! failure leaves the working plaintext profile untouched.

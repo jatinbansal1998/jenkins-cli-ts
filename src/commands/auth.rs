@@ -1,5 +1,4 @@
-//! The `auth` command group. Ported from `src/commands/login.ts`,
-//! `auth-status.ts`, `auth-profile.ts` and `browser.ts`.
+//! The `auth` command group.
 
 use serde::Serialize;
 
@@ -511,7 +510,7 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
                 fallback
             } else {
                 // Normalized before the lookup the way the save normalizes it
-                // (JS trim, so U+FEFF goes too); a miss would overwrite the
+                // (`js_trim`, so U+FEFF goes too); a miss would overwrite the
                 // stored profile.
                 normalize_profile_name(&prompt_text(Text {
                     message: "Profile name",
@@ -719,8 +718,8 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
         },
     );
     if let Err(mut error) = written {
-        // TS dropped a failed restore silently; the owner chose to report it,
-        // since the keychain then holds a token the config does not match.
+        // A failed restore is reported, since the keychain then holds a token
+        // the config does not match.
         if !plan.rollback(&keychain) || plan.keychain_unrestored {
             error.hints.push(format!(
                 "Restoring the previous {} entry also failed; run `jenkins-cli auth login --profile {profile_name}` again to store a matching token.",
@@ -1027,7 +1026,6 @@ struct LoginProfile {
 }
 
 /// Saves one profile, keeping the settings login has no flags for.
-/// Ported from `writeConfigFile` in `src/config.ts`.
 fn write_login_profile(ctx: &Context, input: &LoginProfile) -> Result<(), CliError> {
     let current = read_config(&ctx.paths.config_file())?
         .map(|loaded| loaded.config)

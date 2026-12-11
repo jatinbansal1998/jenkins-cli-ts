@@ -1,5 +1,5 @@
-//! The full command tree, ported from `src/cli/register-*.ts`. Variant and
-//! field order is the yargs registration order, which the help output keeps.
+//! The full command tree. Variant and field order is 1.x's yargs registration
+//! order, which the help output keeps.
 
 use clap::{Args, Parser, Subcommand};
 
@@ -281,7 +281,7 @@ pub struct BuildArgs {
     #[arg(long, help = "Branch name to build")]
     pub branch: Option<String>,
     /// The default is shown in help; whether the flag was passed is read from
-    /// the raw arguments, as in TS (`wasBranchParamExplicitlyPassed`).
+    /// the raw arguments.
     #[arg(
         long,
         alias = "branchParam",
@@ -440,7 +440,7 @@ pub struct LogsArgs {
     pub plain: bool,
     #[arg(long, hide = true, overrides_with = "plain")]
     pub no_plain: bool,
-    /// Registered positively, as in TS, so `--no-timestamps` is the user-facing spelling.
+    /// Registered positively, so `--no-timestamps` is the user-facing spelling.
     #[arg(
         long,
         default_value_t = true,

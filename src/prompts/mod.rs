@@ -1,8 +1,8 @@
-//! Interactive prompts. Ported from `src/clack.ts` and `src/prompts/*`.
+//! Interactive prompts.
 //!
 //! Select, confirm, text, password and multiselect are cliclack's; the job
 //! picker's autocomplete and the branch picker are our own, on `console` key
-//! events, as the TS ones were custom prompts on `@clack/core`.
+//! events.
 //!
 //! Every prompt returns `Ok(None)` when the user cancels it (Esc or Ctrl-C),
 //! like clack's cancel symbol: each caller decides whether that means "back"

@@ -1,6 +1,5 @@
 //! The hidden command run by the detached process `load_jobs` starts when
-//! the job cache is stale. Ported from `src/commands/refresh-job-cache.ts`.
-//! The parent hands over its resolved credentials on stdin, so this process
+//! the job cache is stale. The parent hands over its resolved credentials on stdin, so this process
 //! never reads the config or the keychain.
 
 use std::io::Read;

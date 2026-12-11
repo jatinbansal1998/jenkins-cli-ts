@@ -1,6 +1,6 @@
 //! Search-as-you-type pickers: one option (the job picker) or several
-//! (`status` with several jobs). Ported from `AutocompletePrompt` in
-//! `@clack/core`, clack's `autocomplete` and `src/prompts/autocomplete-multiselect.ts`.
+//! (`status` with several jobs), modeled on `AutocompletePrompt` in
+//! `@clack/core` and clack's `autocomplete`.
 
 use console::{Key, style};
 
@@ -361,7 +361,7 @@ impl AutocompleteState {
             style(S_CHECKBOX_INACTIVE).dim()
         };
         if active {
-            // The focused row is italic and underlined, as in the TS prompts.
+            // The focused row is italic and underlined.
             format!(
                 "{}",
                 style(format!("{checkbox} {}", option.label))
