@@ -235,6 +235,11 @@ with `--offset`; with `--json` it returns up to `n` builds in one document.
 `list --limit <n>` prints or returns at most `n` jobs after `--search` and
 `--active-only`.
 
+`list` reads a job cache per controller, refreshed in the background once it is
+older than 3h, so each job's `lastBuild` can be that old. `list --json` adds a
+top-level `cachedAt`, the UTC time the jobs were fetched from Jenkins.
+`list --refresh` fetches them first.
+
 For text output without prompts, pass `--non-interactive`. Without a
 terminal on stdin or stdout, as when a script or agent pipes the output,
 every command except `auth` already runs that way. `auth` still needs

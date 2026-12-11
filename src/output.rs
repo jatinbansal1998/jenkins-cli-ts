@@ -133,6 +133,8 @@ pub fn print_cli_error(error: &CliError) {
 struct JsonSuccess<'a, T: Serialize> {
     ok: bool,
     command: &'a str,
+    #[serde(rename = "cachedAt", skip_serializing_if = "Option::is_none")]
+    cached_at: Option<&'a str>,
     data: &'a T,
 }
 
@@ -225,6 +227,7 @@ pub fn json_success_line<T: Serialize>(command: &str, data: &T) -> String {
     to_json_line(&JsonSuccess {
         ok: true,
         command,
+        cached_at: None,
         data,
     })
 }
@@ -243,6 +246,17 @@ pub fn json_log_event_line(event: &JsonLogEvent) -> String {
 
 pub fn emit_json_success<T: Serialize>(command: &str, data: &T) {
     write_stdout_always(&json_success_line(command, data));
+}
+
+/// The success line plus `cachedAt`, when `data` was fetched from Jenkins:
+/// cached job data can be hours old, and callers must be able to tell.
+pub fn emit_json_success_cached_at<T: Serialize>(command: &str, cached_at: &str, data: &T) {
+    write_stdout_always(&to_json_line(&JsonSuccess {
+        ok: true,
+        command,
+        cached_at: Some(cached_at),
+        data,
+    }));
 }
 
 pub fn emit_json_error(error: &CliError) {

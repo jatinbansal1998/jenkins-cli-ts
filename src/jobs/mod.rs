@@ -1,6 +1,6 @@
 //! The local job list cache, ported from `src/jobs.ts`. One file per
 //! controller (`jobs-<key>.json`), rewritten only by a refresh. A cache older
-//! than a day is still used, and a detached `refresh-job-cache` process
+//! than three hours is still used, and a detached `refresh-job-cache` process
 //! renews it in the background; a `.refreshing` marker keeps concurrent
 //! commands from starting a second one.
 
@@ -23,7 +23,9 @@ use crate::jenkins::urls::normalize_optional_job_url;
 use crate::logger::iso;
 use crate::output;
 
-const CACHE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+/// Each cached job carries its last build's `building` and `result`, so a
+/// longer TTL shows finished builds as running for that long.
+const CACHE_TTL_MS: i64 = 3 * 60 * 60 * 1000;
 /// A refresh marker older than this belongs to a worker that died.
 const REFRESH_LOCK_TTL_MS: i64 = 10 * 60 * 1000;
 pub const JOB_CACHE_REFRESH_COMMAND: &str = "refresh-job-cache";
@@ -140,7 +142,7 @@ pub async fn load_jobs(
     env: &JobCacheEnv,
     cache_dir: &Path,
     refresh: bool,
-) -> Result<Vec<JenkinsJob>, CliError> {
+) -> Result<JobCache, CliError> {
     if refresh {
         return fetch_and_cache_jobs(client, env, cache_dir).await;
     }
@@ -163,7 +165,7 @@ pub async fn load_jobs(
             ));
         }
     }
-    Ok(cache.jobs)
+    Ok(cache)
 }
 
 /// [`fuzzy::resolve_job_match`] over `jobs`, fetching the list again once
@@ -178,8 +180,8 @@ pub async fn resolve_job_match_refreshing(
 ) -> Result<JenkinsJob, CliError> {
     match fuzzy::resolve_job_match(query, jobs) {
         Err(error) if error.code == ErrorCode::JobNotFound => {
-            let jobs = fetch_and_cache_jobs(client, env, cache_dir).await?;
-            fuzzy::resolve_job_match(query, &jobs)
+            let cache = fetch_and_cache_jobs(client, env, cache_dir).await?;
+            fuzzy::resolve_job_match(query, &cache.jobs)
         }
         matched => matched,
     }
@@ -219,7 +221,7 @@ async fn fetch_and_cache_jobs(
     client: &JenkinsClient,
     env: &JobCacheEnv,
     cache_dir: &Path,
-) -> Result<Vec<JenkinsJob>, CliError> {
+) -> Result<JobCache, CliError> {
     let jobs = client.list_jobs().await?;
     let cache = JobCache {
         jenkins_url: env.jenkins_url.clone(),
@@ -248,7 +250,7 @@ async fn fetch_and_cache_jobs(
             vec![format!("Check permissions for {}.", cache_dir.display())],
         )
     })?;
-    Ok(jobs)
+    Ok(JobCache { jobs, ..cache })
 }
 
 /// Compact JSON through a temp file, so readers never see a partial file.

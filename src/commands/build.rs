@@ -420,7 +420,8 @@ async fn load_build_jobs(session: &Session) -> Result<Vec<JenkinsJob>, CliError>
         &session.cache_dir,
         false,
     )
-    .await?;
+    .await?
+    .jobs;
     if jobs.is_empty() {
         return Err(CliError::new(
             ErrorCode::JobCacheEmpty,
