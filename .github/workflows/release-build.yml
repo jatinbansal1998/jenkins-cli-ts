@@ -1,0 +1,115 @@
+name: Release build
+
+# Shared by release.yml (tags) and ci.yml after merge, so the binaries a tag
+# publishes come from the same steps main already built and cached.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build; empty builds the calling commit
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Release build (${{ matrix.asset }})
+    strategy:
+      # A failed target must not hide whether the others build.
+      fail-fast: false
+      matrix:
+        # One target per job: fat LTO with one codegen unit makes each target
+        # minutes long, so building them in sequence was the release's
+        # critical path.
+        # glibc 2.17 keeps the gnu builds running on old distributions.
+        # Asset names never change (scripts/build.ts).
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            build-target: x86_64-unknown-linux-gnu.2.17
+            asset: jenkins-cli-linux-x64
+            zigbuild: true
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            build-target: x86_64-unknown-linux-musl
+            asset: jenkins-cli-linux-x64-musl
+            zigbuild: true
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            build-target: aarch64-unknown-linux-gnu.2.17
+            asset: jenkins-cli-linux-arm64
+            zigbuild: true
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            build-target: aarch64-unknown-linux-musl
+            asset: jenkins-cli-linux-arm64-musl
+            zigbuild: true
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            build-target: x86_64-apple-darwin
+            asset: jenkins-cli-darwin-x64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            build-target: aarch64-apple-darwin
+            asset: jenkins-cli-darwin-arm64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            build-target: x86_64-pc-windows-msvc
+            asset: jenkins-cli-windows-x64.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
+        with:
+          toolchain: 1.100.1
+          targets: ${{ matrix.target }}
+
+      # A shared key, not the default job-based one, so tag runs restore what
+      # main saved (tags may read the default branch's caches) whichever
+      # workflow called this one.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.target }}
+
+      - uses: mlugg/setup-zig@v2
+        if: matrix.zigbuild
+
+      - uses: taiki-e/install-action@v2
+        if: matrix.zigbuild
+        with:
+          tool: cargo-zigbuild
+
+      - name: Build release binary
+        shell: bash
+        env:
+          BUILD_TARGET: ${{ matrix.build-target }}
+          TARGET: ${{ matrix.target }}
+          ASSET: ${{ matrix.asset }}
+          ZIGBUILD: ${{ matrix.zigbuild && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "$ZIGBUILD" = "true" ]; then
+            cargo zigbuild --release --locked --target "$BUILD_TARGET"
+          else
+            cargo build --release --locked --target "$BUILD_TARGET"
+          fi
+          binary="target/$TARGET/release/jenkins-cli"
+          [ -f "$binary.exe" ] && binary="$binary.exe"
+          mkdir -p dist
+          cp "$binary" "dist/$ASSET"
+          ls -l dist
+          echo "\`$ASSET\`: $(wc -c < "dist/$ASSET" | tr -d ' ') bytes" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-binaries-${{ matrix.asset }}
+          path: dist
+          if-no-files-found: error

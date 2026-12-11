@@ -16,85 +16,11 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.name }})
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          # glibc 2.17 keeps the gnu builds running on old distributions.
-          - name: linux
-            os: ubuntu-latest
-            rust-targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
-            # <cargo target>=<release asset>; asset names never change (scripts/build.ts).
-            builds: >-
-              x86_64-unknown-linux-gnu.2.17=jenkins-cli-linux-x64
-              x86_64-unknown-linux-musl=jenkins-cli-linux-x64-musl
-              aarch64-unknown-linux-gnu.2.17=jenkins-cli-linux-arm64
-              aarch64-unknown-linux-musl=jenkins-cli-linux-arm64-musl
-            zigbuild: true
-          - name: macos
-            os: macos-latest
-            rust-targets: x86_64-apple-darwin,aarch64-apple-darwin
-            builds: >-
-              x86_64-apple-darwin=jenkins-cli-darwin-x64
-              aarch64-apple-darwin=jenkins-cli-darwin-arm64
-          - name: windows
-            os: windows-latest
-            rust-targets: x86_64-pc-windows-msvc
-            builds: >-
-              x86_64-pc-windows-msvc=jenkins-cli-windows-x64.exe
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    uses: ./.github/workflows/release-build.yml
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
-        with:
-          toolchain: 1.100.1
-          targets: ${{ matrix.rust-targets }}
-
-      - uses: mlugg/setup-zig@v2
-        if: matrix.zigbuild
-
-      - uses: taiki-e/install-action@v2
-        if: matrix.zigbuild
-        with:
-          tool: cargo-zigbuild
-
-      - name: Build release binaries
-        shell: bash
-        env:
-          BUILDS: ${{ matrix.builds }}
-          ZIGBUILD: ${{ matrix.zigbuild && 'true' || 'false' }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          for build in $BUILDS; do
-            build_target="${build%%=*}"
-            asset="${build#*=}"
-            if [ "$ZIGBUILD" = "true" ]; then
-              cargo zigbuild --release --locked --target "$build_target"
-            else
-              cargo build --release --locked --target "$build_target"
-            fi
-            # zigbuild's glibc suffix is not part of the output directory.
-            target="${build_target%.2.17}"
-            binary="target/$target/release/jenkins-cli"
-            [ -f "$binary.exe" ] && binary="$binary.exe"
-            cp "$binary" "dist/$asset"
-          done
-          ls -l dist
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: release-binaries-${{ matrix.name }}
-          path: dist
-          if-no-files-found: error
+    with:
+      ref: refs/tags/${{ inputs.tag || github.ref_name }}
 
   test:
     name: Test
