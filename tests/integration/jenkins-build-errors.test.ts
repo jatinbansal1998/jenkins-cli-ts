@@ -109,7 +109,9 @@ describe.skipIf(!integrationEnabled)(
             "--without-params",
           ],
           exitCode: 4,
-          output: "Jenkins returned HTTP 404 while trying to trigger build:",
+          // The job's last build is read before the POST, so a missing job
+          // fails there and nothing is posted.
+          output: "Jenkins returned HTTP 404 while trying to fetch last build:",
         },
       ];
       const baselineExecutable =
