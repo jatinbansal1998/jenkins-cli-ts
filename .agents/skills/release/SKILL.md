@@ -85,12 +85,21 @@ Update only the `[package]` `version` in `Cargo.toml` to `NEXT`, then let cargo
 record it in `Cargo.lock`:
 
 ```bash
-# after editing Cargo.toml
+# after editing Cargo.toml; agent shells may lack ~/.cargo/bin on PATH
+export PATH="$HOME/.cargo/bin:$PATH"
 cargo update -p jenkins-cli --offline
+# stop here unless both files name NEXT
+grep -q "^version = \"${NEXT}\"" Cargo.toml
+grep -A1 '^name = "jenkins-cli"' Cargo.lock | grep -q "version = \"${NEXT}\""
 git diff --stat   # expect Cargo.toml and Cargo.lock only
 git add Cargo.toml Cargo.lock
 git commit -m "chore: release v${NEXT}"
 ```
+
+Run this as its own step, not chained with the tag and push. Every release
+build uses `cargo build --locked`, so a `Cargo.lock` left on the old version
+fails the Release workflow after the tag is already public (`v2.0.0-rc.4`
+needed its tag moved because `cargo` was missing and the chain kept going).
 
 Do not auto-format unrelated files in the release commit.
 
