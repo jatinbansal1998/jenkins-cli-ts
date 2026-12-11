@@ -212,8 +212,8 @@ fn prompt_for_dest(dest: Option<&str>) -> Result<PathBuf, CliError> {
     normalize_dest(Some(&answer))
 }
 
-/// `--dest` resolved against the working directory, like Node's
-/// `path.resolve`: absolute and with `.`/`..` folded away.
+/// `--dest` resolved against the working directory, as 1.x resolved it:
+/// absolute and with `.`/`..` folded away.
 fn normalize_dest(dest: Option<&str>) -> Result<PathBuf, CliError> {
     let cwd = std::env::current_dir().map_err(|error| {
         CliError::usage(

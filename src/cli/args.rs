@@ -1,14 +1,14 @@
 //! Global options and the option groups several commands share. Help strings
-//! are 1.x's yargs `describe` texts verbatim: `help --json` must match the
+//! are 1.x's option descriptions verbatim: `help --json` must match the
 //! frozen goldens in `tests/fixtures/ts-golden/` byte for byte.
 //!
-//! yargs conventions kept here:
+//! 1.x parsing conventions kept here:
 //! - every boolean also has a hidden `--no-<flag>`; the later of the two wins
 //!   (`overrides_with`), and `flag()` turns the pair into `Option<bool>`;
 //! - every multi-word flag also answers to its hidden camelCase spelling;
 //! - a command that redefines a global (`--json`, `wait --timeout`) declares
 //!   it locally under the same id. clap then shows the local help text and
-//!   shares the value with the global, as yargs does.
+//!   shares the value with the global, as 1.x did.
 
 use clap::Args;
 
@@ -26,7 +26,7 @@ pub fn flag(on: bool, off: bool) -> Option<bool> {
     }
 }
 
-/// yargs `type: "number"` coerces with `Number()`, so a non-number becomes NaN
+/// A numeric option takes any text, as in 1.x: a non-number becomes NaN
 /// and the command reports it ("Invalid --limit value.") instead of the parser.
 pub fn yargs_number(value: &str) -> Result<f64, std::convert::Infallible> {
     Ok(crate::util::js_trim(value)

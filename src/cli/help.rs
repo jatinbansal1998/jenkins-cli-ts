@@ -1,6 +1,7 @@
-//! `--help`, `help --full` and `help --json`, laid out as yargs lays them out.
-//! The text comes from the clap tree (names, help strings, defaults, hidden
-//! flags); this module only arranges it, following yargs' `usage.js`.
+//! `--help`, `help --full` and `help --json`, laid out as 1.x laid them out
+//! (pinned by the goldens). The text comes from the clap tree (names, help
+//! strings, defaults, hidden flags); this module only arranges it, following
+//! `usage.js` of 1.x's yargs.
 
 use std::any::TypeId;
 
@@ -17,7 +18,7 @@ pub struct HelpContext {
     pub version: String,
     pub config_dir: String,
     pub cache_dir: String,
-    /// yargs wraps at the terminal width, at most 80.
+    /// Help wraps at the terminal width, at most 80, as 1.x printed it.
     pub width: i64,
 }
 
@@ -41,7 +42,7 @@ The replay request is never resent. If its response is lost, the command fails w
 const WATCH_INTERVAL_DEFAULT_LABEL: &str = "1s rising to 5s";
 const DEFAULT_LOG_POLL_LABEL: &str = "1s";
 
-/// yargs `defaultDescription`: shown in place of a computed default.
+/// Shown in place of a default that depends on the run, as 1.x's help showed it.
 const DEFAULT_DESCRIPTIONS: &[(&str, &str, &str)] = &[("logs", "follow", "stdout is a TTY")];
 
 /// Every command `help --full` and `help --json` cover, in display order.
@@ -95,7 +96,7 @@ fn root_epilog(ctx: &HelpContext) -> String {
         .replace("{cache_dir}", &ctx.cache_dir)
 }
 
-/// One option or positional as yargs lists it.
+/// One option or positional as help lists it.
 struct HelpEntry {
     switches: String,
     indent: i64,
@@ -167,7 +168,7 @@ fn option_entry(command: &str, arg: &Arg, ctx: &HelpContext) -> HelpEntry {
     }
     let switches = switches(arg);
     HelpEntry {
-        // yargs indents long-only switches to line up after `-v, `.
+        // Long-only switches line up after `-v, `, as in 1.x's help.
         indent: if switches.starts_with("--") { 4 } else { 0 },
         switches,
         describe: describe(arg, ctx),
@@ -222,7 +223,7 @@ fn find_command<'a>(root: &'a clap::Command, path: &[&str]) -> Option<&'a clap::
 }
 
 /// The help text for `jenkins-cli <path> --help`. `help --help` and an empty
-/// path print the root help, as yargs does.
+/// path print the root help, as in 1.x.
 pub fn render_help(path: &[&str], ctx: &HelpContext) -> String {
     let root = Cli::command();
     let path: &[&str] = if path == ["help"] { &[] } else { path };
@@ -334,7 +335,7 @@ fn render_commands(ui: &mut Ui, command: &clap::Command, path: &[&str], ctx: &He
             .unwrap_or_default();
         rows.push((command_signature(sub), about, false));
         if path.is_empty() && sub.get_name() == "list" {
-            // yargs registers `$0` (no command means `list`) right after `list`.
+            // 1.x listed `$0` (no command means `list`) right after `list`.
             rows.push((
                 "$0".to_string(),
                 "List Jenkins jobs (default)".to_string(),
@@ -351,7 +352,7 @@ fn render_commands(ui: &mut Ui, command: &clap::Command, path: &[&str], ctx: &He
     } else {
         format!("{} ", path.join(" "))
     };
-    // yargs measures `${$0}${parents} ${command}`; the result equals the
+    // 1.x measured `${$0}${parents} ${command}`; the result equals the
     // displayed width because both forms have exactly one separator.
     let modifier = format!("{}{parents}", ctx.script_name);
     let max_width = rows

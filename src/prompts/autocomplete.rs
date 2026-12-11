@@ -1,6 +1,6 @@
 //! Search-as-you-type pickers: one option (the job picker) or several
-//! (`status` with several jobs), modeled on `AutocompletePrompt` in
-//! `@clack/core` and clack's `autocomplete`.
+//! (`status` with several jobs), modeled on the `autocomplete` prompt of 1.x's
+//! clack (`AutocompletePrompt` in `@clack/core`).
 
 use console::{Key, style};
 
@@ -84,7 +84,7 @@ impl AutocompleteState {
         self.input.iter().collect()
     }
 
-    /// One key press, in the order clack applies it: the edit to the search
+    /// One key press, in the order 1.x's picker applied it: the edit to the search
     /// text (and the new options), then navigation and selection, then submit.
     pub fn on_key(&mut self, key: &Key, source: &mut OptionSource<'_>, check: &SelectionCheck<'_>) {
         if matches!(key, Key::Escape | Key::CtrlC) {

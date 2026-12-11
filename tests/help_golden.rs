@@ -93,7 +93,7 @@ fn catalog_covers_every_visible_command() {
     );
 }
 
-/// cliui gives some columns zero width on a terminal this narrow; 1.x still
+/// 1.x's help gave some columns zero width on a terminal this narrow and still
 /// printed, so Rust must not divide by that width.
 #[test]
 fn help_on_a_narrow_terminal_matches_typescript() {

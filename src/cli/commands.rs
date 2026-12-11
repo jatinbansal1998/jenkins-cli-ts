@@ -1,4 +1,4 @@
-//! The full command tree. Variant and field order is 1.x's yargs registration
+//! The full command tree. Variant and field order is 1.x's command and option
 //! order, which the help output keeps.
 
 use clap::{Args, Parser, Subcommand};
@@ -684,7 +684,7 @@ pub struct HelpArgs {
 }
 
 impl Command {
-    /// The command path as yargs names it, e.g. `["auth", "login"]`.
+    /// The command path as 1.x named it, e.g. `["auth", "login"]`.
     pub fn path(&self) -> Vec<&'static str> {
         match self {
             Command::RefreshJobCache => vec!["refresh-job-cache"],
