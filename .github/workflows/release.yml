@@ -55,7 +55,7 @@ jobs:
       - name: Test with Linux Secret Service
         env:
           NO_COLOR: "1"
-        run: bash scripts/run-with-linux-keyring.sh bun run test
+        run: bash scripts/run-with-linux-keyring.sh cargo test --locked
 
       - name: Test the integration harness
         env:
