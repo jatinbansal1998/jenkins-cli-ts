@@ -132,7 +132,7 @@ impl JenkinsOutage {
 /// newer than the one seen before the trigger. The baseline itself is never
 /// the watched build, even while it is still running: a build queued behind
 /// it has not started yet.
-pub async fn find_watched_build(
+async fn find_watched_build(
     client: &JenkinsClient,
     job_url: &str,
     baseline_build_number: Option<i64>,
