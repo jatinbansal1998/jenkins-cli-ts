@@ -312,8 +312,8 @@ fn read_watch_keys(state: &ControlState) {
 }
 
 /// Waits on the console handle with a timeout, so the thread sees the watch
-/// end between keys, and reads key events as Node's raw mode turned them
-/// into bytes.
+/// end between keys, and turns key events into the bytes 1.x read in raw
+/// mode.
 #[cfg(windows)]
 fn read_watch_keys(state: &ControlState) {
     use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -370,7 +370,7 @@ fn read_watch_keys(state: &ControlState) {
     }
 }
 
-/// The bytes libuv's raw console mode emitted for one key press: the
+/// The bytes 1.x read in raw console mode for one key press: the
 /// character in UTF-8, after an Esc when Alt is held; for a navigation or
 /// function key, a VT sequence, of which only its leading Esc matters here.
 /// Ctrl-C is the byte 3, a plain key.

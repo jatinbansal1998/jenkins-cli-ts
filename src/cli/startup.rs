@@ -1,8 +1,7 @@
-//! The flags read before the full parse, as 1.x read them with
-//! yargs-parser: they pick the error format (`--json`/`--jsonl`) and the help
+//! The flags read before the full parse, as 1.x read them: they pick the error format (`--json`/`--jsonl`) and the help
 //! shortcuts even when the full parse later rejects the arguments.
 
-/// The booleans yargs-parser is told about; every other `--flag` takes the
+/// The flags read as booleans, as in 1.x; every other `--flag` takes the
 /// next token as its value, which keeps a value like `--profile help` from
 /// being read as the `help` command.
 const BOOLEANS: &[&str] = &[
@@ -122,7 +121,7 @@ impl StartupFlags {
     }
 }
 
-/// yargs-parser reads a negative number as a value, not a flag.
+/// A negative number is a value, not a flag, as 1.x read it.
 pub fn is_flag(token: &str) -> bool {
     token.len() > 1 && token.starts_with('-') && token.parse::<f64>().is_err()
 }

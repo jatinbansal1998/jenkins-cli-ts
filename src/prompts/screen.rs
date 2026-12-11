@@ -6,10 +6,10 @@ use std::io::{self, Write};
 use console::{Key, Term, measure_text_width};
 
 /// Raw input (no echo, no line buffering, Ctrl-C as a key) for as long as a
-/// prompt is open, as Node's `setRawMode` gave clack. `console` only switches
+/// prompt is open, as 1.x's prompts had it. `console` only switches
 /// to raw mode while it reads one key, so keys typed ahead of the next read
 /// were echoed and line-buffered in between. Output processing stays on, as
-/// with libuv's raw mode, so `\n` still returns the carriage.
+/// in 1.x, so `\n` still returns the carriage.
 pub struct RawMode {
     #[cfg(unix)]
     saved: Option<libc::termios>,
@@ -46,7 +46,7 @@ impl RawMode {
         }
     }
 
-    /// As libuv's raw mode: no line input, no echo, and Ctrl-C a key
+    /// Raw mode as 1.x set it: no line input, no echo, and Ctrl-C a key
     /// rather than a signal.
     #[cfg(windows)]
     pub fn enter() -> RawMode {
@@ -148,7 +148,7 @@ impl Drop for Screen {
 }
 
 /// The rows of a scrolling list that fit: `(first, end, dots_above,
-/// dots_below)`, as clack's `limitOptions` picks them. The window is at
+/// dots_below)`, as 1.x's prompts picked them. The window is at
 /// least five rows and keeps the cursor three rows from its bottom.
 pub fn visible_window(
     cursor: usize,

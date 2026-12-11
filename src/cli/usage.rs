@@ -1,4 +1,4 @@
-//! Turns a clap parse error into the yargs message 1.x printed, so scripts
+//! Turns a clap parse error into the message 1.x printed, so scripts
 //! matching on `Unknown argument: x` keep working.
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
@@ -9,7 +9,7 @@ use crate::error::CliError;
 const USAGE_HINT: &str = "Run with --help to see usage.";
 
 pub fn usage_error(error: &clap::Error, root: &clap::Command, scan: &ArgScan) -> CliError {
-    // yargs asks for the subcommand before it checks the flags.
+    // 1.x asked for the subcommand before it checked the flags.
     let choose = if scan.positionals.is_empty() {
         choose_subcommand_message(&scan.path)
     } else {
@@ -57,7 +57,7 @@ fn choose_subcommand_message(path: &[String]) -> Option<String> {
     }
 }
 
-/// yargs' strict-mode error for words no command or option accepts.
+/// 1.x's error for words no command or option accepts.
 pub fn unknown_arguments_error(unknown: &[String]) -> Option<CliError> {
     unknown_message(unknown).map(|message| CliError::usage(message, vec![USAGE_HINT.to_string()]))
 }
@@ -70,7 +70,7 @@ fn unknown_message(unknown: &[String]) -> Option<String> {
     }
 }
 
-/// yargs names a pair in the order the command declared its options.
+/// 1.x named a pair in the order the command declared its options.
 fn conflict_message(error: &clap::Error, leaf: &clap::Command) -> Option<String> {
     let mut names = context_names(error, ContextKind::InvalidArg);
     names.extend(context_names(error, ContextKind::PriorArg));
@@ -100,23 +100,23 @@ fn context_names(error: &clap::Error, kind: ContextKind) -> Vec<String> {
         .collect()
 }
 
-/// The first line of clap's own message, for the cases yargs has no wording for.
+/// The first line of clap's own message, for the cases 1.x had no wording for.
 fn clap_message(error: &clap::Error) -> String {
     let rendered = error.render().to_string();
     let first = rendered.lines().next().unwrap_or_default();
     first.strip_prefix("error: ").unwrap_or(first).to_string()
 }
 
-/// How yargs read the arguments: the command path, the leaf's positionals
+/// How 1.x read the arguments: the command path, the leaf's positionals
 /// and the keys it did not know, flags first, then surplus positionals.
 pub struct ArgScan {
     path: Vec<String>,
     positionals: Vec<String>,
     unknown: Vec<String>,
-    /// The same arguments in spellings clap reads as yargs did: `--x=false`,
+    /// The same arguments in spellings clap reads as 1.x did: `--x=false`,
     /// `--x false` and `-x false` become `--no-x` (or nothing), a value that
     /// starts with `-` is attached with `=` (clap would take `-1` for a flag),
-    /// and the words after `--` are dropped, as yargs gives them to no option
+    /// and the words after `--` are dropped, as 1.x gave them to no option
     /// or positional.
     pub normalized: Vec<String>,
 }
@@ -172,10 +172,10 @@ impl ArgScan {
                     },
                     (None, Some(_)) => normalized.push(token.to_string()),
                     (None, None) => {
-                        // yargs-parser reads `--no-x` as `x: false` and reports `x`.
+                        // 1.x read `--no-x` as `x: false` and reported `x`.
                         push_unknown_key(&mut unknown, name.strip_prefix("no-").unwrap_or(name));
                         normalized.push(token.to_string());
-                        // yargs-parser gives an unknown flag the next word as its value.
+                        // 1.x gave an unknown flag the next word as its value.
                         if let Some(value) = next_value.filter(|_| inline.is_none()) {
                             index += 1;
                             normalized.push(value.to_string());
@@ -259,8 +259,8 @@ fn push_unique(list: &mut Vec<String>, value: &str) {
     }
 }
 
-/// yargs-parser also sets the camelCase alias of a dashed key, and strict
-/// mode reports both (`bo-gus, boGus`).
+/// 1.x also set the camelCase alias of a dashed key and reported both
+/// (`bo-gus, boGus`).
 fn push_unknown_key(unknown: &mut Vec<String>, key: &str) {
     push_unique(unknown, key);
     if key.contains('-') {
@@ -268,8 +268,8 @@ fn push_unknown_key(unknown: &mut Vec<String>, key: &str) {
     }
 }
 
-/// yargs-parser's `camelCase`: an all-lower or all-upper key is lowercased
-/// first; a mixed-case key keeps its case.
+/// The camelCase alias as 1.x spelled it: an all-lower or all-upper key is
+/// lowercased first; a mixed-case key keeps its case.
 fn camel_case(key: &str) -> String {
     let mixed = key != key.to_lowercase() && key != key.to_uppercase();
     let source = if mixed {
@@ -301,7 +301,7 @@ fn is_boolean(arg: &clap::Arg) -> bool {
     )
 }
 
-/// yargs takes `true`/`false` after a boolean, or after its `=`, as its value.
+/// 1.x took `true`/`false` after a boolean, or after its `=`, as its value.
 /// `None` is a bare flag, or a value other than `true`/`false`, which is left
 /// for clap to reject.
 fn explicit_boolean(inline: Option<&str>, next: Option<&str>, index: &mut usize) -> Option<bool> {
@@ -336,7 +336,8 @@ fn boolean_spelling(
     find_long(root, current, &negation).map(|_| format!("--{negation}"))
 }
 
-/// A value option takes the next word; a yargs boolean takes only `true`/`false`.
+/// A value option takes the next word; a boolean takes only `true`/`false`, as
+/// in 1.x.
 fn consumes_next(arg: &clap::Arg, next: &str) -> bool {
     match arg.get_action() {
         clap::ArgAction::Set | clap::ArgAction::Append => true,

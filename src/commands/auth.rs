@@ -30,7 +30,7 @@ pub async fn run(
     global: &GlobalArgs,
     command: &AuthCommand,
 ) -> Result<(), CliError> {
-    // `--quiet` implies `--non-interactive`, as the yargs middleware did.
+    // `--quiet` implies `--non-interactive`, as in 1.x.
     let non_interactive = global.non_interactive || global.quiet;
     let options = AuthOptions {
         profile: global.profile.clone(),
