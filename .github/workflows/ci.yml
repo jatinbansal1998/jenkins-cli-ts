@@ -415,6 +415,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # keychain-handoff.sh bounds each step with scripts/run-bounded.ts,
+      # which needs Bun but no installed packages.
+      - uses: oven-sh/setup-bun@v2
+
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
         with:
           toolchain: 1.100.1
