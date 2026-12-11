@@ -1,7 +1,7 @@
 //! Line-level log filters for `logs`: `--tail`, `--since`, `--plain`,
-//! `--no-timestamps` and console-note stripping. Ported from `src/log-filters.ts`.
+//! `--no-timestamps` and console-note stripping.
 //!
-//! Line breaks are `\r\n`, `\n` or a lone `\r`, as in the TS regexes. Byte
+//! Line breaks are `\r\n`, `\n` or a lone `\r`, as 1.x split them. Byte
 //! counts are UTF-8 bytes, matching Jenkins' log offsets.
 
 use std::sync::LazyLock;
@@ -70,8 +70,8 @@ pub fn parse_since_cutoff(value: &str, now_ms: i64) -> Result<i64, CliError> {
     })
 }
 
-/// The ISO-8601 forms `Date.parse` accepts: with an offset, a local date
-/// and time without one, or a date alone (UTC midnight, as in JS).
+/// The ISO-8601 forms `Date.parse` accepts, which 1.x took: with an offset,
+/// a local date and time without one, or a date alone (UTC midnight).
 pub fn parse_js_date(input: &str) -> Option<i64> {
     if let Ok(time) = DateTime::parse_from_rfc3339(input) {
         return Some(time.timestamp_millis());

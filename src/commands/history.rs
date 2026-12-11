@@ -1,5 +1,5 @@
 //! `history`: a page of a job's builds; interactively, a page browser with
-//! per-build actions. Ported from `src/commands/history.ts`.
+//! per-build actions.
 
 use chrono::{Local, TimeZone};
 
@@ -387,7 +387,7 @@ fn failed_step(build: &BuildStatus) -> Option<String> {
 }
 
 /// Unlike the shared table, this one keeps trailing spaces and sizes the
-/// separator to the first data row, as the TS history table did.
+/// separator to the first data row, so the output stays identical to 1.x's.
 fn format_history_table(builds: &[BuildStatus]) -> String {
     let mut rows: Vec<Vec<String>> = vec![
         [

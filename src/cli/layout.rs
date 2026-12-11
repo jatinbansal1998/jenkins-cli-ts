@@ -1,7 +1,7 @@
-//! A port of the text layout yargs uses for `--help`: cliui 9 (columns,
+//! A port of the `--help` text layout of 1.x's libraries: cliui 9 (columns,
 //! padding, right-aligned hints drawn inline) and wrap-ansi 9 in hard-wrap
 //! mode. `help --json` embeds this text, and scripts and agents compare it to
-//! the TS CLI's, so the algorithm is copied rather than approximated.
+//! 1.x's, so the algorithm is copied rather than approximated.
 //! Help text carries no ANSI codes, so the escape handling is left out.
 
 use console::measure_text_width;
@@ -55,8 +55,8 @@ impl Col {
         self
     }
 
-    /// cliui `colFromString`: leading and trailing whitespace become padding,
-    /// but the text keeps it too.
+    /// Leading and trailing whitespace become padding, but the text keeps it
+    /// too, as 1.x laid it out.
     fn from_string(text: &str) -> Col {
         Col::new(text).padding(measure_padding(text))
     }
@@ -97,13 +97,13 @@ impl Ui {
     }
 
     /// A row whose next row may be drawn on the same line when it fits
-    /// (yargs puts the `[string]` hints there).
+    /// (1.x put the `[string]` hints there).
     pub fn span(&mut self, cols: Vec<Col>) {
         self.rows.push(Row { cols, span: true });
     }
 
-    /// `ui.div("text")`: text with a tab or newline goes through cliui's
-    /// layout DSL, other text becomes one padded column.
+    /// Text with a tab or newline goes through the layout DSL of 1.x's cliui,
+    /// other text becomes one padded column.
     pub fn div_text(&mut self, text: &str) {
         if text.contains(['\t', '\n']) {
             self.apply_layout_dsl(text);
@@ -290,7 +290,7 @@ fn spaces(count: i64) -> String {
     " ".repeat(count.max(0) as usize)
 }
 
-/// wrap-ansi 9 with `{ hard: true }` (and its default `trim: true`), per line.
+/// 1.x's wrap-ansi 9 with `{ hard: true }` (and its default `trim: true`), per line.
 pub fn wrap(text: &str, columns: i64) -> String {
     text.replace("\r\n", "\n")
         .split('\n')
@@ -316,8 +316,9 @@ fn wrap_line(text: &str, columns: i64) -> String {
         let length = width_of(word);
         if length > columns {
             let remaining = columns - row_length;
-            // JS division: a narrow column (cliui passes 0 on an 8-column
-            // terminal) gives Infinity or NaN here instead of a panic.
+            // Float division, as 1.x did it: a narrow column (width 0 on an
+            // 8-column terminal) gives Infinity or NaN here instead of a
+            // panic.
             let breaks_this_line = 1.0 + js_floor_div(length - remaining - 1, columns);
             let breaks_next_line = js_floor_div(length - 1, columns);
             if breaks_next_line < breaks_this_line {
@@ -385,8 +386,8 @@ fn trim_spaces_right(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    // Expected strings come from running cliui 9 and wrap-ansi 9 (hard, trim)
-    // on the same input under Bun.
+    // Expected strings come from running 1.x's cliui 9 and wrap-ansi 9 (hard,
+    // trim) on the same input under Bun.
     use super::*;
 
     #[test]

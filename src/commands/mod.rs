@@ -1,5 +1,4 @@
-//! Command handlers. Each module is the port of the TS file of the same name
-//! under `src/commands/`.
+//! Command handlers, one module per command.
 
 pub mod artifacts;
 pub mod auth;

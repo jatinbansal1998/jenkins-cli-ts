@@ -1,5 +1,4 @@
-//! The hourly background update check that runs beside ordinary commands,
-//! ported from `kickOffAutoUpdate` in `src/update.ts`.
+//! The hourly background update check that runs beside ordinary commands.
 
 use std::time::Duration;
 

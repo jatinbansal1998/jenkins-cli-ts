@@ -1,4 +1,4 @@
-//! A build's status as text. Ported from `src/status-format.ts`.
+//! A build's status as text.
 
 use chrono::Utc;
 

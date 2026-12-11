@@ -1,4 +1,4 @@
-//! Runs the built binary on the cases recorded from the TS CLI 1.1.1 into
+//! Runs the built binary on the cases recorded from CLI 1.1.1 into
 //! `fixtures/ts-golden/cli-cases.json` and expects the same exit code, stdout and stderr.
 //! Help text is compared in-process by `help_golden.rs`, where the version
 //! can be pinned to the captured one; here it is checked to be wired up.
@@ -148,7 +148,7 @@ fn help_flag_prints_the_rendered_help() {
         .stdout(root);
 }
 
-/// TS parsed these and failed only for lack of credentials (exit 3), so the
+/// 1.x parsed these and failed only for lack of credentials (exit 3), so the
 /// Rust parser must accept them too and reach the command, which fails the
 /// same way.
 #[test]
@@ -173,7 +173,7 @@ fn spellings_typescript_accepts_reach_the_command() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
-/// TS printed the same help for `status help` as for `status --help`.
+/// 1.x printed the same help for `status help` as for `status --help`.
 #[test]
 fn a_trailing_help_word_shows_that_commands_help() {
     let home = TempDir::new().unwrap();
@@ -306,7 +306,7 @@ fn login_saves_credentials_trimmed_as_typescript_trims_them() {
     assert_eq!(profile["jenkinsApiToken"], "token\u{85}");
 }
 
-/// With no complete profile and no default, TS's fallback default is the
+/// With no complete profile and no default, 1.x's fallback default is the
 /// first key of a JS object, where integer-like keys come first.
 #[test]
 fn auth_current_falls_back_to_the_profile_typescript_lists_first() {

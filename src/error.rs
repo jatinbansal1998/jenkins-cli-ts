@@ -1,7 +1,7 @@
 //! Error codes and process exit codes. Both are public contract: `--json`
 //! errors carry the code, and the exit status is derived from it, so scripts
-//! can branch on either without parsing text. Ported from `src/error-codes.ts`
-//! and `CliError` in `src/cli.ts`; the README documents the exit code table.
+//! can branch on either without parsing text. The README documents the exit
+//! code table.
 
 use std::panic::Location;
 
@@ -211,7 +211,7 @@ pub struct JobCandidate {
 }
 
 /// Machine-readable context for `--json` consumers. Untagged so each variant
-/// serializes to the same object shape the TS CLI emits.
+/// serializes to the object shape 1.x emitted, which `--json` consumers parse.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum ErrorDetails {
@@ -232,10 +232,10 @@ pub struct CliError {
     pub message: String,
     pub hints: Vec<String>,
     pub details: Option<ErrorDetails>,
-    /// What failed underneath, as the TS `cause`. Only the error log shows it.
+    /// What failed underneath. Only the error log shows it.
     pub cause: Option<Box<ErrorCause>>,
-    /// Where the error was created. The error log prints it where TS printed
-    /// the JS stack, so a report points at the code that failed.
+    /// Where the error was created. The error log prints it in place of a
+    /// stack trace, so a report points at the code that failed.
     pub location: &'static Location<'static>,
 }
 
@@ -291,7 +291,7 @@ impl CliError {
 mod tests {
     use super::*;
 
-    /// `ERROR_EXIT_CODES` from `src/error-codes.ts`, captured from the 1.x CLI.
+    /// The exit code table captured from the 1.x CLI.
     const TS_EXIT_CODES: &str = include_str!("../tests/fixtures/ts-golden/exit-codes.json");
 
     #[test]

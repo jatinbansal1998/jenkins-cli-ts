@@ -1,11 +1,10 @@
-//! Jenkins data in two layers, ported from `src/types/jenkins/*`:
-//! - `Api*` structs are the wire format. The TS CLI casts responses and
-//!   checks each field's type where it reads it, so a field of the wrong type
-//!   counts as absent instead of failing the whole response. The `lenient`
-//!   deserializers do the same here.
+//! Jenkins data in two layers:
+//! - `Api*` structs are the wire format. A field of the wrong type counts as
+//!   absent instead of failing the whole response; the `lenient`
+//!   deserializers do that.
 //! - The rest are the normalized models commands use. Field order and
-//!   `camelCase` names match the TS objects, because several are written to
-//!   `--json` output and the job cache as they are.
+//!   `camelCase` names match 1.x's, because several are written to `--json`
+//!   output and the job cache as they are.
 
 use indexmap::IndexMap;
 use serde::de::DeserializeOwned;
@@ -33,8 +32,8 @@ where
 }
 
 /// For the job cache's `lastBuild`: `null` is `Some(None)` (never built), and
-/// a value of the wrong shape is `None` (unknown), as `normalizeCachedLastBuild`
-/// in TS. A wrong shape must not read as "never built".
+/// a value of the wrong shape is `None` (unknown). A wrong shape must not read
+/// as "never built".
 pub fn nullable_or_unknown<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,
@@ -372,7 +371,7 @@ pub struct ApiBuildChangesResponse {
 }
 
 /// Test reports are validated strictly: any type mismatch is reported as a
-/// malformed report, as the TS checks do.
+/// malformed report.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ApiTestCase {
     #[serde(rename = "className")]

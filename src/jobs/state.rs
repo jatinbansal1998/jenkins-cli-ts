@@ -1,8 +1,6 @@
 //! Small per-controller user state (`state-<key>.json`): recent jobs, branch
-//! history and known stage totals. Ported from `src/job-state.ts`,
-//! `recent-jobs.ts`, `recent-job-data.ts`, `branches.ts` and
-//! `stage-count-cache.ts`. Every change is a read-modify-write under an OS
-//! file lock on `<file>.flock`, so concurrent commands cannot drop each
+//! history and known stage totals. Every change is a read-modify-write under
+//! an OS file lock on `<file>.flock`, so concurrent commands cannot drop each
 //! other's updates.
 
 use std::fs;

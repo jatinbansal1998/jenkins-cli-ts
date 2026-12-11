@@ -1,5 +1,4 @@
-//! `artifacts`: list a build's archived files and download them. Ported from
-//! `src/commands/artifacts.ts`.
+//! `artifacts`: list a build's archived files and download them.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -181,7 +180,7 @@ fn filter_artifacts(
     Ok(selected)
 }
 
-/// Esc picks nothing, as in TS.
+/// Esc picks nothing.
 fn prompt_for_artifacts(artifacts: &[ArtifactEntry]) -> Result<Vec<ArtifactEntry>, CliError> {
     let options: Vec<PromptOption> = artifacts
         .iter()
@@ -213,8 +212,8 @@ fn prompt_for_dest(dest: Option<&str>) -> Result<PathBuf, CliError> {
     normalize_dest(Some(&answer))
 }
 
-/// `--dest` resolved against the working directory, like Node's
-/// `path.resolve`: absolute and with `.`/`..` folded away.
+/// `--dest` resolved against the working directory, as 1.x resolved it:
+/// absolute and with `.`/`..` folded away.
 fn normalize_dest(dest: Option<&str>) -> Result<PathBuf, CliError> {
     let cwd = std::env::current_dir().map_err(|error| {
         CliError::usage(

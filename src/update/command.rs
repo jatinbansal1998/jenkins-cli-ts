@@ -1,5 +1,4 @@
-//! `jenkins-cli update [tag] [--check] [--channel ...]`, ported from
-//! `src/commands/update.ts`.
+//! `jenkins-cli update [tag] [--check] [--channel ...]`.
 
 use std::cmp::Ordering;
 use std::path::Path;
@@ -30,7 +29,7 @@ pub struct UpdateOptions {
     pub channel: Option<String>,
 }
 
-/// `update --check --json` data, as `JsonUpdateCheck` in TS.
+/// `update --check --json` data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCheck {

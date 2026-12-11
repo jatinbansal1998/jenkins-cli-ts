@@ -127,7 +127,7 @@ async fn serve(
         .await;
 }
 
-/// TS #205: only a 404 means a queue item is gone. Any other failure is an
+/// #205: only a 404 means a queue item is gone. Any other failure is an
 /// error, or `wait` and `logs` would fall back to a build that is not the
 /// queued one and `cancel` would report the item as already gone.
 #[tokio::test]
@@ -244,7 +244,7 @@ async fn history_page(
     (header, numbers)
 }
 
-/// TS #146/#147: when Jenkins ignores the requested range, `history`
+/// #146/#147: when Jenkins ignores the requested range, `history`
 /// windows the whole list itself. With exactly one page plus the lookahead
 /// build, only `lastBuild` shows the range was ignored.
 #[tokio::test]
@@ -269,7 +269,7 @@ async fn history_pages_correctly_when_jenkins_ignores_the_requested_range() {
     }
 }
 
-/// TS #147: a malformed build entry is dropped only after the page is
+/// #147: a malformed build entry is dropped only after the page is
 /// windowed, so it neither hides the next page nor pulls the lookahead build
 /// into this one.
 #[tokio::test]

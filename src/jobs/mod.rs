@@ -1,8 +1,7 @@
-//! The local job list cache, ported from `src/jobs.ts`. One file per
-//! controller (`jobs-<key>.json`), rewritten only by a refresh. A cache older
-//! than three hours is still used, and a detached `refresh-job-cache` process
-//! renews it in the background; a `.refreshing` marker keeps concurrent
-//! commands from starting a second one.
+//! The local job list cache. One file per controller (`jobs-<key>.json`),
+//! rewritten only by a refresh. A cache older than three hours is still used,
+//! and a detached `refresh-job-cache` process renews it in the background; a
+//! `.refreshing` marker keeps concurrent commands from starting a second one.
 
 pub mod fuzzy;
 pub mod state;
@@ -154,7 +153,7 @@ pub async fn load_jobs(
     if cache.jobs.is_empty() || !cache_matches_env(&cache, env) {
         return fetch_and_cache_jobs(client, env, cache_dir).await;
     }
-    // An unparsable date reads as fresh, as JS's NaN comparison did.
+    // An unparsable date reads as fresh, as it did in 1.x.
     if let Ok(fetched_at) = DateTime::parse_from_rfc3339(&cache.fetched_at) {
         let age_ms = (Utc::now() - fetched_at.with_timezone(&Utc)).num_milliseconds();
         if age_ms > CACHE_TTL_MS {
@@ -396,7 +395,7 @@ mod tests {
 
     #[test]
     fn cache_keys_match_ts() {
-        // Expected values printed by the TS buildCacheKey.
+        // Expected values printed by 1.x's buildCacheKey.
         assert_eq!(
             cache_key("https://Jenkins.Example.com/"),
             "jenkins.example.com-de010d3875ae0938"

@@ -1,11 +1,11 @@
-//! Interactive prompts. Ported from `src/clack.ts` and `src/prompts/*`.
+//! Interactive prompts.
 //!
 //! Select, confirm, text, password and multiselect are cliclack's; the job
 //! picker's autocomplete and the branch picker are our own, on `console` key
-//! events, as the TS ones were custom prompts on `@clack/core`.
+//! events.
 //!
 //! Every prompt returns `Ok(None)` when the user cancels it (Esc or Ctrl-C),
-//! like clack's cancel symbol: each caller decides whether that means "back"
+//! as in 1.x: each caller decides whether that means "back"
 //! or `OPERATION_CANCELLED` (exit 130).
 
 mod autocomplete;
@@ -86,9 +86,9 @@ pub fn confirm(message: &str, initial: bool) -> Result<Option<bool>, CliError> {
     cancelled_or(cliclack::confirm(message).initial_value(initial).interact())
 }
 
-/// A text prompt. `default` is what an empty answer becomes (clack's
-/// `defaultValue`, and also stands in for its prefilled `initialValue`,
-/// which cliclack lacks: Enter on an empty field keeps it).
+/// A text prompt. `default` is what an empty answer becomes; it also stands
+/// in for 1.x's prefilled value, which cliclack lacks: Enter on an empty field
+/// keeps it.
 #[derive(Default)]
 pub struct Text<'a> {
     pub message: &'a str,

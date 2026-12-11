@@ -1,4 +1,4 @@
-//! Startup, parsing and error reporting, ported from `src/index.ts`.
+//! Startup, parsing and error reporting.
 
 pub mod args;
 pub mod commands;
@@ -101,8 +101,8 @@ async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Resu
     let update_state = read_update_state(&ctx.paths.config_dir);
     policy::kick_off_refresh(args, startup, &update_state);
     policy::enforce(ctx, VERSION, args, startup, &update_state).await?;
-    // The check runs beside the command, and the process waits for both, as
-    // the TS CLI's pending promise kept it alive.
+    // The check runs beside the command, and the process waits for both, so a
+    // fast command does not cut the check short.
     let auto_update = async {
         if !auto::should_skip(args, startup) {
             auto::run(ctx, VERSION, &update_state).await;
@@ -122,16 +122,16 @@ async fn dispatch(
     help_ctx: &HelpContext,
     is_help_command: bool,
 ) -> Result<u8, CliError> {
-    // The `help` command takes no positionals, so in strict mode yargs
-    // rejects `help status` instead of showing that command's help.
+    // The `help` command takes no positionals, so 1.x rejected `help status`
+    // instead of showing that command's help.
     if is_help_command
         && !startup.help
         && let Some(error) = usage::unknown_arguments_error(&startup.positionals[1..])
     {
         return Err(error);
     }
-    // yargs answers --help and --version before it validates anything else,
-    // and reads a trailing `help` word as --help.
+    // 1.x answered --help and --version before it validated anything else,
+    // and read a trailing `help` word as --help.
     if startup.help || startup.trailing_help || is_help_command {
         let path = help_path(&startup.positionals);
         output::write_stdout_always(&format!("{}\n", render_help(&path, help_ctx)));
@@ -157,7 +157,7 @@ async fn dispatch(
     };
     ctx.logger.set_debug(debug);
 
-    // No command runs `list`, as the yargs default command did.
+    // No command runs `list`, as in 1.x.
     let path = cli
         .command
         .as_ref()
@@ -271,7 +271,7 @@ async fn run_update_command(ctx: &Context, args: &UpdateArgs, json: bool) -> Res
 }
 
 /// The command whose help to show: the leading positionals that name a
-/// command, as yargs resolves them; an unknown word falls back to the root.
+/// command, as 1.x resolved them; an unknown word falls back to the root.
 fn help_path(positionals: &[String]) -> Vec<&str> {
     let root = Cli::command();
     let mut current = &root;
@@ -294,7 +294,8 @@ fn help_context(ctx: &Context) -> HelpContext {
         version: VERSION.to_string(),
         config_dir: ctx.paths.config_dir.display().to_string(),
         cache_dir: ctx.paths.cache_dir.display().to_string(),
-        // yargs wraps at the terminal width, at most 80, and at 80 off a terminal.
+        // Help wraps at the terminal width, at most 80, and at 80 off a
+        // terminal, as 1.x printed it (pinned by the goldens).
         width: ctx.terminal_columns.map_or(80, |columns| columns.min(80)) as i64,
     }
 }

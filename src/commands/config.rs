@@ -1,6 +1,5 @@
 //! `config`: print a job's or folder's raw config.xml, or replace it with
-//! `--apply`. Ported from `src/commands/job-config.ts`. Applying is a
-//! Jenkins write, so read-only profiles block it.
+//! `--apply`. Applying is a Jenkins write, so read-only profiles block it.
 
 use std::io::Read;
 

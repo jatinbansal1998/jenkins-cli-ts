@@ -1,6 +1,5 @@
 //! What a Jenkins command gets before it runs: the resolved connection, a
-//! client and its output mode. Ported from `loadContextEnv`,
-//! `buildContext` and `prepareContext` in `src/index.ts`.
+//! client and its output mode.
 
 use std::path::PathBuf;
 
@@ -159,7 +158,7 @@ pub fn build_client(
     ))
 }
 
-/// PEM bundles trusted on top of the OS store, as Bun honoured them.
+/// PEM bundles trusted on top of the OS store, as 1.x honoured them.
 pub fn extra_ca_files(env: &EnvSnapshot) -> Vec<PathBuf> {
     [&env.ssl_cert_file, &env.node_extra_ca_certs]
         .into_iter()
@@ -176,7 +175,7 @@ const ASCII_BANNER: &str = "     ██╗███████╗███╗  
 ╚█████╔╝███████╗██║ ╚████║██║  ██╗██║██║ ╚████║███████║
  ╚════╝ ╚══════╝╚═╝  ╚═══╝╚═╝  ╚═╝╚═╝╚═╝  ╚═══╝╚══════╝";
 
-/// The interactive intro on stderr (`src/cli-intro.ts`).
+/// The interactive intro on stderr.
 pub fn print_intro(banner: bool, target: Option<&str>) {
     output::write_stderr(&format!("{}\n", format_intro(banner, target)));
 }
@@ -198,7 +197,7 @@ fn format_intro(banner: bool, target: Option<&str>) -> String {
     lines.join("\n")
 }
 
-/// `host: <host> | profile: <name>` (`src/tui-target.ts`).
+/// `host: <host> | profile: <name>`.
 pub fn prompt_target(env: &EnvConfig) -> String {
     let host = url::Url::parse(env.jenkins_url.trim())
         .ok()

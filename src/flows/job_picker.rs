@@ -1,5 +1,5 @@
 //! The job picker: search the cached jobs by name or description and pick
-//! one or several. Ported from `src/job-picker.ts`.
+//! one or several.
 
 use std::path::Path;
 
@@ -37,7 +37,7 @@ pub fn pick_jobs(
     initial_query: Option<&str>,
 ) -> Result<JobPickerResult, CliError> {
     let preferred = preferred_jobs(cache_dir, jenkins_url, jobs);
-    // An emptied search keeps showing matches for the last query, as in TS.
+    // An emptied search keeps showing matches for the last query.
     let mut latest_query = initial_query.map(str::trim).unwrap_or_default().to_string();
     loop {
         let initial_input = latest_query.clone();

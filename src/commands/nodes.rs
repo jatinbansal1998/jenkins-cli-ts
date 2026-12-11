@@ -1,5 +1,4 @@
-//! `nodes`: agents with status, executor use and labels. Ported from
-//! `src/commands/nodes.ts`. Read-only.
+//! `nodes`: agents with status, executor use and labels. Read-only.
 
 use super::open_session;
 use crate::cli::args::{GlobalArgs, flag};

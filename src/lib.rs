@@ -1,8 +1,5 @@
 //! jenkins-cli. `main.rs` only starts the runtime; everything else lives here
 //! so integration tests can call it.
-//!
-//! Comments that cite a `src/*.ts` or `tests/*.test.ts` file mean the
-//! TypeScript 1.x CLI this crate was ported from; read it at tag `v1.1.1`.
 
 pub mod auth;
 pub mod cli;

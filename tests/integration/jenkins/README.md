@@ -28,7 +28,7 @@ The standard `bun run test:integration:jenkins` command also runs this suite,
 so the existing pull-request and post-merge GitHub Actions Jenkins jobs validate
 these responses against their disposable controller.
 
-The test builds `dist/jenkins-cli`, prints the raw response status, `x-error`,
+The test builds `target/release/jenkins-cli`, prints the raw response status, `x-error`,
 content type, and normalized body for every scenario, then verifies the
 compiled CLI output.
 

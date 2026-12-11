@@ -1,5 +1,5 @@
-//! `--json` document shapes shared by several commands. Ported from
-//! `src/json-output.ts`; field order follows the TS objects.
+//! `--json` document shapes shared by several commands. Field order matches
+//! 1.x's output.
 
 use serde::{Serialize, Serializer};
 

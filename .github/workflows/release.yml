@@ -34,28 +34,17 @@ jobs:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: ./.github/actions/setup-harness
 
-      - name: Install dependencies
-        # --frozen-lockfile silently resolves from package.json without bun.lock.
-        shell: bash
-        run: |
-          test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
-          bun install --frozen-lockfile
+      - name: Install the Rust toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
-        with:
-          toolchain: 1.100.1
-
-      - name: Install Linux keyring tooling
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11
+      - uses: ./.github/actions/setup-keychain
 
       - name: Test with Linux Secret Service
         env:
           NO_COLOR: "1"
-        run: bun scripts/run-with-linux-keyring.ts -- bun run test
+        run: bun scripts/run-with-linux-keyring.ts -- cargo test --locked
 
       - name: Test the integration harness
         env:
@@ -200,7 +189,7 @@ jobs:
         with:
           ref: refs/tags/${{ needs.release.outputs.tag_name }}
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: ./.github/actions/setup-harness
 
       - name: Set up Java for native Jenkins
         uses: actions/setup-java@v5
@@ -208,185 +197,18 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Install dependencies
-        # --frozen-lockfile silently resolves from package.json without bun.lock.
-        shell: bash
-        run: |
-          test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
-          bun install --frozen-lockfile
-
       - name: Cache native Jenkins tools
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/jenkins-cli-integration-tools
           key: jenkins-native-release-${{ runner.os }}-${{ runner.arch }}-2.568.1-2.15.0-${{ hashFiles('tests/integration/jenkins/plugins.txt') }}
 
-      - name: Install Linux keyring tooling
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11 util-linux strace
+      - uses: ./.github/actions/setup-keychain
 
-      - name: Configure unlocked macOS test keychain
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          TEST_KEYCHAIN="$RUNNER_TEMP/jenkins-cli-integration.keychain-db"
-          security create-keychain -p "jenkins-cli-ci" "$TEST_KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$TEST_KEYCHAIN"
-          security unlock-keychain -p "jenkins-cli-ci" "$TEST_KEYCHAIN"
-          security list-keychains -d user -s "$TEST_KEYCHAIN"
-          security default-keychain -d user -s "$TEST_KEYCHAIN"
-          echo "JENKINS_CLI_TEST_KEYCHAIN=$TEST_KEYCHAIN" >> "$GITHUB_ENV"
-
-      - name: Expose Git shell to Jenkins on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $gitBin = Join-Path $env:ProgramFiles "Git\bin"
-          if (-not (Test-Path (Join-Path $gitBin "sh.exe"))) {
-            throw "Git for Windows sh.exe was not found at $gitBin."
-          }
-          $gitBin >> $env:GITHUB_PATH
-
-      - name: Select release asset for runner
-        shell: pwsh
-        run: |
-          switch ($env:RUNNER_OS) {
-            "Linux" {
-              if ($env:RUNNER_ARCH -ne "X64") {
-                throw "The Linux release validation requires an x64 runner, got $env:RUNNER_ARCH."
-              }
-              $assetName = "jenkins-cli-linux-x64"
-              $expectedTarget = "linux-x64"
-            }
-            "macOS" {
-              switch ($env:RUNNER_ARCH) {
-                "X64" {
-                  $assetName = "jenkins-cli-darwin-x64"
-                  $expectedTarget = "darwin-x64"
-                }
-                "ARM64" {
-                  $assetName = "jenkins-cli-darwin-arm64"
-                  $expectedTarget = "darwin-arm64"
-                }
-                default {
-                  throw "No macOS release asset is published for runner architecture $env:RUNNER_ARCH."
-                }
-              }
-            }
-            "Windows" {
-              if ($env:RUNNER_ARCH -ne "X64") {
-                throw "The Windows release validation requires an x64 runner, got $env:RUNNER_ARCH."
-              }
-              $assetName = "jenkins-cli-windows-x64.exe"
-              $expectedTarget = "windows-x64"
-            }
-            default {
-              throw "Unsupported release validation runner OS: $env:RUNNER_OS."
-            }
-          }
-
-          "ASSET_NAME=$assetName" >> $env:GITHUB_ENV
-          "EXPECTED_TARGET=$expectedTarget" >> $env:GITHUB_ENV
-
-      - name: Download and verify exact release asset
-        shell: pwsh
-        run: |
-          $assetDirectory = Join-Path $env:RUNNER_TEMP "release-assets"
-          New-Item -ItemType Directory -Force -Path $assetDirectory | Out-Null
-
-          gh release download $env:TAG_NAME `
-            --repo $env:GITHUB_REPOSITORY `
-            --pattern $env:ASSET_NAME `
-            --pattern "checksums.txt" `
-            --dir $assetDirectory `
-            --clobber
-          if ($LASTEXITCODE -ne 0) {
-            throw "Failed to download $env:ASSET_NAME and checksums.txt from release $env:TAG_NAME."
-          }
-
-          $cliPath = Join-Path $assetDirectory $env:ASSET_NAME
-          $checksumPath = Join-Path $assetDirectory "checksums.txt"
-          $checksumPattern = "^(?<hash>[0-9a-fA-F]{64})  " + [regex]::Escape($env:ASSET_NAME) + "$"
-          $checksumMatches = @(Get-Content $checksumPath | Where-Object { $_ -match $checksumPattern })
-          if ($checksumMatches.Count -ne 1) {
-            throw "Expected exactly one checksum entry for $env:ASSET_NAME, found $($checksumMatches.Count)."
-          }
-
-          $null = $checksumMatches[0] -match $checksumPattern
-          $expectedChecksum = $Matches.hash.ToLowerInvariant()
-          $actualChecksum = (Get-FileHash -Algorithm SHA256 -Path $cliPath).Hash.ToLowerInvariant()
-          if ($actualChecksum -cne $expectedChecksum) {
-            throw "SHA-256 mismatch for $env:ASSET_NAME. Expected $expectedChecksum, got $actualChecksum."
-          }
-
-          if ($env:RUNNER_OS -eq "Windows") {
-            $installDirectory = Join-Path $env:RUNNER_TEMP "jenkins-cli-release-install"
-            New-Item -ItemType Directory -Force -Path $installDirectory | Out-Null
-            $installedCliPath = Join-Path $installDirectory "jenkins-cli.exe"
-            Copy-Item -LiteralPath $cliPath -Destination $installedCliPath
-            $installedChecksum = (
-              Get-FileHash -Algorithm SHA256 -Path $installedCliPath
-            ).Hash.ToLowerInvariant()
-            if ($installedChecksum -cne $actualChecksum) {
-              throw "The installed Windows CLI does not match the downloaded asset."
-            }
-            $installDirectory |
-              Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            $validationCliPath = $installedCliPath
-          } else {
-            chmod +x $cliPath
-            if ($LASTEXITCODE -ne 0) {
-              throw "Failed to make $env:ASSET_NAME executable."
-            }
-            $validationCliPath = $cliPath
-
-            $versionOutput = (& $cliPath --version | Out-String).Trim()
-            if ($LASTEXITCODE -ne 0) {
-              throw "$env:ASSET_NAME --version failed with exit code $LASTEXITCODE.`n$versionOutput"
-            }
-            Write-Host $versionOutput
-
-            $expectedVersion = (bun -e 'console.log(Bun.TOML.parse(await Bun.file("Cargo.toml").text()).package.version)')
-            if ($versionOutput -cne "$expectedVersion ($env:EXPECTED_TARGET)") {
-              throw "Version output '$versionOutput' is not '$expectedVersion ($env:EXPECTED_TARGET)'."
-            }
-
-            & $cliPath --help | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-              throw "$env:ASSET_NAME --help failed with exit code $LASTEXITCODE."
-            }
-          }
-
-          "JENKINS_INTEGRATION_CLI_PATH=$([IO.Path]::GetFullPath($validationCliPath))" >> $env:GITHUB_ENV
-
-      - name: Validate installed Windows release asset
-        id: windows_release_asset
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $expectedVersion = (bun -e 'console.log(Bun.TOML.parse(await Bun.file("Cargo.toml").text()).package.version)')
-          # The acceptance action checks the --version output itself.
-          jenkins-cli --help
-          if ($LASTEXITCODE -ne 0) {
-            throw "$env:ASSET_NAME --help failed with exit code $LASTEXITCODE."
-          }
-          "cli_path=$env:JENKINS_INTEGRATION_CLI_PATH" >> $env:GITHUB_OUTPUT
-          "expected_version=$expectedVersion" >> $env:GITHUB_OUTPUT
+      - name: Download and verify the release asset
+        run: bun scripts/verify-release-asset.ts
 
       - name: Run downloaded asset against native Jenkins
-        if: runner.os != 'Windows'
         env:
           JENKINS_INTEGRATION_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
         run: bun run test:integration:jenkins --native
-
-      - name: Run downloaded asset against native Jenkins on Windows
-        if: runner.os == 'Windows'
-        uses: ./.github/actions/windows-jenkins-acceptance
-        with:
-          cli-path: ${{ steps.windows_release_asset.outputs.cli_path }}
-          expected-version: ${{ steps.windows_release_asset.outputs.expected_version }}
-          expected-target: windows-x64
-          tool-cache: ${{ runner.temp }}/jenkins-cli-integration-tools

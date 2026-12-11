@@ -1,5 +1,5 @@
 //! Profile management behind the `auth` group: list, use, rename and
-//! delete. Ported from `src/profile-operations.ts`.
+//! delete.
 //!
 //! Changes that touch both the config file and the keychain use
 //! compensation, so a caller never sees success after a partial change:

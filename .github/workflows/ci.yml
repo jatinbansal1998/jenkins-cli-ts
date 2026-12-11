@@ -12,34 +12,49 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.classify.outputs.code }}
+      rust: ${{ steps.classify.outputs.rust }}
+      harness: ${{ steps.classify.outputs.harness }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
 
-      # Docs-only changes skip the test suites. Anything else, or a base that
-      # cannot be diffed (a new branch), runs everything.
+      # Docs-only changes skip the test suites. Rust-only changes skip the
+      # harness tests and harness-only changes skip the Rust tests; anything
+      # else (workflows, fixtures, shell scripts), or a base that cannot be
+      # diffed (a new branch), runs everything.
       - name: Classify changed files
         id: classify
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
-          if ! changed="$(git diff --name-only "$BASE_SHA" HEAD)"; then
-            echo "code=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          rust=false
+          harness=false
+          if changed="$(git diff --name-only "$BASE_SHA" HEAD)"; then
+            printf "%s\n" "$changed"
+          else
+            changed=unknown
           fi
-          printf "%s\n" "$changed"
-          code=false
           while IFS= read -r file; do
             case "$file" in
               "") ;;
               docs/* | assets/* | .github/ISSUE_TEMPLATE/* | *.md) ;;
-              *) code=true ;;
+              src/* | tests/*.rs | Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml) rust=true ;;
+              # The Rust test and keychain-handoff jobs run these too.
+              scripts/run-with-linux-keyring.ts | scripts/run-bounded.ts) rust=true harness=true ;;
+              scripts/*.ts | tests/*.ts | package.json | bun.lock | bunfig.toml | tsconfig.json | .oxlintrc.json | .oxfmtrc.json) harness=true ;;
+              *) rust=true harness=true ;;
             esac
           done <<< "$changed"
-          echo "code=$code" >> "$GITHUB_OUTPUT"
+          code=false
+          if [ "$rust" = true ] || [ "$harness" = true ]; then code=true; fi
+          {
+            echo "code=$code"
+            echo "rust=$rust"
+            echo "harness=$harness"
+          } >> "$GITHUB_OUTPUT"
 
   quality:
     name: Lint and typecheck
@@ -50,19 +65,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: ./.github/actions/setup-harness
 
-      - name: Install dependencies
-        # --frozen-lockfile silently resolves from package.json without bun.lock.
-        shell: bash
-        run: |
-          test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
-          bun install --frozen-lockfile
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
-        with:
-          toolchain: 1.100.1
-          components: clippy, rustfmt
+      - name: Install the Rust toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
 
       - uses: Swatinem/rust-cache@v2
 
@@ -98,7 +104,7 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -110,19 +116,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2
-
-      - name: Install dependencies
-        # --frozen-lockfile silently resolves from package.json without bun.lock.
-        shell: bash
-        run: |
-          test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
-          bun install --frozen-lockfile
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
-        with:
-          toolchain: 1.100.1
-          components: clippy
+      - name: Install the Rust toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
 
       - uses: Swatinem/rust-cache@v2
 
@@ -130,23 +125,43 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      - name: Install Linux keyring tooling
+      - uses: ./.github/actions/setup-keychain
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11
 
+      # Only for the keyring runner, which needs no installed packages.
+      - uses: oven-sh/setup-bun@v2
+        if: runner.os == 'Linux'
+
+      # cargo directly: the job's timeout-minutes bounds the run, which is
+      # what `bun run test` adds locally.
       - name: Test with Linux Secret Service
         if: runner.os == 'Linux'
         env:
           NO_COLOR: "1"
-        run: bun scripts/run-with-linux-keyring.ts -- bun run test
+        run: bun scripts/run-with-linux-keyring.ts -- cargo test --locked
 
       - name: Test
         if: runner.os != 'Linux'
         env:
           NO_COLOR: "1"
-        run: bun run test
+        run: cargo test --locked
+
+  harness:
+    name: Harness tests (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.harness == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-harness
 
       - name: Test the integration harness
         env:
@@ -176,9 +191,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
-        with:
-          toolchain: 1.100.1
+      - name: Install the Rust toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
 
       - uses: Swatinem/rust-cache@v2
 
@@ -213,8 +227,8 @@ jobs:
       fail-fast: false
       matrix:
         # Each shard starts its own controller; see INTEGRATION_SHARDS in
-        # scripts/test-jenkins-integration.ts. Windows runs its own acceptance
-        # script instead of the bun suites.
+        # scripts/test-jenkins-integration.ts. Windows runs only
+        # tests/integration/jenkins-windows.test.ts (WINDOWS_TESTS there).
         include:
           - os: ubuntu-latest
             shard: 1
@@ -229,20 +243,20 @@ jobs:
             shard: 2
             test-script: test:integration:jenkins
           - os: windows-latest
+            test-script: test:integration:jenkins
     runs-on: ${{ matrix.os }}
     # The mutation leg rebuilds the CLI once per canary.
     timeout-minutes: ${{ matrix.test-script == 'test:mutation:jenkins' && 60 || 40 }}
     steps:
       - uses: actions/checkout@v7
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: ./.github/actions/setup-harness
 
       # Only the mutation canaries compile; every other leg tests the
       # downloaded binary.
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
+      - name: Install the Rust toolchain rust-toolchain.toml pins
         if: matrix.test-script == 'test:mutation:jenkins'
-        with:
-          toolchain: 1.100.1
+        run: rustup toolchain install --no-self-update
 
       - uses: Swatinem/rust-cache@v2
         if: matrix.test-script == 'test:mutation:jenkins'
@@ -253,13 +267,14 @@ jobs:
           path: ${{ runner.temp }}/jenkins-cli
 
       - name: Use the downloaded CLI
-        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
+          cli="$RUNNER_TEMP/jenkins-cli/jenkins-cli"
+          [ -f "$cli.exe" ] && cli="$cli.exe"
           # Artifacts do not keep the exec bit.
-          chmod +x "$RUNNER_TEMP/jenkins-cli/jenkins-cli"
-          echo "JENKINS_INTEGRATION_CLI_PATH=$RUNNER_TEMP/jenkins-cli/jenkins-cli" >> "$GITHUB_ENV"
+          chmod +x "$cli"
+          echo "JENKINS_INTEGRATION_CLI_PATH=$cli" >> "$GITHUB_ENV"
 
       - name: Set up Java for native Jenkins
         if: runner.os == 'macOS' || runner.os == 'Windows'
@@ -268,13 +283,6 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Install dependencies
-        # --frozen-lockfile silently resolves from package.json without bun.lock.
-        shell: bash
-        run: |
-          test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
-          bun install --frozen-lockfile
-
       - name: Cache native Jenkins tools
         if: runner.os == 'macOS' || runner.os == 'Windows'
         uses: actions/cache@v5
@@ -282,68 +290,16 @@ jobs:
           path: ${{ runner.temp }}/jenkins-cli-integration-tools
           key: jenkins-native-${{ runner.os }}-2.568.1-2.15.0-${{ hashFiles('tests/integration/jenkins/plugins.txt') }}
 
-      - name: Install Linux keyring tooling
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11 util-linux strace
+      - uses: ./.github/actions/setup-keychain
 
-      - name: Configure unlocked macOS test keychain
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          TEST_KEYCHAIN="$RUNNER_TEMP/jenkins-cli-integration.keychain-db"
-          security create-keychain -p "jenkins-cli-ci" "$TEST_KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$TEST_KEYCHAIN"
-          security unlock-keychain -p "jenkins-cli-ci" "$TEST_KEYCHAIN"
-          security list-keychains -d user -s "$TEST_KEYCHAIN"
-          security default-keychain -d user -s "$TEST_KEYCHAIN"
-          echo "JENKINS_CLI_TEST_KEYCHAIN=$TEST_KEYCHAIN" >> "$GITHUB_ENV"
-
-      - name: Expose Git shell to native Jenkins on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $gitBin = Join-Path $env:ProgramFiles "Git\bin"
-          if (-not (Test-Path (Join-Path $gitBin "sh.exe"))) {
-            throw "Git for Windows sh.exe was not found in $gitBin"
-          }
-          $gitBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: Use the downloaded Windows CLI
-        id: windows_cli
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $cliPath = Join-Path $env:RUNNER_TEMP "jenkins-cli\jenkins-cli.exe"
-          $version = (bun -e 'console.log(Bun.TOML.parse(await Bun.file("Cargo.toml").text()).package.version)')
-          if ($LASTEXITCODE -ne 0) { throw "Reading the Cargo.toml version failed with exit code $LASTEXITCODE." }
-          "cli_path=$cliPath" >> $env:GITHUB_OUTPUT
-          "expected_version=$version" >> $env:GITHUB_OUTPUT
-
-      - name: Run Jenkins integration tests with Linux Secret Service
-        if: runner.os == 'Linux'
-        shell: bash
-        run: bun run "${{ matrix.test-script }}" --shard "${{ matrix.shard }}"
-
-      - name: Run Jenkins integration tests with macOS Keychain
-        if: runner.os == 'macOS'
+      # On Linux the package script starts the keyring session itself.
+      # Windows has no shards: it runs only its own suite.
+      - name: Run Jenkins integration tests
         shell: bash
         env:
           REQUIRE_KEYCHAIN_INTEGRATION: "1"
           JENKINS_INTEGRATION_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
-        run: bun run "${{ matrix.test-script }}" --shard "${{ matrix.shard }}"
-
-      - name: Run Jenkins integration tests on Windows
-        if: runner.os == 'Windows'
-        uses: ./.github/actions/windows-jenkins-acceptance
-        with:
-          cli-path: ${{ steps.windows_cli.outputs.cli_path }}
-          expected-version: ${{ steps.windows_cli.outputs.expected_version }}
-          expected-target: windows-x64
-          tool-cache: ${{ runner.temp }}/jenkins-cli-integration-tools
+        run: bun run "${{ matrix.test-script }}" ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
 
       - name: Upload Jenkins fault and connection reports
         if: always()
@@ -365,7 +321,7 @@ jobs:
   keychain-handoff:
     name: Keychain handoff from 1.1.1 (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -385,11 +341,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # For the keyring runner and run-bounded.ts, which keychain-handoff.sh
+      # bounds each step with; neither needs installed packages.
       - uses: oven-sh/setup-bun@v2
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
-        with:
-          toolchain: 1.100.1
+      - name: Install the Rust toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
 
       - uses: Swatinem/rust-cache@v2
 
@@ -404,23 +361,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
           "$RUNNER_TEMP/old-cli/${{ matrix.asset }}" --version
 
-      - name: Install Linux keyring tooling
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11
-
-      - name: Configure unlocked macOS test keychain
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          TEST_KEYCHAIN="$RUNNER_TEMP/jenkins-cli-handoff.keychain-db"
-          security create-keychain -p "jenkins-cli-ci" "$TEST_KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$TEST_KEYCHAIN"
-          security unlock-keychain -p "jenkins-cli-ci" "$TEST_KEYCHAIN"
-          security list-keychains -d user -s "$TEST_KEYCHAIN"
-          security default-keychain -d user -s "$TEST_KEYCHAIN"
+      - uses: ./.github/actions/setup-keychain
 
       - name: Build the handoff test
         run: cargo test --locked --test keychain_handoff --no-run

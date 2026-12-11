@@ -1,5 +1,4 @@
-//! The live status line a watch shows on a terminal, ported from
-//! `src/commands/watch-output.ts`.
+//! The live status line a watch shows on a terminal.
 
 use console::measure_text_width;
 

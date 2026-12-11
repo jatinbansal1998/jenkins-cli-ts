@@ -1,7 +1,6 @@
 //! Local error logs and opt-in API logs in the config dir, kept for seven
 //! days. Registered secrets (the API token and its Basic credential) are
-//! masked before anything reaches disk. Nothing is uploaded. Ported from
-//! `src/logger.ts`.
+//! masked before anything reaches disk. Nothing is uploaded.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -76,7 +75,7 @@ impl Logger {
     /// Appends one entry to `error-YYYY-MM-DD.log`, the CliError half of
     /// `handleCliError`. Disk failures must not mask the original error.
     pub fn log_cli_error(&self, error: &CliError, now: DateTime<Utc>) {
-        // The first two lines read as the TS stack did; the code follows.
+        // The first two lines read as 1.x's stack trace did; the code follows.
         let mut entry = format!(
             "[{}] jenkins-cli {}\nCliError: {}\n    at {}\n  code: {}",
             iso(now),
@@ -89,7 +88,7 @@ impl Logger {
             entry.push_str("\n  hint: ");
             entry.push_str(hint);
         }
-        // The cause chain, capped as in TS so a cycle cannot grow the log.
+        // The cause chain, capped so a cycle cannot grow the log.
         let mut cause = error.cause.as_deref();
         let mut depth = 1;
         while let Some(next) = cause

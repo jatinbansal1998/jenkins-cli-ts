@@ -1,5 +1,4 @@
-//! Small parsers shared by config, env and commands. Ported from
-//! `src/strings.ts`, `src/duration.ts` and `src/jenkins-url.ts`.
+//! Small parsers shared by config, env and commands.
 
 use crate::error::{CliError, ErrorCode};
 
@@ -61,7 +60,7 @@ pub fn parse_duration_ms(input: &str, label: &str) -> Result<u64, CliError> {
         "h" => 3_600_000,
         _ => return Err(invalid()),
     };
-    // JS parses the digits as a double; anything past u64 is far beyond any
+    // 1.x parsed the digits as a double; anything past u64 is far beyond any
     // usable duration, so it is rejected rather than rounded.
     let amount: u64 = digits.parse().map_err(|_| invalid())?;
     amount.checked_mul(multiplier).ok_or_else(invalid)

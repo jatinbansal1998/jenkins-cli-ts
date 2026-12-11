@@ -1,5 +1,4 @@
 //! Asks for each discovered job parameter, shows a summary and confirms.
-//! Ported from `src/interactive-job-parameters.ts`.
 
 use std::collections::BTreeSet;
 

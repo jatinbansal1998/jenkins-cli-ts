@@ -1,7 +1,6 @@
 //! Following a build to its end, shared by `build`, `wait`, `logs` and
-//! `cancel`: the follower in `follow`, its helpers here (ported from
-//! `src/commands/watch-utils.ts`), the live status line in `output` and the
-//! desktop notification in `notify`.
+//! `cancel`: the follower in `follow`, its helpers here, the live status line
+//! in `output` and the desktop notification in `notify`.
 
 pub mod follow;
 pub mod notify;
@@ -169,7 +168,7 @@ pub fn find_queue_item_for_job<'a>(
     items: &'a [QueueItemSummary],
     job_url: &str,
 ) -> Option<&'a QueueItemSummary> {
-    // The first of equal timestamps wins, as the TS stable sort kept it.
+    // The first of equal timestamps wins (stable sort).
     items
         .iter()
         .filter(|item| are_same_job_urls(item.job_url.as_deref(), Some(job_url)))
@@ -204,8 +203,8 @@ struct ControlState {
 
 /// The watch keys on a terminal: Esc stops watching, `c` cancels the build.
 /// A thread reads stdin in raw mode and checks between keys whether the
-/// watch ended, so a key typed after it reaches the next prompt. As in TS,
-/// raw mode turns Ctrl-C into a plain key, which the watch ignores.
+/// watch ended, so a key typed after it reaches the next prompt. Raw mode
+/// turns Ctrl-C into a plain key, which the watch ignores.
 pub struct WatchControls {
     state: Arc<ControlState>,
     reader: Option<std::thread::JoinHandle<()>>,
@@ -213,7 +212,7 @@ pub struct WatchControls {
 }
 
 impl WatchControls {
-    /// `None` unless stdin and stdout are both terminals, as in TS.
+    /// `None` unless stdin and stdout are both terminals.
     pub fn listen(ctx: &Context) -> Option<WatchControls> {
         if !ctx.stdin_is_tty || !ctx.stdout_is_tty {
             return None;
@@ -294,7 +293,7 @@ fn read_watch_keys(state: &ControlState) {
             continue;
         }
         // A key that arrives after the watch ended belongs to the next
-        // prompt, as in TS, which stopped listening the moment it ended.
+        // prompt.
         if state.done.load(Ordering::SeqCst) {
             return;
         }
@@ -313,8 +312,8 @@ fn read_watch_keys(state: &ControlState) {
 }
 
 /// Waits on the console handle with a timeout, so the thread sees the watch
-/// end between keys, and reads key events as Node's raw mode turned them
-/// into bytes.
+/// end between keys, and turns key events into the bytes 1.x read in raw
+/// mode.
 #[cfg(windows)]
 fn read_watch_keys(state: &ControlState) {
     use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -371,7 +370,7 @@ fn read_watch_keys(state: &ControlState) {
     }
 }
 
-/// The bytes libuv's raw console mode emitted for one key press: the
+/// The bytes 1.x read in raw console mode for one key press: the
 /// character in UTF-8, after an Esc when Alt is held; for a navigation or
 /// function key, a VT sequence, of which only its leading Esc matters here.
 /// Ctrl-C is the byte 3, a plain key.
@@ -412,7 +411,7 @@ fn key_event_bytes(virtual_key: u16, unit: u16, control_state: u32) -> Vec<u8> {
     bytes
 }
 
-/// A chunk of key bytes as TS read it: any Esc byte (arrow keys included)
+/// A chunk of key bytes: any Esc byte (arrow keys included)
 /// stops, else any `c` cancels.
 fn watch_key_action(chunk: &[u8]) -> Option<WatchAction> {
     if chunk.contains(&0x1b) {

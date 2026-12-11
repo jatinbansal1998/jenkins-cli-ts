@@ -1,5 +1,5 @@
 //! Which credentials a run would use and whether Jenkins accepts them, for
-//! `auth status` and `auth current`. Ported from `src/auth-diagnostics.ts`.
+//! `auth status` and `auth current`.
 //!
 //! This skips the normal command bootstrap on purpose: a broken setup is the
 //! thing being diagnosed, so expected failures are kept in the result rather
@@ -115,7 +115,7 @@ pub enum UnexpectedReason {
     HttpStatus,
 }
 
-/// One `whoAmI` request's outcome. Field order follows the TS object.
+/// One `whoAmI` request's outcome. Field order is the `--json` order 1.x printed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeResult {
@@ -427,9 +427,8 @@ pub async fn probe_jenkins_identity(
         Ok(http) => http,
         Err(_) => return ProbeResult::bare(ProbeKind::NetworkError),
     };
-    // One deadline for headers and body, as TS kept its abort timer running
-    // through `response.text()`: a controller that sends 200 and then stalls
-    // must still end as a timeout.
+    // One deadline for headers and body: a controller that sends 200 and then
+    // stalls must still end as a timeout.
     let deadline =
         tokio::time::Instant::now() + std::time::Duration::from_millis(AUTH_PROBE_TIMEOUT_MS);
     let sent = http
@@ -497,8 +496,8 @@ pub async fn probe_jenkins_identity(
         Ok(Err(_)) => return ProbeResult::bare(ProbeKind::NetworkError),
         Err(_) => return ProbeResult::bare(ProbeKind::Timeout),
     };
-    // TS `response.text()` decodes as UTF-8, which drops a leading BOM;
-    // reqwest keeps it, and serde_json rejects it.
+    // Drop a leading BOM, as 1.x's UTF-8 decoding did: reqwest keeps it, and
+    // serde_json rejects it.
     let body = body.strip_prefix('\u{feff}').unwrap_or(&body);
     if is_html(common.content_type.as_deref(), body) {
         return ProbeResult {

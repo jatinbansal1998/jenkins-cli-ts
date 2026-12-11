@@ -1,5 +1,5 @@
-//! Which controller, credentials and HTTP settings a command uses. Ported from
-//! `src/env.ts`. Precedence:
+//! Which controller, credentials and HTTP settings a command uses.
+//! Precedence:
 //! - credentials: `--url`/`--user`/`--token` (all three), then the selected or
 //!   default profile, then `JENKINS_URL`/`JENKINS_USER`/`JENKINS_API_TOKEN`;
 //! - timeout and retries: flag, then env var, then profile field;
@@ -124,8 +124,8 @@ pub fn load_env(
         .and_then(|name| config.as_ref()?.profiles.get(name));
     if let (Some(name), Some(profile)) = (active_name.clone(), active_profile) {
         let (timeout_ms, transport_retries) = resolve_http_settings(options, env, Some(profile))?;
-        // JS `env ?? profile`: a set but unparsable env value still wins and
-        // falls back to the default, not to the profile.
+        // A set but unparsable env value still wins and falls back to the
+        // default, not to the profile, as in 1.x.
         let use_crumb = match &env.jenkins_use_crumb {
             Some(raw) => parse_boolean_flag(Some(raw)),
             None => profile.use_crumb,

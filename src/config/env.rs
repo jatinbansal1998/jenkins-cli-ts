@@ -89,7 +89,7 @@ impl EnvSnapshot {
         }
     }
 
-    /// Node's rules, which the TS CLI inherits: `--no-color` wins, then
+    /// 1.x's rules: `--no-color` wins, then
     /// `FORCE_COLOR` (`0`/`false` turn color off), then `NO_COLOR` or a dumb
     /// terminal, then whether stdout is a terminal.
     pub fn color_enabled(&self, no_color_flag: bool, stdout_is_tty: bool) -> bool {

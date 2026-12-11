@@ -15,12 +15,6 @@ type NativeExecutableOptions = {
 export async function runNativeExecutable(
   options: NativeExecutableOptions,
 ): Promise<NativeExecutableResult> {
-  if (process.platform === "win32") {
-    throw new Error(
-      "Windows native executables must be validated by the windows-jenkins-acceptance composite action.",
-    );
-  }
-
   const subprocess = Bun.spawn({
     cmd: [options.executable, ...options.args],
     cwd: options.cwd,

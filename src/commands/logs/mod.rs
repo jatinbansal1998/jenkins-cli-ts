@@ -1,5 +1,5 @@
 //! `logs`: print or follow a build's console, a Pipeline stage's node logs,
-//! or a JSONL stream of either. Ported from `src/commands/logs.ts`.
+//! or a JSONL stream of either.
 
 pub mod filters;
 pub mod pipeline;
@@ -84,7 +84,7 @@ pub async fn run_with(ctx: &Context, session: &Session, args: &LogsArgs) -> Resu
         ));
     }
 
-    // A cancelled prompt ends the command quietly, as in TS.
+    // A cancelled prompt ends the command quietly.
     let Some((build_url, job_label)) =
         resolve_log_target(session, args, interactive, poll_ms).await?
     else {
@@ -273,8 +273,8 @@ fn validate_options(ctx: &Context, args: &LogsArgs, jsonl: bool) -> Result<Effec
             vec!["Use a duration like 30m or an ISO-8601 timestamp.".to_string()],
         ));
     }
-    // fancy-regex, not `regex`: JavaScript patterns may use look-around and
-    // back-references, which `regex` rejects.
+    // fancy-regex, not `regex`: patterns written for 1.x's JavaScript regexes
+    // may use look-around and back-references, which `regex` rejects.
     let grep = match args.grep.as_deref() {
         Some(pattern) => Some(Regex::new(pattern).map_err(|error| {
             CliError::usage(
@@ -1420,8 +1420,8 @@ impl LineFilter {
             self.pending.push(transformed);
             return;
         };
-        // An error means the backtracking limit was hit; JS would keep going
-        // (or hang), so the line counts as a non-match rather than failing.
+        // An error means the backtracking limit was hit; the line counts as a
+        // non-match rather than failing.
         if grep
             .is_match(strip_line_ending(&transformed))
             .unwrap_or(false)
@@ -1492,7 +1492,7 @@ mod tests {
         assert_eq!(kept.text, "ERROR one\naax\n");
     }
 
-    /// TS #147: partial lines are assembled per Pipeline node, and a CRLF
+    /// #147: partial lines are assembled per Pipeline node, and a CRLF
     /// split across two chunks stays one line.
     #[test]
     fn partial_lines_join_per_node_and_across_a_split_crlf() {

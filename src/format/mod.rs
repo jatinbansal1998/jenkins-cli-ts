@@ -1,5 +1,5 @@
 //! Text formatting shared by commands: tables, durations, build summaries,
-//! and the string ordering the TS CLI got from `localeCompare`.
+//! and the string ordering 1.x got from `localeCompare`.
 
 pub mod json;
 pub mod status;
@@ -84,8 +84,8 @@ pub fn bold(text: &str) -> String {
 }
 
 /// Header row, a dashed separator, then the rows, columns aligned to their
-/// widest cell (`src/table.ts`). Widths count characters, where JS counted
-/// UTF-16 units; the two differ only outside the Basic Multilingual Plane.
+/// widest cell. Widths count characters, where 1.x counted UTF-16 units; the
+/// two differ only outside the Basic Multilingual Plane.
 pub fn format_table(rows: &[Vec<String>]) -> String {
     if rows.is_empty() {
         return String::new();
