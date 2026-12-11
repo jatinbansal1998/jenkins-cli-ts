@@ -42,6 +42,8 @@ jobs:
               "") ;;
               docs/* | assets/* | .github/ISSUE_TEMPLATE/* | *.md) ;;
               src/* | tests/*.rs | Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml) rust=true ;;
+              # The Rust test and keychain-handoff jobs run these too.
+              scripts/run-with-linux-keyring.ts | scripts/run-bounded.ts) rust=true harness=true ;;
               scripts/*.ts | tests/*.ts | package.json | bun.lock | bunfig.toml | tsconfig.json | .oxlintrc.json | .oxfmtrc.json) harness=true ;;
               *) rust=true harness=true ;;
             esac
@@ -126,13 +128,17 @@ jobs:
       - uses: ./.github/actions/setup-keychain
         if: runner.os == 'Linux'
 
-      # Plain cargo: the job's timeout-minutes bounds the run, which is what
-      # `bun run test` adds locally.
+      # Only for the keyring runner, which needs no installed packages.
+      - uses: oven-sh/setup-bun@v2
+        if: runner.os == 'Linux'
+
+      # cargo directly: the job's timeout-minutes bounds the run, which is
+      # what `bun run test` adds locally.
       - name: Test with Linux Secret Service
         if: runner.os == 'Linux'
         env:
           NO_COLOR: "1"
-        run: bash scripts/run-with-linux-keyring.sh cargo test --locked
+        run: bun scripts/run-with-linux-keyring.ts -- cargo test --locked
 
       - name: Test
         if: runner.os != 'Linux'
@@ -237,6 +243,7 @@ jobs:
             shard: 2
             test-script: test:integration:jenkins
           - os: windows-latest
+            test-script: test:integration:jenkins
     runs-on: ${{ matrix.os }}
     # The mutation leg rebuilds the CLI once per canary.
     timeout-minutes: ${{ matrix.test-script == 'test:mutation:jenkins' && 60 || 40 }}
@@ -260,13 +267,14 @@ jobs:
           path: ${{ runner.temp }}/jenkins-cli
 
       - name: Use the downloaded CLI
-        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
+          cli="$RUNNER_TEMP/jenkins-cli/jenkins-cli"
+          [ -f "$cli.exe" ] && cli="$cli.exe"
           # Artifacts do not keep the exec bit.
-          chmod +x "$RUNNER_TEMP/jenkins-cli/jenkins-cli"
-          echo "JENKINS_INTEGRATION_CLI_PATH=$RUNNER_TEMP/jenkins-cli/jenkins-cli" >> "$GITHUB_ENV"
+          chmod +x "$cli"
+          echo "JENKINS_INTEGRATION_CLI_PATH=$cli" >> "$GITHUB_ENV"
 
       - name: Set up Java for native Jenkins
         if: runner.os == 'macOS' || runner.os == 'Windows'
@@ -285,21 +293,13 @@ jobs:
       - uses: ./.github/actions/setup-keychain
 
       # On Linux the package script starts the keyring session itself.
+      # Windows has no shards: it runs only its own suite.
       - name: Run Jenkins integration tests
-        if: runner.os != 'Windows'
         shell: bash
         env:
           REQUIRE_KEYCHAIN_INTEGRATION: "1"
           JENKINS_INTEGRATION_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
-        run: bun run "${{ matrix.test-script }}" --shard "${{ matrix.shard }}"
-
-      # The package script's keyring wrapper is bash, for Linux only.
-      - name: Run Jenkins integration tests on Windows
-        if: runner.os == 'Windows'
-        env:
-          JENKINS_INTEGRATION_CLI_PATH: ${{ runner.temp }}/jenkins-cli/jenkins-cli.exe
-          JENKINS_INTEGRATION_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
-        run: bun scripts/run-bounded.ts --minutes 20 --memory 3G -- bun scripts/test-jenkins-integration.ts
+        run: bun run "${{ matrix.test-script }}" ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
 
       - name: Upload Jenkins fault and connection reports
         if: always()
@@ -341,8 +341,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # keychain-handoff.sh bounds each step with scripts/run-bounded.ts,
-      # which needs Bun but no installed packages.
+      # For the keyring runner and run-bounded.ts, which keychain-handoff.sh
+      # bounds each step with; neither needs installed packages.
       - uses: oven-sh/setup-bun@v2
 
       - name: Install the Rust toolchain rust-toolchain.toml pins
@@ -368,7 +368,7 @@ jobs:
 
       - name: Store with 1.1.1, read with the Rust build (Linux)
         if: runner.os == 'Linux'
-        run: bash scripts/run-with-linux-keyring.sh bash tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
+        run: bun scripts/run-with-linux-keyring.ts -- bash tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
 
       - name: Store with 1.1.1, read with the Rust build
         if: runner.os != 'Linux'

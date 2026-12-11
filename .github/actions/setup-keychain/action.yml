@@ -1,6 +1,6 @@
 name: Set up a test keychain
 description: >-
-  Linux: install the Secret Service tools that scripts/run-with-linux-keyring.sh
+  Linux: install the Secret Service tools that scripts/run-with-linux-keyring.ts
   starts. macOS: make an unlocked keychain the default. Windows: nothing;
   Credential Manager works as is.
 

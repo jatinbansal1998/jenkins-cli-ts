@@ -44,7 +44,7 @@ jobs:
       - name: Test with Linux Secret Service
         env:
           NO_COLOR: "1"
-        run: bash scripts/run-with-linux-keyring.sh cargo test --locked
+        run: bun scripts/run-with-linux-keyring.ts -- cargo test --locked
 
       - name: Test the integration harness
         env:
@@ -209,14 +209,6 @@ jobs:
         run: bun scripts/verify-release-asset.ts
 
       - name: Run downloaded asset against native Jenkins
-        if: runner.os != 'Windows'
         env:
           JENKINS_INTEGRATION_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
         run: bun run test:integration:jenkins --native
-
-      # The package script's keyring wrapper is bash, for Linux only.
-      - name: Run downloaded asset against native Jenkins on Windows
-        if: runner.os == 'Windows'
-        env:
-          JENKINS_INTEGRATION_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
-        run: bun scripts/run-bounded.ts --minutes 20 --memory 3G -- bun scripts/test-jenkins-integration.ts

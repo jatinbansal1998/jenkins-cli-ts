@@ -13,8 +13,8 @@
     "typecheck": "bun check --no-script",
     "format": "oxfmt . --write",
     "format:check": "oxfmt . --check",
-    "test:integration:jenkins": "bash scripts/run-with-linux-keyring.sh bun scripts/run-bounded.ts --minutes 20 --memory 3G -- bun scripts/test-jenkins-integration.ts",
-    "test:mutation:jenkins": "bash scripts/run-with-linux-keyring.sh bun scripts/run-bounded.ts --minutes 40 --memory 4G -- bun scripts/test-jenkins-integration.ts --mutation",
+    "test:integration:jenkins": "bun scripts/run-with-linux-keyring.ts -- bun scripts/run-bounded.ts --minutes 20 --memory 3G -- bun scripts/test-jenkins-integration.ts",
+    "test:mutation:jenkins": "bun scripts/run-with-linux-keyring.ts -- bun scripts/run-bounded.ts --minutes 40 --memory 4G -- bun scripts/test-jenkins-integration.ts --mutation",
     "test:network:jenkins": "bun scripts/run-bounded.ts --minutes 20 --memory 3G -- bun scripts/test-jenkins-integration.ts --network",
     "test:load:jenkins": "bun scripts/run-bounded.ts --minutes 25 --memory 3G -- bun scripts/test-jenkins-integration.ts --load"
   },

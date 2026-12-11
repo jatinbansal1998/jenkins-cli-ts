@@ -60,12 +60,7 @@ natively and need Java 21. macOS uses Keychain.
 
 Windows runs only `tests/integration/jenkins-windows.test.ts`: login into
 Credential Manager, a watched build, its logs and artifacts, and logout. The
-shared suites drive the CLI through POSIX tools. The package script's keyring
-wrapper is bash, so on Windows run the runner directly:
-
-```powershell
-bun scripts/run-bounded.ts --minutes 20 --memory 3G -- bun scripts/test-jenkins-integration.ts
-```
+shared suites drive the CLI through POSIX tools.
 
 ## Network faults and connection inventory
 
