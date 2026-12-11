@@ -20,8 +20,9 @@ use crate::output::{emit_json_success, print_error, print_ok};
 use crate::session::OutputMode;
 
 /// How Jenkins rejects a file without a top-level `pipeline` block, which
-/// every Scripted Pipeline is.
-const NOT_DECLARATIVE: &str = "did not contain the 'pipeline' step";
+/// every Scripted Pipeline is: the whole file quoted between the two.
+const NOT_DECLARATIVE_START: &str = "Jenkinsfile content '";
+const NOT_DECLARATIVE_END: &str = "' did not contain the 'pipeline' step";
 
 #[derive(Debug, Serialize)]
 struct LintResult {
@@ -45,10 +46,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &LintArgs) -> Result<
     let jenkinsfile = read_jenkinsfile(path)?;
     let session = open_session(ctx, global, "lint")?;
     let messages = session.client.validate_jenkinsfile(&jenkinsfile).await?;
-    if messages
-        .iter()
-        .any(|message| message.contains(NOT_DECLARATIVE))
-    {
+    if messages.iter().any(|message| is_not_declarative(message)) {
         return Err(not_declarative(path));
     }
     let mut errors: Vec<LintError> = messages
@@ -70,7 +68,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &LintArgs) -> Result<
     } else if valid {
         print_ok(&format!("{} is a valid Declarative Pipeline.", label(path)));
     } else {
-        // `file:line:column: message`, which editors and CI annotators link.
+        // `ERROR: file:line:column: message`: the prefix every error line carries.
         let file = if path == "-" { "<stdin>" } else { path };
         for error in &errors {
             print_error(&match (error.line, error.column) {
@@ -125,6 +123,13 @@ fn not_declarative(path: &str) -> CliError {
     )
 }
 
+/// The whole message, not a substring: a stage may be named with the same
+/// words, and Jenkins quotes stage names in its other errors.
+fn is_not_declarative(message: &str) -> bool {
+    let message = message.trim_end();
+    message.starts_with(NOT_DECLARATIVE_START) && message.ends_with(NOT_DECLARATIVE_END)
+}
+
 /// Jenkins ends a message with ` @ line L, column C.` when it knows where.
 fn parse_error(message: &str) -> LintError {
     static POSITION: LazyLock<Regex> =
@@ -157,6 +162,16 @@ mod tests {
                 column: Some(3),
             }
         );
+    }
+
+    #[test]
+    fn only_the_whole_missing_pipeline_message_means_not_declarative() {
+        assert!(is_not_declarative(
+            "Jenkinsfile content 'node { echo 'hi' }\n' did not contain the 'pipeline' step"
+        ));
+        assert!(!is_not_declarative(
+            "Expected one of \"steps\", \"stages\", or \"parallel\" for stage \"did not contain the 'pipeline' step\" @ line 1, column 49."
+        ));
     }
 
     #[test]

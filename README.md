@@ -125,7 +125,7 @@ jenkins-cli replay --job api --build 25 --script Jenkinsfile --follow
 
 `lint` asks Jenkins to validate a Declarative Jenkinsfile before you push it.
 It reads `./Jenkinsfile` unless you pass a path, or `-` for stdin, and prints
-each error as `file:line:column: message`. An invalid file exits `1`; with
+each error to stderr as `ERROR: file:line:column: message`. An invalid file exits `1`; with
 `--json` it is `ok: true` with `valid: false` and `errors` (`message`, plus
 `line` and `column` when Jenkins gives them). Jenkins checks the Declarative
 structure, not step names: a misspelled step passes until the build runs.

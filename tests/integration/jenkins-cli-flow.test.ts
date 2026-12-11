@@ -276,6 +276,10 @@ stage('Test') {
 }
 `;
     const scripted = "node { stage('Build') { echo 'hi' } }\n";
+    // Jenkins quotes the stage name in its error, so the words that mark a
+    // Scripted Pipeline appear in an ordinary Declarative error.
+    const decoy =
+      "pipeline {\n  agent any\n  stages {\n    stage(\"did not contain the 'pipeline' step\") { }\n  }\n}\n";
     const dir = mkdtempSync(join(tmpdir(), "jenkins-cli-lint-"));
     try {
       writeFileSync(join(dir, "Jenkinsfile"), valid);
@@ -283,6 +287,8 @@ stage('Test') {
       writeFileSync(invalidPath, invalid);
       const scriptedPath = join(dir, "scripted.groovy");
       writeFileSync(scriptedPath, scripted);
+      const decoyPath = join(dir, "decoy.groovy");
+      writeFileSync(decoyPath, decoy);
       await withCliHome(async (home) => {
         const byDefault = await runPiped(home, ["lint"], { cwd: dir });
         expect(byDefault.exitCode, byDefault.output).toBe(0);
@@ -330,6 +336,13 @@ stage('Test') {
         expect(JSON.parse(notDeclarative.stdout).error.code).toBe(
           "JENKINSFILE_NOT_DECLARATIVE",
         );
+
+        const declarative = await runPiped(home, ["lint", decoyPath, "--json"]);
+        expect(declarative.exitCode, declarative.output).toBe(1);
+        expect(JSON.parse(declarative.stdout)).toMatchObject({
+          ok: true,
+          data: { valid: false, errors: [{ line: 4, column: 5 }] },
+        });
 
         // Validation writes nothing, so Overall/Read is enough.
         const reader = await runPiped(home, ["lint"], {

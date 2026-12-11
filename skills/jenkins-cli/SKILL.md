@@ -49,7 +49,7 @@ jenkins-cli build api --branch main --param ENV=staging --watch --json
 # Rerun the last failed build
 jenkins-cli rerun api --json
 
-# Check a Declarative Jenkinsfile before pushing it (exit 1: errors, each with line and column)
+# Check a Declarative Jenkinsfile before pushing it (exit 1: errors, with line and column when Jenkins gives them)
 jenkins-cli lint Jenkinsfile --json
 ```
 

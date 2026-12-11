@@ -14,7 +14,7 @@ lists everything since the previous stable release, including its prereleases.
 
 - `lint [file]` validates a Declarative Jenkinsfile on the controller
   before you push it (default `./Jenkinsfile`, `-` for stdin). Errors print
-  as `file:line:column: message` and exit `1`; `--json` returns `valid` and
+  as `ERROR: file:line:column: message` and exit `1`; `--json` returns `valid` and
   `errors` with `line` and `column`. A Scripted Pipeline fails with
   `JENKINSFILE_NOT_DECLARATIVE` (exit 2), a controller without the
   Declarative plugin with `LINT_UNAVAILABLE` (exit 4).
