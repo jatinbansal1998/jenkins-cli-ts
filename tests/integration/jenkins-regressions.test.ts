@@ -52,6 +52,27 @@ describe.skipIf(!jenkinsUrl)("past fixes on real Jenkins", () => {
     });
   }, 60_000);
 
+  // Both read a queue item without its job. Once Jenkins forgets the item,
+  // 5 minutes after it leaves the queue, nothing names its build, and both
+  // used to wait for it forever. An id no queue item ever had reads the same.
+  test("logs and wait on a queue item Jenkins does not know exit QUEUE_ITEM_NOT_FOUND", async () => {
+    const queueUrl = `${jenkinsUrl}/queue/item/2147483647/`;
+    await withCliHome(async (home) => {
+      for (const command of ["logs", "wait"]) {
+        const result = await invokeCli(home, [
+          command,
+          "--queue-url",
+          queueUrl,
+          "--non-interactive",
+        ]);
+        expect(result.exitCode, result.output).toBe(4);
+        expect(result.stderr).toContain(
+          `ERROR: Queue item ${queueUrl} is not in the queue: its build already started, or it never existed.`,
+        );
+      }
+    });
+  }, 60_000);
+
   // decodeURIComponent throws on "%+A", so 1.x refused this source. The
   // port's hex parser took it as a newline and sent the createItem POST.
   test("create --copy-from refuses a source URL with a malformed escape", async () => {

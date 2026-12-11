@@ -160,8 +160,7 @@ async fn a_queue_item_answered_with_an_error_page_is_an_error_not_gone() {
             let output = cli(&home, &server)
                 .args(&command)
                 .args(["--non-interactive", "--queue-url", &queue_url])
-                // Bounds the run should the item read as gone: `logs` then
-                // polls for the build forever.
+                // Bounds the run should a regression leave a command polling.
                 .timeout(Duration::from_secs(30))
                 .output()
                 .unwrap();
