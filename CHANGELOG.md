@@ -64,6 +64,26 @@ agents hit them often.
 - `rerun` of a build with a password parameter sent it empty, because
   Jenkins does not report its value. The parameter is now left out, so the
   job's default applies.
+- `run` and the interactive `cancel` picker showed only each job's newest
+  build, so of two concurrent Pipeline builds the older one was missing, and
+  both were once the newer one finished. Running builds are now read from
+  the executors, which list every one.
+- `history` and `status` on a folder or multibranch project URL reported no
+  builds with exit 0. They now fail with `JOB_NOT_FOUND`, as do `wait`,
+  `logs` and `cancel`.
+- `queue --job folder/job` (or `repo/branch` in a multibranch project)
+  matched nothing, because Jenkins names a queued task by its short name.
+  The filter now also matches the full name.
+- `logs --stage deploy` failed with exit 4 when the stage is `Deploy`. A
+  stage name now matches in any case when no stage has the exact name.
+- `build --job-url` with a URL on another controller sent the profile's
+  credentials there; like every other command it now fails with
+  `CROSS_CONTROLLER_URL`.
+- An HTTP 404 error, such as `BUILD_NOT_FOUND`, quoted Jenkins' whole page
+  (header, search box, user menu, version). It now quotes only the message.
+- `wait --json` on `--timeout` reported the build as finished with result
+  `TIMEOUT`. The top-level result is still `TIMEOUT`, but `build` now says
+  it is still running (`building: true`, `result: null`).
 
 ## [1.1.0-rc.4] - 2026-10-19
 

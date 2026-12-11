@@ -39,6 +39,7 @@ const INTEGRATION_SHARDS = [
     "tests/integration/jenkins.test.ts",
     "tests/integration/jenkins-interactive-writes.test.ts",
     "tests/integration/jenkins-cli-flow.test.ts",
+    "tests/integration/jenkins-daily-bugs.test.ts",
     // Last: its final scenario triggers a build without waiting for it.
     "tests/integration/jenkins-network.test.ts",
   ],

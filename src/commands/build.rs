@@ -46,7 +46,7 @@ use crate::output::{
 };
 use crate::prompts::{self, PromptOption, Text, operation_cancelled};
 use crate::session::Session;
-use crate::targets::ensure_valid_url;
+use crate::targets::{UrlFlag, normalize_controller_target_url};
 use crate::watch::notify::notify_build_complete;
 use crate::watch::output::{
     WatchSpinner, emit_watch_message, persist_watch_message, report_outage,
@@ -386,7 +386,7 @@ async fn resolve_build_job(
     job_url: Option<&str>,
 ) -> Result<(String, String, bool), CliError> {
     if let Some(url) = normalize_optional_job_url(job_url) {
-        ensure_valid_url(&url, "job-url")?;
+        let url = normalize_controller_target_url(&url, &session.env.jenkins_url, UrlFlag::JobUrl)?;
         return Ok((url.clone(), url, false));
     }
     let jobs = load_build_jobs(session).await?;
@@ -866,10 +866,9 @@ async fn resolve_interactive_build_selection(
     session: &Session,
     request: &InteractiveBuild,
 ) -> Result<Selection, CliError> {
-    let provided_url = normalize_optional_job_url(request.job_url.as_deref());
-    if let Some(url) = &provided_url {
-        ensure_valid_url(url, "job-url")?;
-    }
+    let provided_url = normalize_optional_job_url(request.job_url.as_deref())
+        .map(|url| normalize_controller_target_url(&url, &session.env.jenkins_url, UrlFlag::JobUrl))
+        .transpose()?;
     let jobs = match provided_url {
         Some(_) => Vec::new(),
         None => load_build_jobs(session).await?,

@@ -25,10 +25,15 @@ export async function jenkinsText(url: string): Promise<string> {
   return await response.text();
 }
 
-/** Creates a top-level item from its config.xml. */
-export async function createItem(name: string, configXml: string) {
+/** Creates an item from its config.xml, at the top level or in `folder`. */
+export async function createItem(
+  name: string,
+  configXml: string,
+  folder?: string,
+) {
+  const parent = folder ? `/job/${encodeURIComponent(folder)}` : "";
   const response = await fetch(
-    `${jenkinsUrl}/createItem?name=${encodeURIComponent(name)}`,
+    `${jenkinsUrl}${parent}/createItem?name=${encodeURIComponent(name)}`,
     {
       method: "POST",
       headers: {

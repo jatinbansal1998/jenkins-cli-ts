@@ -10,6 +10,7 @@ use crate::error::CliError;
 use crate::format::json::{JsonQueueItem, json_queue_item, queue_state};
 use crate::format::{format_table, truncate_cell};
 use crate::jenkins::models::QueueItemSummary;
+use crate::jenkins::urls::job_url_to_full_name;
 use crate::output::{emit_json_success, print_line, print_ok};
 use crate::prompts::{self, PromptOption};
 use crate::session::Session;
@@ -124,14 +125,16 @@ async fn load_queue_items(
         .list_queue_items()
         .await?
         .into_iter()
+        // Jenkins names a queued task by its short name (`main` for a
+        // multibranch branch); its URL gives the full `folder/job` name.
         .filter(|item| {
-            needle.is_empty()
-                || item
-                    .job_name
-                    .as_deref()
-                    .unwrap_or_default()
-                    .to_lowercase()
-                    .contains(&needle)
+            let name = item
+                .job_url
+                .as_deref()
+                .and_then(job_url_to_full_name)
+                .or_else(|| item.job_name.clone())
+                .unwrap_or_default();
+            needle.is_empty() || name.to_lowercase().contains(&needle)
         })
         .collect())
 }

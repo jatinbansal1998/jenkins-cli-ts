@@ -41,7 +41,6 @@ const REPLAY_SEARCH_DEPTH: u64 = 20;
 const BUILD_ACTION_FIELDS: &str = "parameters[_class,name,value],_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls,causes[shortDescription,userId,userName]";
 const BUILD_POLL_FIELDS: &str = "number,result,building,timestamp,duration,estimatedDuration,actions[_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls]";
 const FOLDER_LEAF_FIELDS: &str = "_class,name,fullName,url,disabled,lastBuild[number,url,result,building,timestamp,duration,estimatedDuration]";
-const RUNNING_BUILD_LEAF_FIELDS: &str = "_class,name,fullName,url,lastBuild[number,url,building]";
 /// Jenkins reads a config.xml POST as text; without a charset the servlet
 /// container decodes it as ISO-8859-1 and corrupts non-ASCII characters.
 const XML_CONTENT_TYPE: &str = "application/xml; charset=UTF-8";
@@ -170,25 +169,33 @@ impl JenkinsClient {
         Ok(jobs)
     }
 
+    /// Every build an executor runs. A job's `lastBuild` would miss an older
+    /// build running beside a newer one, as concurrent Pipeline builds often
+    /// do; a Pipeline holds a one-off executor for its whole run, and its
+    /// `node` blocks show the same build again.
     pub async fn list_running_builds(&self) -> Result<Vec<RunningBuild>, CliError> {
-        let url = self.with_base(&format!(
-            "api/json?tree=jobs[{}]",
-            self.folder_tree(RUNNING_BUILD_LEAF_FIELDS)
-        ));
-        let data: ApiJobsResponse = self.http.get_json(&url, "list running builds").await?;
-        let Some(items) = data.jobs else {
+        let url = self.with_base(
+            "computer/api/json?tree=computer[executors[currentExecutable[number,url]],oneOffExecutors[currentExecutable[number,url]]]",
+        );
+        let payload: ApiComputerResponse = self.http.get_json(&url, "list running builds").await?;
+        let Some(computers) = payload.computer else {
             return Err(CliError::new(
                 ErrorCode::JenkinsInvalidResponse,
                 "Unexpected Jenkins response when listing running builds.",
                 vec!["Try again after checking the Jenkins connection.".to_string()],
             ));
         };
-        let leaves = self
-            .collect_folder_items(items, RUNNING_BUILD_LEAF_FIELDS, "running builds")
-            .await?;
         let mut builds = Vec::new();
         let mut seen = HashSet::new();
-        for build in leaves.iter().filter_map(normalize_running_build) {
+        let executables = computers.iter().flat_map(|computer| {
+            computer
+                .executors
+                .iter()
+                .chain(computer.one_off_executors.iter())
+                .flatten()
+                .filter_map(|executor| executor.current_executable.as_ref())
+        });
+        for build in executables.filter_map(normalize_running_build) {
             if seen.insert(normalize_job_url(&build.build_url)) {
                 builds.push(build);
             }
@@ -256,7 +263,10 @@ impl JenkinsClient {
     pub async fn get_job_disabled(&self, job_url: &str) -> Result<Option<bool>, CliError> {
         let data: ApiJobStatusResponse = self
             .http
-            .get_json(&join_url(job_url, "api/json?tree=disabled"), "job state")
+            .get_json(
+                &join_url(job_url, "api/json?tree=disabled"),
+                "fetch job state",
+            )
             .await?;
         Ok(data.disabled)
     }
@@ -267,8 +277,8 @@ impl JenkinsClient {
             job_url,
             "api/json?tree=disabled,lastBuild[number,result,building,timestamp,duration,estimatedDuration]",
         );
-        let data: ApiJobStatusResponse = self.http.get_json(&url, "job status").await?;
-        let Some(last) = data.last_build else {
+        let data: ApiJobStatusResponse = self.http.get_json(&url, "fetch job status").await?;
+        let Some(last) = data.last_build.ok_or_else(|| not_a_job(job_url))? else {
             return Ok(BuildStatus {
                 disabled: data.disabled,
                 ..BuildStatus::default()
@@ -578,7 +588,7 @@ impl JenkinsClient {
             ),
         );
         let payload: ApiBuildsResponse = self.http.get_json(&url, "list build history").await?;
-        let raw = payload.builds.unwrap_or_default();
+        let raw = payload.builds.ok_or_else(|| not_a_job(job_url))?;
         // A controller or proxy that ignores the range returns the whole
         // newest-first list, which must be windowed here or every offset
         // would show page one.
@@ -656,7 +666,8 @@ impl JenkinsClient {
     ) -> Result<Option<LastBuildSummary>, CliError> {
         let url = join_url(job_url, "api/json?tree=lastBuild[number,building,result]");
         let payload: ApiJobStatusResponse = self.http.get_json(&url, "fetch last build").await?;
-        let Some(last) = payload.last_build.filter(|b| is_build_number(b.number)) else {
+        let last = payload.last_build.ok_or_else(|| not_a_job(job_url))?;
+        let Some(last) = last.filter(|b| is_build_number(b.number)) else {
             return Ok(None);
         };
         let number = last.number.unwrap_or_default();
@@ -1841,6 +1852,20 @@ fn queue_task_job_path(path: &str) -> Option<String> {
     static JOB: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"/(job/[^/]+(?:/job/[^/]+)*)/?$").unwrap());
     JOB.captures(path).map(|caps| caps[1].to_string())
+}
+
+/// A job always reports `lastBuild` and `builds`, if only as `null` and `[]`;
+/// a folder or multibranch project reports neither, and would otherwise read
+/// as a job that was never built.
+fn not_a_job(job_url: &str) -> CliError {
+    CliError::new(
+        ErrorCode::JobNotFound,
+        format!(
+            "{} is not a job; it may be a folder or a multibranch project.",
+            normalize_job_url(job_url)
+        ),
+        vec!["Use the URL of a job inside it, such as a branch: <url>/job/<branch>/.".to_string()],
+    )
 }
 
 /// The TS warning prints the raw entry as JSON; the fields it can show are

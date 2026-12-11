@@ -468,11 +468,20 @@ fn select_stage(
             .find(|index| graph[*index].id == requested_id));
     }
     let requested_name = selector.stage.as_deref().unwrap_or_default().trim();
-    let matches: Vec<usize> = stages
-        .iter()
-        .copied()
-        .filter(|index| graph[*index].name == requested_name)
-        .collect();
+    let named = |same: &dyn Fn(&str) -> bool| -> Vec<usize> {
+        stages
+            .iter()
+            .copied()
+            .filter(|index| same(&graph[*index].name))
+            .collect()
+    };
+    // `--stage deploy` for a `Deploy` stage: an exact name wins, but a
+    // different case alone should not cost a retry.
+    let mut matches = named(&|name| name == requested_name);
+    if matches.is_empty() {
+        let requested = requested_name.to_lowercase();
+        matches = named(&|name| name.to_lowercase() == requested);
+    }
     match matches.len() {
         1 => Ok(Some(matches[0])),
         0 => Err(CliError::new(
