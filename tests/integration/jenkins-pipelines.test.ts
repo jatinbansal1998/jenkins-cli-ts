@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { post } from "./jenkins-rest";
 import {
   cliLogFiles,
   findJobCachePath,
@@ -3163,6 +3164,13 @@ describe.skipIf(!integrationEnabled)(
       const checkout = mkdtempSync(join(tmpdir(), "jenkins-cli-infer-repo-"));
       try {
         await withCliHome(async (home) => {
+          // Trigger decoy-app branch indexing on demand (not during init.groovy)
+          // so startup runs only one multibranch scan and shard 1 stays idle.
+          const scan = await post(
+            "/job/decoy-app-multibranch/build?delay=0sec",
+          );
+          expect([200, 201, 302]).toContain(scan.status);
+
           // Wait for multibranch indexing of both demo-app and decoy-app.
           await pollCli(
             home,

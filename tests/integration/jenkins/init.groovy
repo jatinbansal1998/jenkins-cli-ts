@@ -421,6 +421,10 @@ buildErrorJob.addProperty(new ParametersDefinitionProperty([
 buildErrorJob.setDefinition(new CpsScmFlowDefinition(syntheticScm, "Jenkinsfile"))
 buildErrorJob.save()
 
+// Pre-create GitSCMSource's cache dir so concurrent branch scans cannot race on
+// File.mkdirs() in a fresh tmpfs JENKINS_HOME.
+new File(jenkins.rootDir, "caches").mkdirs()
+
 def multibranchGitSource = new GitSCMSource(new File(runtimeDir, "demo-app.git").getAbsolutePath())
 multibranchGitSource.setTraits([new BranchDiscoveryTrait()])
 def multibranchSource = new BranchSource(multibranchGitSource)
@@ -447,7 +451,8 @@ workerDeployJob.setDefinition(new CpsScmFlowDefinition(workerScm, "Jenkinsfile")
 workerDeployJob.save()
 
 // Decoy multibranch on a separate repository with the same branch names
-// (`main`, `feature/infer`) so inference must ignore it.
+// (`main`, `feature/infer`) so inference must ignore it. Indexed on demand by
+// the inference test so startup runs only one multibranch scan.
 def decoyMultibranchGitSource = new GitSCMSource(new File(runtimeDir, "decoy-app.git").getAbsolutePath())
 decoyMultibranchGitSource.setTraits([new BranchDiscoveryTrait()])
 def decoyMultibranchSource = new BranchSource(decoyMultibranchGitSource)
@@ -457,7 +462,6 @@ decoyMultibranchSource.setStrategy(new DefaultBranchPropertyStrategy(
 def decoyMultibranchJob = jenkins.createProject(WorkflowMultiBranchProject.class, "decoy-app-multibranch")
 decoyMultibranchJob.getSourcesList().add(decoyMultibranchSource)
 decoyMultibranchJob.save()
-decoyMultibranchJob.scheduleBuild2(0)
 
 def failingPipelineJob = jenkins.createProject(WorkflowJob.class, "cli-pipeline-failure")
 failingPipelineJob.setDefinition(new CpsFlowDefinition('''
