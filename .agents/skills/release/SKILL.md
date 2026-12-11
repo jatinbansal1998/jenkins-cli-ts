@@ -96,6 +96,16 @@ Do not auto-format unrelated files in the release commit.
 
 ## Step 2 — Tag and push
 
+First wait for Post-merge Tests on the main commit you are releasing from to
+finish green. Pushing to `main` cancels a running post-merge run, and the
+Release workflow skips its own tests only when the release commit's parent
+already passed post-merge:
+
+```bash
+gh run list --workflow=post-merge.yml --commit "$(git rev-parse HEAD^)"
+gh run watch <run-id> --exit-status   # if it is still running
+```
+
 ```bash
 git tag "v${NEXT}"
 git push origin main
@@ -104,7 +114,8 @@ git push origin "v${NEXT}"
 
 Pushing `v*` triggers `.github/workflows/release.yml`, which:
 
-- runs tests
+- runs tests, unless the tagged commit only bumps the version on a main commit
+  that Post-merge Tests already passed
 - builds the seven platform binaries with cargo, then packages tarballs, the
   Homebrew formula and `checksums.txt` (`bun scripts/build.ts`)
 - creates/updates the release via `softprops/action-gh-release`, latest/stable for
