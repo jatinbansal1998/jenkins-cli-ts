@@ -1,0 +1,14 @@
+name: Set up the harness
+description: Install Bun and the TypeScript harness's locked dependencies
+
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@v2
+
+    - name: Install dependencies
+      shell: bash
+      # --frozen-lockfile silently resolves from package.json without bun.lock.
+      run: |
+        test -f bun.lock || { echo "::error::bun.lock is missing"; exit 1; }
+        bun install --frozen-lockfile
