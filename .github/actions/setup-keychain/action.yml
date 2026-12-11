@@ -1,0 +1,29 @@
+name: Set up a test keychain
+description: >-
+  Linux: install the Secret Service tools that scripts/run-with-linux-keyring.sh
+  starts. macOS: make an unlocked keychain the default. Windows: nothing;
+  Credential Manager works as is.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Linux keyring tooling
+      if: runner.os == 'Linux'
+      shell: bash
+      # strace and util-linux are for the network-audit scenarios.
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libsecret-tools gnome-keyring dbus dbus-x11 util-linux strace
+
+    - name: Configure unlocked macOS test keychain
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        set -euo pipefail
+        TEST_KEYCHAIN="$RUNNER_TEMP/jenkins-cli-test.keychain-db"
+        security create-keychain -p "jenkins-cli-ci" "$TEST_KEYCHAIN"
+        security set-keychain-settings -lut 21600 "$TEST_KEYCHAIN"
+        security unlock-keychain -p "jenkins-cli-ci" "$TEST_KEYCHAIN"
+        security list-keychains -d user -s "$TEST_KEYCHAIN"
+        security default-keychain -d user -s "$TEST_KEYCHAIN"
+        echo "JENKINS_CLI_TEST_KEYCHAIN=$TEST_KEYCHAIN" >> "$GITHUB_ENV"

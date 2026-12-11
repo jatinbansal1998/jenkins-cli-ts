@@ -67,10 +67,11 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10; the action publishes no version tags
-        with:
-          toolchain: 1.100.1
-          targets: ${{ matrix.target }}
+      - name: Install the Rust toolchain rust-toolchain.toml pins
+        shell: bash
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add "${{ matrix.target }}"
 
       # A shared key, not the default job-based one, so tag runs restore what
       # main saved (tags may read the default branch's caches) whichever
