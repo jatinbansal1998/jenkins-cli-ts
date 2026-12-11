@@ -237,6 +237,9 @@ async fn run_command(cli: &Cli, args: &[String], ctx: &Context) -> Result<u8, Cl
         Some(Command::Replay(replay)) => {
             return crate::commands::replay::run(ctx, &cli.global, replay).await;
         }
+        Some(Command::Lint(lint)) => {
+            return crate::commands::lint::run(ctx, &cli.global, lint).await;
+        }
         Some(Command::Create(create)) => {
             crate::commands::create::run(ctx, &cli.global, create).await
         }

@@ -17,7 +17,7 @@ use jenkins_cli::logger::Logger;
 use jenkins_cli::session::{OutputMode, Session};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{body_string_contains, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// The logger stays silent: debug is off and the client never logs errors
@@ -99,6 +99,34 @@ async fn a_redirect_answering_a_config_write_is_reported_as_a_login_redirect() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::JenkinsLoginRedirect);
+}
+
+/// The disposable controller always has the Declarative Pipeline plugin, so
+/// one without it is Jenkins' recorded 404 for an unknown action, served at
+/// the validator's path.
+#[tokio::test]
+async fn lint_on_a_controller_without_the_declarative_plugin_is_unavailable() {
+    let reply = &recorded("post-missing-action")["response"];
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/pipeline-model-converter/validateJenkinsfile"))
+        .and(body_string_contains("jenkinsfile=pipeline"))
+        .respond_with(
+            ResponseTemplate::new(reply["status"].as_u64().unwrap() as u16)
+                .insert_header(
+                    "content-type",
+                    reply["headers"]["content-type"].as_str().unwrap(),
+                )
+                .set_body_string(reply["body"].as_str().unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let error = client(&server.uri(), "alice")
+        .validate_jenkinsfile("pipeline { agent any }")
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::LintUnavailable);
 }
 
 #[tokio::test]

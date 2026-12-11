@@ -40,6 +40,8 @@ pub enum ErrorCode {
     InputActionAmbiguous,
     InputConfirmationRequired,
     ConfigInvalid,
+    /// The file is not a Declarative Pipeline, the only kind Jenkins validates.
+    JenkinsfileNotDeclarative,
     /// HTTP 400: Jenkins refused the request as sent, e.g. an invalid parameter value.
     JenkinsBadRequest,
 
@@ -69,6 +71,8 @@ pub enum ErrorCode {
     ProfileNotFound,
     ReplayUnavailable,
     ReplayScriptNotFound,
+    /// The controller lacks the Declarative Pipeline plugin's validator.
+    LintUnavailable,
 
     ProfileProtected,
 
@@ -120,6 +124,7 @@ impl ErrorCode {
             | InputActionAmbiguous
             | InputConfirmationRequired
             | ConfigInvalid
+            | JenkinsfileNotDeclarative
             | JenkinsBadRequest => EXIT_USAGE,
 
             CredentialsMissing
@@ -147,7 +152,8 @@ impl ErrorCode {
             | ArtifactNotFound
             | ProfileNotFound
             | ReplayUnavailable
-            | ReplayScriptNotFound => EXIT_NOT_FOUND,
+            | ReplayScriptNotFound
+            | LintUnavailable => EXIT_NOT_FOUND,
 
             ProfileProtected => EXIT_PROTECTED_PROFILE,
 

@@ -111,6 +111,7 @@ such as `status` and `logs` use the latest build unless you select one explicitl
 | Inspect a build | `status`, `history`, `logs`, `tests`, `changes`, `artifacts`         |
 | Change work     | `build`, `cancel`, `rerun`, `replay`, `input approve`, `input abort` |
 | Manage items    | `config`, `create`                                                   |
+| Check a change  | `lint`                                                               |
 
 `replay` runs a Pipeline build again with an edited Jenkinsfile, without
 committing it, like the Replay button in Jenkins. The new build reuses the
@@ -121,6 +122,24 @@ jenkins-cli replay --job api --build 25 --print-script > Jenkinsfile
 # edit Jenkinsfile
 jenkins-cli replay --job api --build 25 --script Jenkinsfile --follow
 ```
+
+`lint` asks Jenkins to validate a Declarative Jenkinsfile before you push it.
+It reads `./Jenkinsfile` unless you pass a path, or `-` for stdin, and prints
+each error as `file:line:column: message`. An invalid file exits `1`; with
+`--json` it is `ok: true` with `valid: false` and `errors` (`message`, plus
+`line` and `column` when Jenkins gives them). Jenkins checks the Declarative
+structure, not step names: a misspelled step passes until the build runs.
+Validation commits nothing, so a read-only profile can lint.
+
+```bash
+jenkins-cli lint
+jenkins-cli lint ci/Jenkinsfile --json
+```
+
+Jenkins validates only Declarative Pipelines. A Scripted Pipeline (`node { }`)
+fails with `JENKINSFILE_NOT_DECLARATIVE` (exit `2`); try it with `replay
+--script` instead. A controller without the Pipeline: Declarative plugin fails
+with `LINT_UNAVAILABLE` (exit `4`).
 
 `config` prints a job's or folder's `config.xml`; `config --apply` replaces it,
 for example to change a Pipeline job's script for good. Jenkins validates the XML
@@ -321,7 +340,7 @@ build result instead, which `--json` reports as `data.result` with `ok: true`.
 | Exit  | Meaning                                                                                      | Example error codes                                            |
 | ----- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | `0`   | Success                                                                                      |                                                                |
-| `1`   | The build finished `FAILURE` under a watch, or another error                                 | `CANCEL_INCOMPLETE`, `UPDATE_FAILED`, `UNEXPECTED_ERROR`       |
+| `1`   | The build finished `FAILURE` under a watch, `lint` found errors, or another error            | `CANCEL_INCOMPLETE`, `UPDATE_FAILED`, `UNEXPECTED_ERROR`       |
 | `2`   | Usage: invalid flags, arguments, or config file, or a request Jenkins rejected with HTTP 400 | `INVALID_USAGE`, `INVALID_BUILD_SELECTOR`, `CONFIG_INVALID`    |
 | `3`   | Authentication: missing, unreadable, or rejected credentials                                 | `CREDENTIALS_MISSING`, `JENKINS_AUTH_ERROR`                    |
 | `4`   | Not found: job, build, stage, queue item, input, artifact, or profile                        | `JOB_NOT_FOUND`, `BUILD_NOT_FOUND`, `JENKINS_NOT_FOUND`        |

@@ -80,6 +80,8 @@ pub enum Command {
     Rerun(BuildTargetArgs),
     #[command(about = "Run a Pipeline build again with an edited Jenkinsfile", after_help = REPLAY_HELP)]
     Replay(ReplayArgs),
+    #[command(about = "Check a Declarative Jenkinsfile with Jenkins before you push it")]
+    Lint(LintArgs),
     #[command(
         about = "Pending Pipeline input actions: list, approve, abort",
         subcommand_required = true
@@ -655,6 +657,18 @@ pub struct ReplayArgs {
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct LintArgs {
+    #[arg(
+        value_name = "file",
+        default_value = "Jenkinsfile",
+        help = "Jenkinsfile to check (default: ./Jenkinsfile; - for stdin)"
+    )]
+    pub file: String,
+    #[command(flatten)]
+    pub json: JsonArg,
+}
+
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct InputMutationArgs {
     #[command(flatten)]
     pub target: BuildTargetArgs,
@@ -743,6 +757,7 @@ impl Command {
             Command::Nodes(_) => vec!["nodes"],
             Command::Rerun(_) => vec!["rerun"],
             Command::Replay(_) => vec!["replay"],
+            Command::Lint(_) => vec!["lint"],
             Command::Input { command } => vec![
                 "input",
                 match command {

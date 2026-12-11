@@ -53,14 +53,15 @@ Scripting and AI agents:
   Pass --non-interactive to disable every prompt and fail fast; --json/--jsonl imply it.
   --json: list, params, build, status, history, wait, tests, changes, artifacts,
           run, cancel, config --apply, create, queue, nodes, rerun, replay,
-          input list/approve/abort,
+          lint, input list/approve/abort,
           auth status/list/current, update --check, and help.
   --jsonl: logs.
   Output lines are prefixed OK: (success), ERROR: (failure), HINT: (guidance).
   Exit code is 0 on success and non-zero on any error. build --watch, wait,
   replay --follow, and status --watch outside its menu exit 1 for FAILURE,
   7 for UNSTABLE, 8 for ABORTED, 9 for NOT_BUILT; they and logs --follow exit 6
-  if Jenkins stays unavailable for 10 minutes.
+  if Jenkins stays unavailable for 10 minutes. lint exits 1 for an invalid
+  Jenkinsfile.
   Run "$0 help --full" to print every command's full option reference at once.
   Run "$0 help --json" for the same catalog as one JSON document.
   Unsupported --json combinations fail with a clear message, never an unknown flag.
@@ -233,6 +234,14 @@ Command-specific options:
                       also the result)
     The new build reuses the source build's parameters.
 
+  lint:
+    [file]            Jenkinsfile to check [default: ./Jenkinsfile]; - reads
+                      stdin
+    --json            Output the file, valid, and errors with line and column
+    Jenkins validates Declarative Pipelines only; a Scripted one fails with
+    JENKINSFILE_NOT_DECLARATIVE, and a controller without the Declarative
+    plugin with LINT_UNAVAILABLE.
+
   input list / approve / abort:
     [job-name]        Job name or description
     --job <text>      Job name or description
@@ -301,7 +310,7 @@ Command-specific options:
     rerun last build, replay, input approve/abort, and the same actions reached
     from list/build/status/history menus. Everything that only reads (list,
     params, config, status, wait, logs, tests, changes, history, queue, nodes,
-    artifacts, replay --print-script, input list, auth) still works. A direct --url pointing
+    artifacts, replay --print-script, lint, input list, auth) still works. A direct --url pointing
     at a read-only profile's controller is read-only too. Blocked runs exit
     non-zero; with --json they emit one document with code PROFILE_PROTECTED.
 
