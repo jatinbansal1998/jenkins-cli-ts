@@ -156,8 +156,9 @@ pub async fn load_jobs(
     // An unparsable date reads as fresh, as it did in 1.x.
     if let Ok(fetched_at) = DateTime::parse_from_rfc3339(&cache.fetched_at) {
         let age_ms = (Utc::now() - fetched_at.with_timezone(&Utc)).num_milliseconds();
-        if age_ms > CACHE_TTL_MS {
-            schedule_background_refresh(client, env, cache_dir)?;
+        // Only the command that starts the refresh says so: while it runs,
+        // every other command would repeat the hint.
+        if age_ms > CACHE_TTL_MS && schedule_background_refresh(client, env, cache_dir)? {
             output::print_hint(&format!(
                 "Job cache is {} old; refreshing it in the background. Run `jenkins-cli list --refresh` to wait for fresh data.",
                 format_age(age_ms)
@@ -278,14 +279,16 @@ fn format_age(age_ms: i64) -> String {
     }
 }
 
+/// Starts a detached refresh worker; false when one is already running or
+/// none could be started.
 fn schedule_background_refresh(
     client: &JenkinsClient,
     env: &JobCacheEnv,
     cache_dir: &Path,
-) -> Result<(), CliError> {
+) -> Result<bool, CliError> {
     let lock_path = refresh_lock_path(cache_dir, &env.jenkins_url);
     if fs::create_dir_all(cache_dir).is_err() || !acquire_refresh_lock(&lock_path) {
-        return Ok(());
+        return Ok(false);
     }
     let spawned = client.resolve_api_token().and_then(|token| {
         let payload = RefreshPayload {
@@ -308,8 +311,9 @@ fn schedule_background_refresh(
         if error.code == ErrorCode::JenkinsAuthError {
             return Err(error);
         }
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Create-exclusive, so only one command starts a worker. A marker older

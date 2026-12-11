@@ -517,6 +517,16 @@ describe.skipIf(!integrationEnabled)(
           }),
         );
 
+        // A refresh another command started is still running: this one
+        // neither starts a second nor repeats the hint.
+        await Bun.write(lockPath, new Date().toISOString());
+        const duringRefresh = await runCli(home, ["list", "--json"]);
+        expect(duringRefresh.stderr).toBe("");
+        expect(JSON.parse(await Bun.file(cachePath).text()).fetchedAt).toBe(
+          staleFetchedAt,
+        );
+        rmSync(lockPath);
+
         const stale = await runCli(home, ["list", "--json"]);
         expect(stale.stderr).toContain("refreshing it in the background");
         const staleNames = (
