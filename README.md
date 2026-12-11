@@ -380,6 +380,24 @@ The linux-x64 binary is 12.0 MB (was 120.3 MB) and its gzip tarball 5.0 MB
 (was 56.5 MB). Commands that call Jenkins gain less wall time because most of
 it is spent waiting on the controller: `logs` takes 49 ms but only 4 ms of CPU.
 
+### Compressed responses
+
+The CLI asks Jenkins for gzip-compressed responses. The job list that
+`list --refresh` and the background cache refresh download shrinks 22–26×, which
+matters most on a VPN or a remote controller. Medians of 12 runs of
+`list --refresh --json` on a 4 vCPU Linux VM against a local Jenkins 2.568.1,
+with synthetic jobs each built once; slower links simulated with Toxiproxy
+(bandwidth limit and latency on responses).
+
+| Measure                  | 344 jobs, plain → gzip | 5,044 jobs, plain → gzip |
+| ------------------------ | ---------------------- | ------------------------ |
+| Job list on the wire     | 143 → 6.4 KB (22×)     | 2,270 → 87 KB (26×)      |
+| Local (loopback)         | 20 → 20 ms             | 96 → 103 ms              |
+| 10 Mbit/s, 20 ms latency | 134 → 42 ms (3.2×)     | 1,867 → 136 ms (13.7×)   |
+| 2 Mbit/s, 50 ms latency  | 594 → 71 ms (8.4×)     | 9,183 → 433 ms (21×)     |
+
+On loopback, compressing costs Jenkins about what the smaller transfer saves.
+
 ## Diagnostics and privacy
 
 Use `auth status` to diagnose credentials and `--debug` for API diagnostics.
