@@ -10,7 +10,7 @@ use chrono::Utc;
 use fancy_regex::Regex;
 use indexmap::IndexMap;
 
-use super::{job_query, non_interactive};
+use super::job_query;
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::LogsArgs;
 use crate::context::Context;
@@ -22,7 +22,7 @@ use crate::output::{
     JsonLogEvent, JsonLogIdentity, emit_json_log_event, print_hint, print_warning, write_stdout,
 };
 use crate::prompts::{self, PromptOption, Text};
-use crate::session::{Session, is_interactive};
+use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 use crate::util::parse_duration_ms;
 use crate::watch::JenkinsOutage;
@@ -63,19 +63,14 @@ struct Effective {
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &LogsArgs) -> Result<u8, CliError> {
     let jsonl = flag(args.jsonl, args.no_jsonl) == Some(true);
-    let session = Session::open(ctx, global, "logs", is_interactive(ctx, global, jsonl))?;
-    run_with(ctx, &session, global, args).await
+    let session = Session::open(ctx, global, "logs", jsonl)?;
+    run_with(ctx, &session, args).await
 }
 
 /// `run` on an open session, as the interactive menus call it.
-pub async fn run_with(
-    ctx: &Context,
-    session: &Session,
-    global: &GlobalArgs,
-    args: &LogsArgs,
-) -> Result<u8, CliError> {
-    let jsonl = flag(args.jsonl, args.no_jsonl) == Some(true);
-    let non_interactive = non_interactive(ctx, global) || jsonl;
+pub async fn run_with(ctx: &Context, session: &Session, args: &LogsArgs) -> Result<u8, CliError> {
+    let jsonl = session.mode == OutputMode::Json;
+    let interactive = session.interactive();
     let mut effective = validate_options(ctx, args, jsonl)?;
     let poll_ms = match args.poll.as_deref().filter(|poll| !poll.trim().is_empty()) {
         Some(poll) => parse_duration_ms(poll, "--poll")?,
@@ -88,10 +83,9 @@ pub async fn run_with(
         ));
     }
 
-    let interactive = !non_interactive && ctx.stdin_is_tty && ctx.stdout_is_tty;
     // A cancelled prompt ends the command quietly, as in TS.
     let Some((build_url, job_label)) =
-        resolve_log_target(session, args, non_interactive, interactive, poll_ms).await?
+        resolve_log_target(session, args, interactive, poll_ms).await?
     else {
         return Ok(0);
     };
@@ -126,7 +120,7 @@ pub async fn run_with(
         &effective,
         poll_ms,
         jsonl,
-        non_interactive,
+        !interactive,
         status,
     )
     .await
@@ -382,7 +376,6 @@ async fn choose_log_view(
 async fn resolve_log_target(
     session: &Session,
     args: &LogsArgs,
-    non_interactive: bool,
     interactive: bool,
     poll_ms: u64,
 ) -> Result<Option<(String, String)>, CliError> {
@@ -395,7 +388,7 @@ async fn resolve_log_target(
         allow_queue: true,
         ..SelectorArgs::default()
     };
-    match resolve_build_selector(session, &selector, non_interactive).await? {
+    match resolve_build_selector(session, &selector, !interactive).await? {
         ResolvedTarget::Build {
             build_url,
             job_label,

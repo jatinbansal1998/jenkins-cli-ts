@@ -4,7 +4,7 @@
 use chrono::{Local, TimeZone};
 use serde::Serialize;
 
-use super::{job_query, non_interactive, open_session};
+use super::{job_query, open_session};
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::ChangesArgs;
 use crate::context::Context;
@@ -14,7 +14,7 @@ use crate::jenkins::models::{
     BuildCause, BuildCauseType, BuildChange, BuildChangeSet, BuildChangesReport,
 };
 use crate::output::{emit_json_success, write_stdout};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 
 const MAX_CHANGES_LIMIT: f64 = 1_000.0;
@@ -57,12 +57,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ChangesArgs) -> Resu
         build_url: args.build_url.build_url.clone(),
         ..SelectorArgs::default()
     };
-    let target = resolve_build_selector(
-        &session,
-        &selector,
-        non_interactive(ctx, global) || global.json,
-    )
-    .await?;
+    let target = resolve_build_selector(&session, &selector, !session.interactive()).await?;
     let build_url = match target {
         ResolvedTarget::Build { build_url, .. } => build_url,
         other => last_build_url(&session, other).await?,
@@ -72,7 +67,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ChangesArgs) -> Resu
         .client
         .get_build_changes(&build_url, limit, include_paths)
         .await?;
-    if global.json {
+    if session.mode == OutputMode::Json {
         emit_json_success(
             "changes",
             &JsonChanges {

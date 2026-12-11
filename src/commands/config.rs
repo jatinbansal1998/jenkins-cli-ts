@@ -6,14 +6,14 @@ use std::io::Read;
 
 use serde::Serialize;
 
-use super::{job_query, non_interactive, open_session};
+use super::{job_query, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ConfigArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
 use crate::context::Context;
 use crate::error::CliError;
 use crate::output::{emit_json_success, print_ok, write_stdout};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
 use crate::targets::{JobTarget, resolve_job_target};
 
 #[derive(Debug, Serialize)]
@@ -48,9 +48,9 @@ pub async fn run(
             vec!["Remove one of the flags and try again.".to_string()],
         ));
     }
-    let non_interactive = non_interactive(ctx, global) || global.json;
+    let non_interactive = !session.interactive();
     let Some(path) = &args.apply else {
-        if global.json {
+        if session.mode == OutputMode::Json {
             return Err(CliError::usage(
                 "config prints raw XML; --json only works with --apply.",
                 vec!["Drop --json to print the config, or pass --apply <file>.".to_string()],
@@ -73,7 +73,7 @@ pub async fn run(
         .client
         .update_job_config_xml(&target.job_url, &config_xml)
         .await?;
-    if global.json {
+    if session.mode == OutputMode::Json {
         emit_json_success(
             "config",
             &Applied {

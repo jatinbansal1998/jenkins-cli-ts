@@ -4,7 +4,6 @@
 //! every start checks the cached copy, so a command never waits on GitHub.
 
 use std::cmp::Ordering;
-use std::io::IsTerminal;
 use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
@@ -19,6 +18,7 @@ use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::logger::iso;
 use crate::process::spawn_detached;
+use crate::session::{ModeFlags, OutputMode};
 
 /// The hidden command the detached worker runs.
 pub const REFRESH_COMMAND: &str = "refresh-version-policy";
@@ -103,7 +103,7 @@ pub async fn enforce(
     else {
         return Ok(());
     };
-    if !is_interactive(args, startup, ctx.stdout_is_tty) {
+    if output_mode(args, startup, ctx) != OutputMode::Interactive {
         return Err(error);
     }
     let github = GitHub::new(GITHUB_API_BASE, current_version, None, &ctx.logger)
@@ -118,19 +118,20 @@ pub async fn enforce(
     .map_err(|_| error)
 }
 
+/// The command's mode from the raw arguments, which are not parsed yet.
 /// `--json` and `--jsonl` count as non-interactive here too: TS left them
 /// out, so a structured run at a terminal printed update progress into its
 /// JSON output.
-fn is_interactive(args: &[String], startup: &StartupFlags, stdout_is_tty: bool) -> bool {
-    let non_interactive = args
-        .iter()
-        .any(|arg| arg == "--non-interactive" || arg == "--nonInteractive");
-    !non_interactive
-        && !startup.quiet
-        && !startup.json
-        && !startup.jsonl
-        && std::io::stdin().is_terminal()
-        && stdout_is_tty
+fn output_mode(args: &[String], startup: &StartupFlags, ctx: &Context) -> OutputMode {
+    let flags = ModeFlags {
+        non_interactive: args
+            .iter()
+            .any(|arg| arg == "--non-interactive" || arg == "--nonInteractive"),
+        quiet: startup.quiet,
+        json: startup.json,
+        jsonl: startup.jsonl,
+    };
+    OutputMode::decide(flags, ctx.stdin_is_tty, ctx.stdout_is_tty)
 }
 
 /// Starts the refresh worker when the cached policy is over an hour old.

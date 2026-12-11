@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::logs::{DEFAULT_LOG_POLL_MS, follow_build, wait_for_queued_build};
 use super::wait::{WaitOptions, WaitTarget, wait_for_build};
-use super::{job_query, non_interactive, open_session};
+use super::{job_query, open_session};
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::ReplayArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -20,7 +20,7 @@ use crate::jenkins::http::{PostSubmission, RejectionKind};
 use crate::jenkins::models::{ReplayScripts, TriggerBuildResult};
 use crate::jobs::state::record_recent_job;
 use crate::output::{emit_json_success, print_ok, print_warning, write_stdout};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 
 /// How long to look for the build a replay started before giving up.
@@ -68,8 +68,14 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ReplayArgs) -> Resul
     };
     let print_script = flag(args.print_script, args.no_print_script) == Some(true);
     let follow = flag(args.follow, args.no_follow) == Some(true);
-    validate_options(args, &selector, print_script, follow, global.json)?;
-    let non_interactive = non_interactive(ctx, global) || global.json;
+    validate_options(
+        args,
+        &selector,
+        print_script,
+        follow,
+        session.mode == OutputMode::Json,
+    )?;
+    let non_interactive = !session.interactive();
     if print_script || args.print_loaded.is_some() {
         let target = resolve_replay_target(&session, &selector, non_interactive).await?;
         let scripts = session.client.get_replay_scripts(&target.build_url).await?;
@@ -80,7 +86,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ReplayArgs) -> Resul
         return Ok(0);
     }
     let replay = submit_replay(&session, args, &selector, non_interactive).await?;
-    if global.json {
+    if session.mode == OutputMode::Json {
         let source = JsonSource {
             build_url: replay.source.build_url.clone(),
             build_number: replay.source.build_number,

@@ -5,8 +5,7 @@ use std::cell::Cell;
 use super::input::{PendingInputsTarget, run_pending_inputs_menu};
 use super::wait::watch_from_menu;
 use super::{
-    build, cancel, command_args, history, logs, non_interactive, open_session, params, parse_limit,
-    rerun, status,
+    build, cancel, command_args, history, logs, open_session, params, parse_limit, rerun, status,
 };
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ListOptions;
@@ -22,7 +21,8 @@ use crate::jobs::fuzzy::{
 };
 use crate::jobs::load_jobs;
 use crate::output::{emit_json_success_cached_at, print_line, print_ok};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
+use crate::targets::resolve_job_target;
 
 pub async fn run(
     ctx: &Context,
@@ -49,14 +49,14 @@ pub async fn run(
         })
         .collect();
     let search = options.search.as_deref().map(str::trim).unwrap_or_default();
-    if !global.json && !non_interactive(ctx, global) {
-        return run_menu(ctx, &session, global, &jobs, search).await;
+    if session.interactive() {
+        return run_menu(ctx, &session, &jobs, search).await;
     }
     let mut matches = filtered_jobs(&jobs, search);
     if let Some(limit) = limit {
         matches.truncate(limit);
     }
-    if global.json {
+    if session.mode == OutputMode::Json {
         let data: Vec<JenkinsJob> = matches
             .into_iter()
             .map(|job| JenkinsJob {
@@ -82,7 +82,6 @@ pub async fn run(
 async fn run_menu(
     ctx: &Context,
     session: &Session,
-    global: &GlobalArgs,
     jobs: &[JenkinsJob],
     search: &str,
 ) -> Result<u8, CliError> {
@@ -106,7 +105,7 @@ async fn run_menu(
         },
         job_display_name,
         async |action, job: &JenkinsJob| {
-            let result = run_action(ctx, session, global, action, job, &exit_code).await;
+            let result = run_action(ctx, session, action, job, &exit_code).await;
             menu_action_result(ctx, result)
         },
     )
@@ -117,29 +116,26 @@ async fn run_menu(
 async fn run_action(
     ctx: &Context,
     session: &Session,
-    global: &GlobalArgs,
     action: MenuAction,
     job: &JenkinsJob,
     exit_code: &Cell<u8>,
 ) -> Result<ActionEffect, CliError> {
     let job_url = vec![format!("--job-url={}", job.url)];
-    // Parameters and status print once and return to the menu, as in TS.
-    let quiet_global = GlobalArgs {
-        non_interactive: true,
-        ..global.clone()
-    };
     match action {
         MenuAction::Build => {
-            return build::run_from_menu(ctx, session, global, &job.url, exit_code).await;
+            return build::run_from_menu(ctx, session, &job.url, exit_code).await;
         }
         MenuAction::ViewParams => {
-            params::run_with(ctx, session, &quiet_global, &command_args(&job_url)).await?;
+            // With the job's URL given, nothing is left to prompt for.
+            params::run_with(session, &command_args(&job_url)).await?;
         }
         MenuAction::Status => {
-            status::run_with(ctx, session, &quiet_global, &command_args(&job_url)).await?;
+            // Printed once, back to this menu, as in TS.
+            let target = resolve_job_target(session, None, Some(&job.url), true).await?;
+            status::show_job(ctx, session, target, false, None).await?;
         }
         MenuAction::History => {
-            history::run_with(ctx, session, global, &command_args(&job_url)).await?;
+            history::run_with(ctx, session, &command_args(&job_url)).await?;
         }
         MenuAction::Watch => {
             let waited = watch_from_menu(ctx, session, job_url[0].clone(), None).await?;
@@ -148,7 +144,7 @@ async fn run_action(
             }
         }
         MenuAction::Logs => {
-            logs::run_with(ctx, session, global, &command_args(&job_url)).await?;
+            logs::run_with(ctx, session, &command_args(&job_url)).await?;
         }
         MenuAction::PendingInputs => {
             let label = job_display_label(job);
@@ -161,10 +157,10 @@ async fn run_action(
             run_pending_inputs_menu(ctx, session, opened_from).await?;
         }
         MenuAction::Cancel => {
-            cancel::run_with(ctx, session, global, &command_args(&job_url)).await?;
+            cancel::run_with(ctx, session, &command_args(&job_url)).await?;
         }
         MenuAction::Rerun => {
-            rerun::run_with(ctx, session, global, &command_args(&job_url)).await?;
+            rerun::run_with(session, &command_args(&job_url)).await?;
         }
         MenuAction::RerunLast => rerun::run_rerun_last(session, &job.url).await?,
         MenuAction::Search | MenuAction::Exit | MenuAction::Done => {

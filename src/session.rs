@@ -1,5 +1,5 @@
 //! What a Jenkins command gets before it runs: the resolved connection, a
-//! client and whether it may prompt. Ported from `loadContextEnv`,
+//! client and its output mode. Ported from `loadContextEnv`,
 //! `buildContext` and `prepareContext` in `src/index.ts`.
 
 use std::path::PathBuf;
@@ -22,17 +22,64 @@ pub struct Session {
     pub env: EnvConfig,
     pub client: JenkinsClient,
     pub cache_dir: PathBuf,
+    pub mode: OutputMode,
+}
+
+/// How a run talks to its user, decided once from the flags and terminals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputMode {
+    /// Prompts, pickers and menus.
+    Interactive,
+    /// Text without prompts.
+    Plain,
+    /// `--json` or `--jsonl`: nothing but the document on stdout.
+    Json,
+}
+
+/// The flags `OutputMode::decide` reads, from parsed arguments or, before
+/// parsing, from the raw ones.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ModeFlags {
+    pub non_interactive: bool,
+    pub quiet: bool,
+    pub json: bool,
+    pub jsonl: bool,
+}
+
+impl OutputMode {
+    /// Structured output never prompts. `--quiet` implies
+    /// `--non-interactive`, and so does no terminal on stdin or stdout:
+    /// piped stdio, as agents and scripts run commands, would fail the first
+    /// prompt.
+    pub fn decide(flags: ModeFlags, stdin_is_tty: bool, stdout_is_tty: bool) -> OutputMode {
+        if flags.json || flags.jsonl {
+            OutputMode::Json
+        } else if flags.non_interactive || flags.quiet || !stdin_is_tty || !stdout_is_tty {
+            OutputMode::Plain
+        } else {
+            OutputMode::Interactive
+        }
+    }
 }
 
 impl Session {
     /// `command` is the dispatch name (`wait`, `auth status`); `wait` keeps
     /// `--timeout` as its overall deadline rather than the request timeout.
+    /// `jsonl` is `logs --jsonl`, the one command-level structured flag.
     pub fn open(
         ctx: &Context,
         global: &GlobalArgs,
         command: &str,
-        interactive: bool,
+        jsonl: bool,
     ) -> Result<Session, CliError> {
+        let flags = ModeFlags {
+            non_interactive: global.non_interactive,
+            quiet: global.quiet,
+            json: global.json,
+            jsonl,
+        };
+        let mode = OutputMode::decide(flags, ctx.stdin_is_tty, ctx.stdout_is_tty);
+        let interactive = mode == OutputMode::Interactive;
         let loaded = read_config(&ctx.paths.config_file())?;
         let config = loaded.as_ref().map(|loaded| loaded.config.clone());
         let env = load_context_env(ctx, global, command, loaded)?;
@@ -46,22 +93,17 @@ impl Session {
             env,
             client,
             cache_dir: ctx.paths.cache_dir.clone(),
+            mode,
         })
     }
 
     pub fn job_cache_env(&self) -> JobCacheEnv {
         JobCacheEnv::from_env(&self.env)
     }
-}
 
-/// `--quiet` implies `--non-interactive`, and structured output never prompts.
-pub fn is_interactive(ctx: &Context, global: &GlobalArgs, jsonl: bool) -> bool {
-    !global.non_interactive
-        && !global.quiet
-        && !global.json
-        && !jsonl
-        && ctx.stdin_is_tty
-        && ctx.stdout_is_tty
+    pub fn interactive(&self) -> bool {
+        self.mode == OutputMode::Interactive
+    }
 }
 
 pub fn load_context_env(
@@ -180,6 +222,50 @@ pub fn prompt_target(env: &EnvConfig) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_mode_follows_flags_then_terminals() {
+        use OutputMode::{Interactive, Json, Plain};
+        let none = ModeFlags::default();
+        let non_interactive = ModeFlags {
+            non_interactive: true,
+            ..none
+        };
+        let quiet = ModeFlags {
+            quiet: true,
+            ..none
+        };
+        let json = ModeFlags { json: true, ..none };
+        let jsonl = ModeFlags {
+            jsonl: true,
+            ..none
+        };
+        // Columns: both terminals, no stdin terminal, no stdout terminal.
+        let cases = [
+            ("no flags", none, [Interactive, Plain, Plain]),
+            ("--non-interactive", non_interactive, [Plain, Plain, Plain]),
+            ("--quiet", quiet, [Plain, Plain, Plain]),
+            ("--json", json, [Json, Json, Json]),
+            ("--jsonl", jsonl, [Json, Json, Json]),
+            (
+                "--json --non-interactive",
+                ModeFlags {
+                    json: true,
+                    non_interactive: true,
+                    ..none
+                },
+                [Json, Json, Json],
+            ),
+        ];
+        for (name, flags, expected) in cases {
+            let actual = [
+                OutputMode::decide(flags, true, true),
+                OutputMode::decide(flags, false, true),
+                OutputMode::decide(flags, true, false),
+            ];
+            assert_eq!(actual, expected, "{name}");
+        }
+    }
 
     #[test]
     fn intro_names_the_version_and_target() {

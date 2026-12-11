@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::run::running_build_label;
 use super::wait::{WaitOptions, WaitTarget, wait_for_build};
-use super::{job_query, non_interactive, open_session};
+use super::{job_query, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::CancelArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -15,7 +15,7 @@ use crate::error::{CliError, ErrorCode};
 use crate::jenkins::models::RunningBuild;
 use crate::output::{emit_json_success, print_error, print_hint, print_ok};
 use crate::prompts::{self, PromptOption, operation_cancelled};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 use crate::watch::find_queue_item_for_job;
 
@@ -54,16 +54,11 @@ struct CancelReceipt {
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &CancelArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "cancel")?;
-    run_with(ctx, &session, global, args).await
+    run_with(ctx, &session, args).await
 }
 
 /// `run` on an open session, as the interactive menus call it.
-pub async fn run_with(
-    ctx: &Context,
-    session: &Session,
-    global: &GlobalArgs,
-    args: &CancelArgs,
-) -> Result<(), CliError> {
+pub async fn run_with(ctx: &Context, session: &Session, args: &CancelArgs) -> Result<(), CliError> {
     let selector = SelectorArgs {
         job: job_query(&args.job)?,
         job_url: args.job.job_url.clone(),
@@ -74,10 +69,10 @@ pub async fn run_with(
         ..SelectorArgs::default()
     };
     assert_protected_mutation_allowed(&session.env)?;
-    if global.json {
+    if session.mode == OutputMode::Json {
         return run_json(session, &selector).await;
     }
-    let non_interactive = non_interactive(ctx, global);
+    let non_interactive = !session.interactive();
     let mut targets = resolve_cancel_targets(session, &selector, non_interactive).await?;
     if targets.len() > 1 {
         return cancel_build_batch(ctx, session, &targets, non_interactive).await;

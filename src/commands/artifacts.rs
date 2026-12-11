@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
-use super::{job_query, non_interactive, open_session};
+use super::{job_query, open_session};
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::ArtifactsArgs;
 use crate::context::Context;
@@ -14,7 +14,7 @@ use crate::format::format_table;
 use crate::jenkins::models::{ArtifactEntry, BuildPermalink};
 use crate::output::{emit_json_success, print_hint, print_line, print_ok};
 use crate::prompts::{self, PromptOption, Text, operation_cancelled};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 
 #[derive(Debug, Serialize)]
@@ -36,13 +36,15 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ArtifactsArgs) -> Re
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .collect();
-    if global.json && (download || args.dest.is_some() || !requested.is_empty() || force) {
+    if session.mode == OutputMode::Json
+        && (download || args.dest.is_some() || !requested.is_empty() || force)
+    {
         return Err(CliError::usage(
             "--json supports artifact listing only and cannot be combined with download options.",
             vec!["Remove --download, --dest, --artifact, and --force.".to_string()],
         ));
     }
-    let non_interactive = non_interactive(ctx, global) || global.json;
+    let non_interactive = !session.interactive();
     let selector = SelectorArgs {
         job: job_query(&args.job)?,
         job_url: args.job.job_url.clone(),
@@ -54,7 +56,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ArtifactsArgs) -> Re
     let (build_url, label) = completed_build(&session, target).await?;
     let listing = session.client.list_artifacts(&build_url).await?;
 
-    if global.json {
+    if session.mode == OutputMode::Json {
         emit_json_success(
             "artifacts",
             &JsonArtifacts {

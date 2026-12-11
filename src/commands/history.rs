@@ -7,10 +7,7 @@ use indexmap::IndexMap;
 
 use super::input::{PendingInputsTarget, run_pending_inputs_menu};
 use super::wait::watch_from_menu;
-use super::{
-    ActiveBuild, cancel, command_args, job_query, logs, non_interactive, open_session, parse_limit,
-    rerun,
-};
+use super::{ActiveBuild, cancel, command_args, job_query, logs, open_session, parse_limit, rerun};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::HistoryArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -28,14 +25,14 @@ use crate::jenkins::normalize::{extract_branch_from_params, to_param_record};
 use crate::jobs::state::{record_branch_selection, record_recent_job};
 use crate::output::{emit_json_success, print_line, print_ok};
 use crate::prompts::{self, PromptOption};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
 use crate::targets::{JobTarget, resolve_job_target};
 
 pub const HISTORY_PAGE_SIZE: u64 = 5;
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &HistoryArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "history")?;
-    run_with(ctx, &session, global, args).await?;
+    run_with(ctx, &session, args).await?;
     Ok(())
 }
 
@@ -44,12 +41,11 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &HistoryArgs) -> Resu
 pub async fn run_with(
     ctx: &Context,
     session: &Session,
-    global: &GlobalArgs,
     args: &HistoryArgs,
 ) -> Result<Option<ActiveBuild>, CliError> {
     let job = job_query(&args.job)?;
     let limit = parse_limit(Some(args.limit))?.map_or(HISTORY_PAGE_SIZE, |limit| limit as u64);
-    let non_interactive = non_interactive(ctx, global) || global.json;
+    let non_interactive = !session.interactive();
     if job.as_deref().is_some_and(|job| !job.is_empty())
         && args
             .job
@@ -73,7 +69,6 @@ pub async fn run_with(
         return browse(
             ctx,
             session,
-            global,
             &target,
             normalize_page_offset(args.offset),
             limit,
@@ -90,7 +85,7 @@ pub async fn run_with(
             },
         )
         .await?;
-    if global.json {
+    if session.mode == OutputMode::Json {
         let builds: Vec<JsonBuild> = page.builds.iter().map(json_build).collect();
         emit_json_success("history", &builds);
         return Ok(None);
@@ -113,7 +108,6 @@ const URL_VALUE: &str = "__jenkins_cli_history_url__";
 async fn browse(
     ctx: &Context,
     session: &Session,
-    global: &GlobalArgs,
     target: &JobTarget,
     mut offset: u64,
     page_size: u64,
@@ -180,7 +174,7 @@ async fn browse(
                 else {
                     continue;
                 };
-                if let Some(active) = build_action(ctx, session, global, target, build).await? {
+                if let Some(active) = build_action(ctx, session, target, build).await? {
                     latest_active = Some(active);
                 }
             }
@@ -192,7 +186,6 @@ async fn browse(
 async fn build_action(
     ctx: &Context,
     session: &Session,
-    global: &GlobalArgs,
     target: &JobTarget,
     build: &BuildStatus,
 ) -> Result<Option<ActiveBuild>, CliError> {
@@ -218,7 +211,7 @@ async fn build_action(
             URL_VALUE => print_ok(&format!("Build URL: {build_url}")),
             LOGS_VALUE => {
                 let args = command_args(&[format!("--build-url={build_url}")]);
-                logs::run_with(ctx, session, global, &args).await?;
+                logs::run_with(ctx, session, &args).await?;
             }
             INPUTS_VALUE => {
                 let opened_from = PendingInputsTarget {
@@ -274,8 +267,7 @@ async fn build_action(
                 };
                 let branch = extract_branch_from_params(&params).or_else(|| build.branch.clone());
                 let active =
-                    rebuild_post_flow(ctx, session, global, target, &params, branch, active)
-                        .await?;
+                    rebuild_post_flow(ctx, session, target, &params, branch, active).await?;
                 return Ok(Some(active));
             }
         }
@@ -286,7 +278,6 @@ async fn build_action(
 async fn rebuild_post_flow(
     ctx: &Context,
     session: &Session,
-    global: &GlobalArgs,
     target: &JobTarget,
     params: &IndexMap<String, String>,
     branch: Option<String>,
@@ -314,7 +305,7 @@ async fn rebuild_post_flow(
                 }
                 MenuAction::Logs => {
                     let flag = active.target_flag(&target.job_url);
-                    logs::run_with(ctx, session, global, &command_args(&[flag])).await?;
+                    logs::run_with(ctx, session, &command_args(&[flag])).await?;
                 }
                 MenuAction::PendingInputs => {
                     let opened_from = PendingInputsTarget {
@@ -327,7 +318,7 @@ async fn rebuild_post_flow(
                 }
                 MenuAction::Cancel => {
                     let flag = active.target_flag(&target.job_url);
-                    cancel::run_with(ctx, session, global, &command_args(&[flag])).await?;
+                    cancel::run_with(ctx, session, &command_args(&[flag])).await?;
                 }
                 MenuAction::RerunLast => {
                     let rerun =
@@ -343,8 +334,7 @@ async fn rebuild_post_flow(
                 }
                 MenuAction::History => {
                     // Boxed: history can open this menu again.
-                    let nested =
-                        Box::pin(browse(ctx, session, global, target, 0, HISTORY_PAGE_SIZE));
+                    let nested = Box::pin(browse(ctx, session, target, 0, HISTORY_PAGE_SIZE));
                     if let Some(nested) = nested.await? {
                         active = nested;
                     }

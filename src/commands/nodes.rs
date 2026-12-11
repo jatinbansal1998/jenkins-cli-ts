@@ -10,6 +10,7 @@ use crate::format::json::json_nodes;
 use crate::format::{format_table, js_float, truncate_cell};
 use crate::jenkins::models::{NodeSummary, NodesSummary};
 use crate::output::{emit_json_success, print_line, print_ok};
+use crate::session::OutputMode;
 
 const LABELS_COLUMN_WIDTH: usize = 40;
 const STATUS_COLUMN_WIDTH: usize = 40;
@@ -24,7 +25,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &NodesArgs) -> Result
         .filter(|node| !offline_only || node.offline || node.temporarily_offline)
         .cloned()
         .collect();
-    if global.json {
+    if session.mode == OutputMode::Json {
         emit_json_success("nodes", &json_nodes(&summary, &nodes));
         return Ok(());
     }

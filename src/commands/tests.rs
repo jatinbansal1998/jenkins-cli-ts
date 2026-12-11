@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use super::{job_query, non_interactive, open_session};
+use super::{job_query, open_session};
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::TestsArgs;
 use crate::context::Context;
@@ -11,7 +11,7 @@ use crate::error::{CliError, ErrorCode};
 use crate::format::format_duration;
 use crate::jenkins::models::{BuildPermalink, BuildTestReport, TestFailure};
 use crate::output::{emit_json_success, write_stdout};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 
 #[derive(Debug, Serialize)]
@@ -53,12 +53,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result
         build_url: args.build_url.build_url.clone(),
         ..SelectorArgs::default()
     };
-    let target = resolve_build_selector(
-        &session,
-        &selector,
-        non_interactive(ctx, global) || global.json,
-    )
-    .await?;
+    let target = resolve_build_selector(&session, &selector, !session.interactive()).await?;
     let (build_url, build_number) = completed_build(&session, target).await?;
     let status = session.client.get_build_status(&build_url).await?;
     let report = session
@@ -70,7 +65,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result
             status.result.clone(),
         )
         .await?;
-    if global.json {
+    if session.mode == OutputMode::Json {
         emit_json_success("tests", &json_tests(report));
         return Ok(());
     }

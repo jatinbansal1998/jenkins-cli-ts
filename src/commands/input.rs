@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 
-use super::{job_query, non_interactive, open_session};
+use super::{job_query, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::{BuildTargetArgs, InputCommand, InputMutationArgs};
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -18,7 +18,7 @@ use crate::jenkins::normalize::sanitize_input_text;
 use crate::jenkins::urls::{canonical_job_url, normalize_job_url};
 use crate::output::{emit_json_success, print_line, print_ok};
 use crate::prompts::{self, PromptOption, operation_cancelled};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
 
 struct InputBuild {
@@ -126,13 +126,13 @@ async fn run_list(
 ) -> Result<(), CliError> {
     let session = open_session(ctx, global, "input list")?;
     let selector = selector(args)?;
-    let non_interactive = non_interactive(ctx, global) || global.json;
+    let non_interactive = !session.interactive();
     let target = resolve_input_build(&session, &selector, non_interactive).await?;
     let actions = session
         .client
         .list_pending_input_actions(&target.build_url)
         .await?;
-    if global.json {
+    if session.mode == OutputMode::Json {
         emit_json_success(
             "input list",
             &JsonInputList {
@@ -156,7 +156,7 @@ async fn run_mutation(
     let session = open_session(ctx, global, &command)?;
     let selector = selector(&args.target)?;
     assert_protected_mutation_allowed(&session.env)?;
-    let non_interactive = non_interactive(ctx, global) || global.json;
+    let non_interactive = !session.interactive();
     let yes = args.yes;
     if non_interactive && !yes {
         let verb = verb(operation);
@@ -190,7 +190,7 @@ async fn run_mutation(
         }
     }
     let receipt = settle_pending_input(&session.client, operation, &target, &action).await?;
-    if global.json {
+    if session.mode == OutputMode::Json {
         emit_json_success(&command, &receipt);
         return Ok(());
     }

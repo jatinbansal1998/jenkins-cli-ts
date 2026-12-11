@@ -4,7 +4,7 @@
 use indexmap::IndexMap;
 use serde::Serialize;
 
-use super::{job_query, non_interactive, open_session};
+use super::{job_query, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::BuildTargetArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -15,7 +15,7 @@ use crate::jenkins::models::{BuildPermalink, BuildStatus, TriggerBuildResult};
 use crate::jenkins::normalize::{extract_branch_from_params, to_param_record};
 use crate::jobs::state::{record_branch_selection, record_recent_job};
 use crate::output::{emit_json_success, print_ok};
-use crate::session::Session;
+use crate::session::{OutputMode, Session};
 use crate::targets::{
     ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector, resolve_job_target,
 };
@@ -49,16 +49,11 @@ pub async fn run(
     args: &BuildTargetArgs,
 ) -> Result<(), CliError> {
     let session = open_session(ctx, global, "rerun")?;
-    run_with(ctx, &session, global, args).await
+    run_with(&session, args).await
 }
 
 /// `run` on an open session, as the interactive menus call it.
-pub async fn run_with(
-    ctx: &Context,
-    session: &Session,
-    global: &GlobalArgs,
-    args: &BuildTargetArgs,
-) -> Result<(), CliError> {
+pub async fn run_with(session: &Session, args: &BuildTargetArgs) -> Result<(), CliError> {
     let selector = SelectorArgs {
         job: job_query(&args.job)?,
         job_url: args.job.job_url.clone(),
@@ -67,12 +62,7 @@ pub async fn run_with(
         ..SelectorArgs::default()
     };
     assert_protected_mutation_allowed(&session.env)?;
-    let target = resolve_build_selector(
-        session,
-        &selector,
-        non_interactive(ctx, global) || global.json,
-    )
-    .await?;
+    let target = resolve_build_selector(session, &selector, !session.interactive()).await?;
     let (rerun, job_label, job_url, source) = match target {
         ResolvedTarget::Queue { .. } => {
             return Err(CliError::usage(
@@ -126,7 +116,7 @@ pub async fn run_with(
             (rerun, target.job_label, target.job_url, "failed build")
         }
     };
-    if global.json {
+    if session.mode == OutputMode::Json {
         emit_json_success(
             "rerun",
             &RerunReceipt {
