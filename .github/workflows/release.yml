@@ -349,7 +349,7 @@ jobs:
             }
             Write-Host $versionOutput
 
-            $expectedVersion = (bun -e 'console.log(Bun.TOML.parse(await Bun.file("Cargo.toml").text()).package.version)')
+            $expectedVersion = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' -List).Matches[0].Groups[1].Value
             if ($versionOutput -cne "$expectedVersion ($env:EXPECTED_TARGET)") {
               throw "Version output '$versionOutput' is not '$expectedVersion ($env:EXPECTED_TARGET)'."
             }
@@ -367,7 +367,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $expectedVersion = (bun -e 'console.log(Bun.TOML.parse(await Bun.file("Cargo.toml").text()).package.version)')
+          $expectedVersion = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' -List).Matches[0].Groups[1].Value
           # The acceptance action checks the --version output itself.
           jenkins-cli --help
           if ($LASTEXITCODE -ne 0) {
