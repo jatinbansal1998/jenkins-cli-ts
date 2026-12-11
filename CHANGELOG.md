@@ -70,7 +70,8 @@ agents hit them often.
   the executors, which list every one.
 - `history` and `status` on a folder or multibranch project URL reported no
   builds with exit 0. They now fail with `JOB_NOT_FOUND`, as do `wait`,
-  `logs` and `cancel`.
+  `logs`, `cancel` and `build` (before its POST, which on a multibranch
+  project starts a scan).
 - `queue --job folder/job` (or `repo/branch` in a multibranch project)
   matched nothing, because Jenkins names a queued task by its short name.
   The filter now also matches the full name.
@@ -81,10 +82,11 @@ agents hit them often.
   default branch, with only a stderr hint in text mode and nothing under
   `--json`, because Jenkins drops parameters a job does not define. It now
   fails with `INVALID_USAGE`, lists the job's parameters and points to
-  `--branch-param`.
+  `--branch-param` (or `--param BRANCH=…` to send it anyway).
 - `build --job-url` with a URL on another controller sent the profile's
   credentials there; like every other command it now fails with
-  `CROSS_CONTROLLER_URL`.
+  `CROSS_CONTROLLER_URL`, and a malformed URL gives `INVALID_BUILD_SELECTOR`
+  instead of `INVALID_USAGE` (exit 2 either way).
 - An HTTP 404 error, such as `BUILD_NOT_FOUND`, quoted Jenkins' whole page
   (header, search box, user menu, version). It now quotes only the message.
 - `wait --json` on `--timeout` reported the build as finished with result

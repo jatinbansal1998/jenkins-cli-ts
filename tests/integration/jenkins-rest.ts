@@ -77,9 +77,15 @@ export async function until<T>(read: () => Promise<T | undefined>): Promise<T> {
   throw new Error("Jenkins did not reach the expected state within 60s.");
 }
 
-/** Triggers `job` and waits until its build runs; returns the build URL. */
-export async function startedBuild(job: string): Promise<string> {
-  const trigger = await post(`/job/${job}/build?delay=0sec`);
+/**
+ * Triggers `job` and waits until its build runs; returns the build URL. A
+ * parameterized job needs `buildWithParameters` to start with its defaults.
+ */
+export async function startedBuild(
+  job: string,
+  endpoint: "build" | "buildWithParameters" = "build",
+): Promise<string> {
+  const trigger = await post(`/job/${job}/${endpoint}?delay=0sec`);
   expect(trigger.status).toBe(201);
   const queueUrl = trigger.headers.get("location")!;
   return await until(async () => {

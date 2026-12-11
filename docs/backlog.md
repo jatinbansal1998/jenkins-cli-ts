@@ -35,7 +35,7 @@ How to read this file:
       repeated calls with the same input are free. For an empty query return
       only the top `maxItems` preferred jobs instead of mapping all N.
 
-- [ ] **P10. `listRunningBuilds` walks the entire job tree to find a handful
+- [x] **P10. `listRunningBuilds` walks the entire job tree to find a handful
       of running builds.** - Today: `client.ts:160-190` fetches the depth-3 nested tree of every
       job, plus extra requests for deeper folders, then filters for
       `building`. - Why it matters: `run` gets slower in proportion to how many jobs the

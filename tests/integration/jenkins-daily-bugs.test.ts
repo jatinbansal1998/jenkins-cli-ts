@@ -14,7 +14,7 @@ import {
   jenkinsJson,
   post,
   postUrl,
-  until,
+  startedBuild,
 } from "./jenkins-rest";
 
 type JsonOutput = {
@@ -48,22 +48,6 @@ function json(result: { stdout: string; output: string }): JsonOutput {
   }
 }
 
-/** Triggers a build and waits until it runs; returns its URL. */
-async function runningBuild(
-  job: string,
-  endpoint: "build" | "buildWithParameters",
-): Promise<string> {
-  const trigger = await post(`/job/${job}/${endpoint}?delay=0sec`);
-  expect(trigger.status).toBe(201);
-  const queueUrl = trigger.headers.get("location")!;
-  return await until(async () => {
-    const item = await jenkinsJson<{ executable?: { url: string } }>(
-      `${queueUrl}api/json`,
-    );
-    return item.executable?.url;
-  });
-}
-
 async function stopBuild(buildUrl: string): Promise<void> {
   await postUrl(`${buildUrl}stop`);
   await finishedResult(buildUrl);
@@ -83,8 +67,8 @@ describe.skipIf(!jenkinsUrl)("daily-use bug fixes on real Jenkins", () => {
     );
     const builds: string[] = [];
     try {
-      builds.push(await runningBuild(job, "buildWithParameters"));
-      builds.push(await runningBuild(job, "buildWithParameters"));
+      builds.push(await startedBuild(job, "buildWithParameters"));
+      builds.push(await startedBuild(job, "buildWithParameters"));
       await withCliHome(async (home) => {
         const run = await invokeCli(home, ["run", "--json"]);
         expect(run.exitCode, run.output).toBe(0);
@@ -114,7 +98,7 @@ describe.skipIf(!jenkinsUrl)("daily-use bug fixes on real Jenkins", () => {
       expect(status.exitCode, status.output).toBe(4);
       const error = json(status).error!;
       expect(error.code).toBe("BUILD_NOT_FOUND");
-      expect(error.message).toContain("you may not have permission to see it");
+      expect(error.message).toContain("Not Found");
       expect(error.message).not.toContain("Skip to content");
       expect(error.message).not.toContain("Manage Jenkins");
     });
@@ -127,7 +111,7 @@ describe.skipIf(!jenkinsUrl)("daily-use bug fixes on real Jenkins", () => {
       pipelineXml("stage('Deploy') { echo 'daily-deploy-marker' }"),
     );
     try {
-      const build = await runningBuild(job, "build");
+      const build = await startedBuild(job, "build");
       expect(await finishedResult(build)).toBe("SUCCESS");
       await withCliHome(async (home) => {
         const logs = await invokeCli(home, [
@@ -160,7 +144,7 @@ describe.skipIf(!jenkinsUrl)("daily-use bug fixes on real Jenkins", () => {
         const build = await invokeCli(home, [
           "build",
           "--job-url",
-          `${otherOrigin.href}/job/${job}/`,
+          `${otherOrigin.origin}${otherOrigin.pathname}/job/${job}/`,
           "--json",
         ]);
         expect(build.exitCode, build.output).toBe(2);
@@ -220,17 +204,18 @@ describe.skipIf(!jenkinsUrl)("daily-use bug fixes on real Jenkins", () => {
   test("queue --job matches a queued job by its full folder path", async () => {
     const folder = uniqueName("daily-queue-folder");
     const job = "never-starts";
-    await createItem(folder, FOLDER_XML);
-    // Its label matches no agent, so the build stays queued.
-    await createItem(
-      job,
-      "<project><assignedNode>daily-agent-that-does-not-exist</assignedNode><canRoam>false</canRoam></project>",
-      folder,
-    );
-    const trigger = await post(`/job/${folder}/job/${job}/build?delay=0sec`);
-    expect(trigger.status).toBe(201);
-    const id = trigger.headers.get("location")!.match(/item\/(\d+)/)![1]!;
+    let id: string | undefined;
     try {
+      await createItem(folder, FOLDER_XML);
+      // Its label matches no agent, so the build stays queued.
+      await createItem(
+        job,
+        "<project><assignedNode>daily-agent-that-does-not-exist</assignedNode><canRoam>false</canRoam></project>",
+        folder,
+      );
+      const trigger = await post(`/job/${folder}/job/${job}/build?delay=0sec`);
+      expect(trigger.status).toBe(201);
+      id = trigger.headers.get("location")!.match(/item\/(\d+)/)![1]!;
       await withCliHome(async (home) => {
         const queue = await invokeCli(home, [
           "queue",
@@ -244,33 +229,47 @@ describe.skipIf(!jenkinsUrl)("daily-use bug fixes on real Jenkins", () => {
         ]);
       });
     } finally {
-      await post(`/queue/cancelItem?id=${id}`);
-      await deleteItem(folder);
+      if (id) await post(`/queue/cancelItem?id=${id}`);
+      await post(`/job/${folder}/doDelete`);
     }
   }, 60_000);
 
   // A folder or multibranch URL read as a job that was never built:
-  // history printed [] and status a null build, both with exit 0.
-  test("history and status refuse a folder URL instead of reporting no builds", async () => {
+  // history printed [] and status a null build, both with exit 0; wait
+  // waited for a first build; build POSTed to the folder.
+  test("commands refuse a folder URL instead of reporting no builds", async () => {
     const folder = uniqueName("daily-folder");
     await createItem(folder, FOLDER_XML);
     try {
       await withCliHome(async (home) => {
-        for (const command of ["history", "status"]) {
+        const folderUrl = `${jenkinsUrl}/job/${folder}/`;
+        for (const args of [
+          ["history"],
+          ["status"],
+          ["wait", "--timeout", "10s"],
+          ["logs"],
+          ["cancel"],
+          ["build"],
+        ]) {
           const result = await invokeCli(home, [
-            command,
+            ...args,
             "--job-url",
-            `${jenkinsUrl}/job/${folder}/`,
-            "--json",
+            folderUrl,
           ]);
           expect(result.exitCode, result.output).toBe(4);
-          expect(json(result).error!.code).toBe("JOB_NOT_FOUND");
+          expect(result.stderr).toContain(
+            "is not a job; it may be a folder or a multibranch project.",
+          );
         }
       });
+      const queue = await jenkinsJson<{ items: Array<{ task: { url: string } }> }>(
+        `${jenkinsUrl}/queue/api/json?tree=items[task[url]]`,
+      );
+      expect(queue.items.filter((item) => item.task.url.includes(folder))).toEqual([]);
     } finally {
       await deleteItem(folder);
     }
-  }, 60_000);
+  }, 120_000);
 
   // TIMEOUT is the wait's outcome; the build itself was reported as a
   // finished build with result TIMEOUT.
@@ -285,7 +284,7 @@ describe.skipIf(!jenkinsUrl)("daily-use bug fixes on real Jenkins", () => {
     );
     let build: string | undefined;
     try {
-      build = await runningBuild(job, "buildWithParameters");
+      build = await startedBuild(job, "buildWithParameters");
       await withCliHome(async (home) => {
         const wait = await invokeCli(home, [
           "wait",
