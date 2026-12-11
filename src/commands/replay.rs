@@ -1,6 +1,5 @@
 //! `replay`: run a Pipeline build again with edited scripts.
 
-use std::io::Read;
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
@@ -8,7 +7,7 @@ use serde::Serialize;
 
 use super::logs::{DEFAULT_LOG_POLL_MS, follow_build, wait_for_queued_build};
 use super::wait::{WaitOptions, wait_for_build};
-use super::{job_query, open_session};
+use super::{job_query, open_session, read_path_or_stdin};
 use crate::cli::args::{GlobalArgs, flag};
 use crate::cli::commands::ReplayArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -299,14 +298,7 @@ async fn submit_replay(
 }
 
 fn read_script_file(path: &str, flag: &str) -> Result<String, CliError> {
-    let from_stdin = path == "-";
-    let read = if from_stdin {
-        let mut text = String::new();
-        std::io::stdin().read_to_string(&mut text).map(|_| text)
-    } else {
-        std::fs::read_to_string(path)
-    };
-    let script = read.map_err(|error| {
+    let script = read_path_or_stdin(path).map_err(|error| {
         CliError::usage(
             format!("Cannot read {flag} file {path}."),
             vec![error.to_string()],
@@ -314,7 +306,7 @@ fn read_script_file(path: &str, flag: &str) -> Result<String, CliError> {
     })?;
     // Jenkins would run an empty script as a build that does nothing.
     if script.trim().is_empty() {
-        let source = if from_stdin { "from stdin" } else { path };
+        let source = if path == "-" { "from stdin" } else { path };
         return Err(CliError::usage(
             format!("The {flag} script {source} is empty."),
             vec![

@@ -96,10 +96,21 @@ function pipelineConfig(script: string): string {
   return `<flow-definition plugin="workflow-job"><definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps"><script>${escaped}</script><sandbox>true</sandbox></definition></flow-definition>`;
 }
 
+type PipedOptions = {
+  cwd?: string;
+  stdin?: string;
+  env?: Record<string, string | undefined>;
+};
+
 /** Runs the CLI the way an agent does: piped stdio and no flags added. */
-async function runPiped(home: string, args: string[]) {
+async function runPiped(
+  home: string,
+  args: string[],
+  options: PipedOptions = {},
+) {
   const subprocess = Bun.spawn({
     cmd: [integrationCliExecutable, ...args, "--no-banner"],
+    cwd: options.cwd,
     env: {
       ...process.env,
       HOME: home,
@@ -117,8 +128,9 @@ async function runPiped(home: string, args: string[]) {
       JENKINS_USER: process.env.JENKINS_INTEGRATION_USER,
       JENKINS_API_TOKEN: process.env.JENKINS_INTEGRATION_TOKEN,
       NO_COLOR: "1",
+      ...options.env,
     },
-    stdin: "ignore",
+    stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),
     stdout: "pipe",
     stderr: "pipe",
     timeout: 120_000,
@@ -244,6 +256,110 @@ stage('Test') {
       expect(build.output).toContain("SUCCESS");
     });
   }, 120_000);
+
+  test("lint checks a Jenkinsfile with Jenkins before it is pushed", async () => {
+    const valid = `pipeline {
+  agent any
+  stages {
+    stage('Build') { steps { echo 'hi' } }
+  }
+}
+`;
+    // Jenkins reports the section error first; lint lists by line.
+    const invalid = `pipeline {
+  agent any
+  stages {
+    stage('Build') { steps { echo 'hi' } }
+    stage('Test') { }
+  }
+  postt { always { echo 'x' } }
+}
+`;
+    const scripted = "node { stage('Build') { echo 'hi' } }\n";
+    // Jenkins quotes the stage name in its error, so the words that mark a
+    // Scripted Pipeline appear in an ordinary Declarative error.
+    const decoy =
+      "pipeline {\n  agent any\n  stages {\n    stage(\"did not contain the 'pipeline' step\") { }\n  }\n}\n";
+    const dir = mkdtempSync(join(tmpdir(), "jenkins-cli-lint-"));
+    try {
+      writeFileSync(join(dir, "Jenkinsfile"), valid);
+      const invalidPath = join(dir, "invalid.groovy");
+      writeFileSync(invalidPath, invalid);
+      const scriptedPath = join(dir, "scripted.groovy");
+      writeFileSync(scriptedPath, scripted);
+      const decoyPath = join(dir, "decoy.groovy");
+      writeFileSync(decoyPath, decoy);
+      await withCliHome(async (home) => {
+        const byDefault = await runPiped(home, ["lint"], { cwd: dir });
+        expect(byDefault.exitCode, byDefault.output).toBe(0);
+        expect(byDefault.stdout).toBe(
+          "OK: Jenkinsfile is a valid Declarative Pipeline.\n",
+        );
+
+        const errors = [
+          {
+            message:
+              'Expected one of "steps", "stages", or "parallel" for stage "Test"',
+            line: 5,
+            column: 5,
+          },
+          { message: 'Undefined section "postt"', line: 7, column: 3 },
+        ];
+        const json = await runPiped(home, ["lint", invalidPath, "--json"]);
+        expect(json.exitCode, json.output).toBe(1);
+        expect(JSON.parse(json.stdout)).toEqual({
+          ok: true,
+          command: "lint",
+          data: { file: invalidPath, valid: false, errors },
+        });
+
+        const fromStdin = await runPiped(home, ["lint", "-"], {
+          stdin: invalid,
+        });
+        expect(fromStdin.exitCode, fromStdin.output).toBe(1);
+        expect(fromStdin.stdout).toBe("");
+        expect(fromStdin.stderr).toBe(
+          errors
+            .map(
+              (error) =>
+                `ERROR: <stdin>:${error.line}:${error.column}: ${error.message}\n`,
+            )
+            .join(""),
+        );
+
+        const notDeclarative = await runPiped(home, [
+          "lint",
+          scriptedPath,
+          "--json",
+        ]);
+        expect(notDeclarative.exitCode, notDeclarative.output).toBe(2);
+        expect(JSON.parse(notDeclarative.stdout).error.code).toBe(
+          "JENKINSFILE_NOT_DECLARATIVE",
+        );
+
+        const declarative = await runPiped(home, ["lint", decoyPath, "--json"]);
+        expect(declarative.exitCode, declarative.output).toBe(1);
+        expect(JSON.parse(declarative.stdout)).toMatchObject({
+          ok: true,
+          data: { valid: false, errors: [{ line: 4, column: 5 }] },
+        });
+
+        // Validation writes nothing, so Overall/Read is enough.
+        const reader = await runPiped(home, ["lint"], {
+          cwd: dir,
+          env: {
+            JENKINS_USER:
+              process.env.JENKINS_INTEGRATION_READER_USER ??
+              "integration-reader",
+            JENKINS_API_TOKEN: process.env.JENKINS_INTEGRATION_READER_TOKEN,
+          },
+        });
+        expect(reader.exitCode, reader.output).toBe(0);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test("wait --job waits for the job's queued build, not its last one", async () => {
     const job = "cli-no-params";

@@ -1573,6 +1573,82 @@ impl JenkinsClient {
         })
     }
 
+    /// The Declarative Pipeline plugin's verdict on a Jenkinsfile: its error
+    /// messages, none when the file is valid. Validation commits nothing, so
+    /// the transport retry stays.
+    pub async fn validate_jenkinsfile(&self, jenkinsfile: &str) -> Result<Vec<String>, CliError> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Messages {
+            One(String),
+            Many(Vec<String>),
+        }
+        #[derive(serde::Deserialize)]
+        struct Error {
+            error: Messages,
+        }
+        #[derive(serde::Deserialize)]
+        struct Data {
+            result: String,
+            #[serde(default)]
+            errors: Vec<Error>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Validation {
+            status: String,
+            data: Option<Data>,
+        }
+        let context = "validate the Jenkinsfile";
+        let request = PostRequest {
+            url: self.with_base("pipeline-model-converter/validateJenkinsfile"),
+            context: context.to_string(),
+            body: Some(form_body(&[("jenkinsfile", jenkinsfile)])),
+            content_type: None,
+            // A followed login redirect would end in a page, not a verdict.
+            redirects: Redirects::Manual,
+        };
+        let response = self.http.post(&request, WriteKind::Idempotent).await?;
+        if response.status().is_redirection() {
+            return Err(login_redirect_error(context));
+        }
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(CliError::new(
+                ErrorCode::LintUnavailable,
+                format!(
+                    "Jenkins at {} cannot validate Jenkinsfiles.",
+                    self.http.base_url()
+                ),
+                vec!["Validation needs the Pipeline: Declarative plugin (pipeline-model-definition); ask a Jenkins admin to install it.".to_string()],
+            ));
+        }
+        if !response.status().is_success() {
+            return Err(self.http.http_error(response, context).await);
+        }
+        let validation: Validation = read_json(response, context).await?;
+        match validation.data {
+            Some(data) if validation.status == "ok" && data.result == "success" => Ok(Vec::new()),
+            Some(data)
+                if validation.status == "ok"
+                    && data.result == "failure"
+                    && !data.errors.is_empty() =>
+            {
+                Ok(data
+                    .errors
+                    .into_iter()
+                    .flat_map(|error| match error.error {
+                        Messages::One(message) => vec![message],
+                        Messages::Many(messages) => messages,
+                    })
+                    .collect())
+            }
+            _ => Err(CliError::new(
+                ErrorCode::JenkinsInvalidResponse,
+                format!("Jenkins returned no verdict while trying to {context}."),
+                vec!["Try again, or verify your Jenkins server is healthy.".to_string()],
+            )),
+        }
+    }
+
     /// Triggering is not idempotent: a transport retry after Jenkins queued
     /// the build would queue it twice. Without parameters to send, the job's
     /// definitions pick the endpoint: Jenkins answers a bare `build` POST for

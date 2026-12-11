@@ -231,6 +231,21 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     );
   });
 
+  test("a POST to an action the controller lacks", async () => {
+    // What lint meets on a controller without the Declarative Pipeline
+    // plugin: Jenkins' 404 for an unknown root action, at the validator's
+    // own action name with one letter changed (validate_jenkinsfile in
+    // src/jenkins/client.rs).
+    await recordOrVerify(
+      "post-missing-action",
+      await capture(
+        "POST",
+        "/pipeline-model-convertor/validateJenkinsfile",
+        `jenkinsfile=${encodeURIComponent("pipeline { agent any }")}`,
+      ),
+    );
+  });
+
   test("a queued replay, then the build it became", async () => {
     // Pipeline jobs run on the controller's flyweight executor, so a replay
     // stays queued only behind a running build of a job that disallows
