@@ -3,8 +3,8 @@
 //! branch become recent. The returned handle carries that baseline, so when
 //! the build has to be found by the job's builds (no queue `Location`, or
 //! the queue item is gone), the watch, its cancel key and the post-build
-//! menus' Logs and Cancel never take an older build, such as someone else's
-//! running one, for it.
+//! menus' Logs, Cancel and Pending inputs never take an older build, such as
+//! someone else's running one, for it.
 //!
 //! None of them searches the queue: until the build starts they wait or
 //! refuse (`watch::started_triggered_build`), so no queue-id baseline is

@@ -38,7 +38,7 @@ pub struct ActiveBuild {
     pub build_url: Option<String>,
     pub build_number: Option<i64>,
     pub queue_url: Option<String>,
-    /// The trigger's baseline (`Triggered::baseline`), for watching it.
+    /// The trigger's baseline (`Triggered::baseline`), for finding its build.
     pub baseline: i64,
 }
 
