@@ -28,25 +28,62 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
           persist-credentials: false
+          fetch-depth: 2
 
-      - uses: ./.github/actions/setup-harness
+      # A release commit only bumps the version on top of a main commit that
+      # Post-merge Tests already ran on every OS, so rerunning the tests here
+      # would repeat that run. Any other tag, or a parent without a green
+      # post-merge run, still runs them.
+      - name: Check whether main CI already tested this code
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          parent="$(git rev-parse HEAD^)"
+          old="$(git show HEAD^:Cargo.toml | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)"
+          new="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          # Exactly the package's version line in Cargo.toml and Cargo.lock,
+          # nothing else: a dependency bump in Cargo.lock is a code change.
+          expected="$(printf -- '-version = "%s"\n+version = "%s"\n-version = "%s"\n+version = "%s"' "$old" "$new" "$old" "$new")"
+          changed="$(git diff -U0 HEAD^ HEAD | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' || true)"
+          files="$(git diff --name-only HEAD^ HEAD | sort | tr '\n' ' ')"
+          if [ "$old" = "$new" ] || [ "$files" != "Cargo.lock Cargo.toml " ] || [ "$changed" != "$expected" ]; then
+            echo "The tagged commit changes more than the version; running the tests."
+            exit 0
+          fi
+          runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/post-merge.yml/runs?head_sha=${parent}&status=success" -q '.total_count')"
+          if [ "$runs" -gt 0 ]; then
+            echo "Post-merge Tests passed on ${parent}; skipping the tests." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No green Post-merge Tests run on ${parent}; running the tests."
+          fi
+
+      - if: steps.tested.outputs.skip != 'true'
+        uses: ./.github/actions/setup-harness
 
       - name: Install the Rust toolchain rust-toolchain.toml pins
+        if: steps.tested.outputs.skip != 'true'
         run: rustup toolchain install --no-self-update
 
-      - uses: ./.github/actions/setup-keychain
+      - if: steps.tested.outputs.skip != 'true'
+        uses: ./.github/actions/setup-keychain
 
       - name: Test with Linux Secret Service
+        if: steps.tested.outputs.skip != 'true'
         env:
           NO_COLOR: "1"
         run: bun scripts/run-with-linux-keyring.ts -- cargo test --locked
 
       - name: Test the integration harness
+        if: steps.tested.outputs.skip != 'true'
         env:
           NO_COLOR: "1"
         run: bun run test:harness
