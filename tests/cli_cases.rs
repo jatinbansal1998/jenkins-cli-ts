@@ -1,7 +1,7 @@
-//! Runs the built binary on the cases recorded from CLI 1.1.1 into
-//! `fixtures/ts-golden/cli-cases.json` and expects the same exit code, stdout and stderr.
+//! Runs the built binary against the CLI cases in
+//! `fixtures/cli-golden/cli-cases.json` and checks exit codes, stdout and stderr.
 //! Help text is compared in-process by `help_golden.rs`, where the version
-//! can be pinned to the captured one; here it is checked to be wired up.
+//! is pinned for deterministic goldens; here it is checked to be wired up.
 
 use assert_cmd::Command;
 use jenkins_cli::cli::help::{HelpContext, render_help};
@@ -21,7 +21,7 @@ struct GoldenCase {
 fn golden_cases() -> Vec<GoldenCase> {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/ts-golden/cli-cases.json"
+        "/tests/fixtures/cli-golden/cli-cases.json"
     );
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
@@ -57,7 +57,7 @@ fn is_help_or_version(case: &GoldenCase) -> bool {
 }
 
 #[test]
-fn usage_errors_match_typescript() {
+fn usage_errors_match_golden() {
     let home = TempDir::new().unwrap();
     let mut mismatches = Vec::new();
     for case in golden_cases()
@@ -82,7 +82,7 @@ fn usage_errors_match_typescript() {
         let expected = (case.exit, case.stdout.clone(), case.stderr.clone());
         if actual != expected {
             mismatches.push(format!(
-                "{} {:?}\n  TS:   {expected:?}\n  Rust: {actual:?}",
+                "{} {:?}\n  golden: {expected:?}\n  actual: {actual:?}",
                 case.name, case.args
             ));
         }
@@ -152,14 +152,18 @@ fn help_flag_prints_the_rendered_help() {
 /// Rust parser must accept them too and reach the command, which fails the
 /// same way.
 #[test]
-fn spellings_typescript_accepts_reach_the_command() {
+fn accepted_flag_spellings_reach_the_command() {
     let home = TempDir::new().unwrap();
     let mut mismatches = Vec::new();
     for case in golden_cases()
         .iter()
         .filter(|case| case.name.starts_with("accepted-"))
     {
-        assert_eq!(case.exit, 3, "{}: TS did not get past parsing", case.name);
+        assert_eq!(
+            case.exit, 3,
+            "{}: golden did not get past parsing",
+            case.name
+        );
         let output = cli(&home).args(&case.args).output().unwrap();
         let text = format!(
             "{}{}",
@@ -178,7 +182,7 @@ fn spellings_typescript_accepts_reach_the_command() {
 fn a_trailing_help_word_shows_that_commands_help() {
     let home = TempDir::new().unwrap();
     let cases = golden_cases();
-    let ts_stdout = |name: &str| {
+    let golden_stdout = |name: &str| {
         cases
             .iter()
             .find(|case| case.name == name)
@@ -191,7 +195,10 @@ fn a_trailing_help_word_shows_that_commands_help() {
         ("trailing-help-after-surplus", "status"),
         ("trailing-help-before-flag", "list"),
     ] {
-        assert_eq!(ts_stdout(name), ts_stdout(&format!("help-{command}")));
+        assert_eq!(
+            golden_stdout(name),
+            golden_stdout(&format!("help-{command}"))
+        );
         let case = cases.iter().find(|case| case.name == name).unwrap();
         let expected = format!("{}\n", render_help(&[command], &help_context(&home)));
         cli(&home)

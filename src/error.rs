@@ -219,12 +219,12 @@ impl CliError {
 mod tests {
     use super::*;
 
-    /// The exit code table captured from the 1.x CLI.
-    const TS_EXIT_CODES: &str = include_str!("../tests/fixtures/ts-golden/exit-codes.json");
+    /// The frozen exit-code contract table.
+    const GOLDEN_EXIT_CODES: &str = include_str!("../tests/fixtures/cli-golden/exit-codes.json");
 
     #[test]
-    fn every_ts_code_maps_to_its_ts_exit_code() {
-        let table: Vec<(String, u8)> = serde_json::from_str(TS_EXIT_CODES).unwrap();
+    fn every_golden_code_maps_to_its_exit_code() {
+        let table: Vec<(String, u8)> = serde_json::from_str(GOLDEN_EXIT_CODES).unwrap();
         assert_eq!(table.len(), 66);
         for (name, exit) in &table {
             let code: ErrorCode = serde_json::from_value(serde_json::json!(name))

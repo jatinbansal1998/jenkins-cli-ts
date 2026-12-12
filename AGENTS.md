@@ -38,10 +38,10 @@
 
 - Output goes through `src/output.rs` only; clippy rejects `println!`,
   `eprintln!`, `io::stdout()` and `io::stderr()` anywhere else.
-- `tests/fixtures/ts-golden/` holds output captured from the TypeScript 1.x
-  CLI (help text, `help --json`, exit codes, config files, keychain
-  accounts). The goldens are frozen: the capture script left with the TS
-  CLI. Change one only on purpose, and say so in the PR.
+- `tests/fixtures/cli-golden/` holds CLI goldens (help text, `help --json`,
+  usage errors, exit codes, config migration, and 1.x keychain accounts). Run
+  `UPDATE_GOLDENS=1 cargo test --test help_golden` after intentional help or
+  command-tree changes, and say so in the PR.
 - `tests/fixtures/jenkins-recorded/` holds responses recorded from the
   disposable controller by `tests/integration/jenkins-recordings.test.ts`
   (`JENKINS_RECORD_FIXTURES=1` rewrites them). Never hand-edit a recording.
