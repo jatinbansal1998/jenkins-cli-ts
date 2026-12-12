@@ -220,15 +220,13 @@ async fn resolve_job_targets_inner(
                 Err(e) => return Err(e),
             }
         };
-        if let (Some(job), false) = (&matched, multiple) {
-            vec![job.clone()]
+        if let Some(job) = matched {
+            vec![job]
         } else {
-            let candidates = match matched {
-                Some(job) => vec![job],
-                None if infer && query.is_empty() => {
-                    maybe_refresh_for_git_branch(session, jobs, freshly_fetched).await?
-                }
-                None => jobs,
+            let candidates = if infer && query.is_empty() {
+                maybe_refresh_for_git_branch(session, jobs, freshly_fetched).await?
+            } else {
+                jobs
             };
             let git = (infer && query.is_empty())
                 .then(|| session.git_context())

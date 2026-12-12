@@ -450,3 +450,29 @@ fn auth_login_token_stdin_rejects_conflict_and_invalid_input() {
         assert!(stderr.contains(expected), "{stderr}");
     }
 }
+
+#[test]
+fn help_rejects_unknown_positionals_with_json_and_full() {
+    let home = TempDir::new().unwrap();
+    for args in [
+        &["help", "bogus", "--json"][..],
+        &["--json", "help", "bogus"][..],
+    ] {
+        let output = cli(&home).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let payload: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(payload["ok"], false, "{args:?}: {payload}");
+        assert_eq!(payload["error"]["code"], "INVALID_USAGE", "{payload}");
+        assert_eq!(
+            payload["error"]["message"], "Unknown argument: bogus",
+            "{payload}"
+        );
+    }
+
+    cli(&home)
+        .args(["help", "bogus", "--full"])
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr("ERROR: Unknown argument: bogus\nHINT: Run with --help to see usage.\n");
+}
