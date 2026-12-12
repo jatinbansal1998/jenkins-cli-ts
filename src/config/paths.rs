@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use super::env::{EnvSnapshot, Platform};
-use crate::util::trimmed;
+use crate::util::js_trimmed;
 
 pub const CONFIG_FILE_NAME: &str = "jenkins-cli-config.json";
 const APP_DIR: &str = "jenkins-cli";
@@ -35,7 +35,7 @@ impl Paths {
 /// `$HOME` wins, except on Windows when it is not a native path (an MSYS or
 /// Cygwin `/c/Users/...`), which Windows file APIs cannot open.
 fn select_user_home(env: &EnvSnapshot, platform: Platform) -> PathBuf {
-    trimmed(env.home.as_deref())
+    js_trimmed(env.home.as_deref())
         .filter(|h| platform != Platform::Windows || is_native_windows_path(h))
         .map(PathBuf::from)
         .unwrap_or_else(|| env.native_home.clone().unwrap_or_default())
@@ -50,12 +50,12 @@ fn is_native_windows_path(path: &str) -> bool {
 }
 
 fn select_config_dir(env: &EnvSnapshot, home: &Path, platform: Platform) -> PathBuf {
-    if let Some(dir) = trimmed(env.jenkins_cli_config_dir.as_deref()) {
+    if let Some(dir) = js_trimmed(env.jenkins_cli_config_dir.as_deref()) {
         return PathBuf::from(dir);
     }
-    if let Some(base) = trimmed(env.xdg_config_home.as_deref()).or_else(|| {
+    if let Some(base) = js_trimmed(env.xdg_config_home.as_deref()).or_else(|| {
         (platform == Platform::Windows)
-            .then(|| trimmed(env.appdata.as_deref()))
+            .then(|| js_trimmed(env.appdata.as_deref()))
             .flatten()
     }) {
         return Path::new(base).join(APP_DIR);
@@ -66,10 +66,10 @@ fn select_config_dir(env: &EnvSnapshot, home: &Path, platform: Platform) -> Path
 fn select_cache_dir(env: &EnvSnapshot, home: &Path, platform: Platform) -> PathBuf {
     match platform {
         Platform::MacOs => home.join("Library").join("Caches").join(APP_DIR),
-        Platform::Windows => trimmed(env.localappdata.as_deref())
+        Platform::Windows => js_trimmed(env.localappdata.as_deref())
             .map_or_else(|| home.join("AppData").join("Local"), PathBuf::from)
             .join(APP_DIR),
-        Platform::Linux => trimmed(env.xdg_cache_home.as_deref())
+        Platform::Linux => js_trimmed(env.xdg_cache_home.as_deref())
             .map_or_else(|| home.join(".cache"), PathBuf::from)
             .join(APP_DIR),
     }

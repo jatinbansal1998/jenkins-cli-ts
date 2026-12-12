@@ -857,7 +857,7 @@ pub fn error_detail_from_body(content_type: &str, body: &str) -> Option<String> 
 
 fn normalize_error_body(body: &str) -> String {
     static CODE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?is)<(?:style|script)\b[^>]*>.*?</(?:style|script)>").unwrap()
+        Regex::new(r"(?is)<style\b[^>]*>.*?</style>|<script\b[^>]*>.*?</script>").unwrap()
     });
     static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
     static MESSAGE: LazyLock<Regex> = LazyLock::new(|| {

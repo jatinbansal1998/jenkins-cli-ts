@@ -166,10 +166,10 @@ fn parse_config_contents(
         ));
     };
 
-    let parsed_profiles = parse_profiles(&record, config_file, allow_incomplete)?;
+    let strict_profiles = parse_profiles(&record, config_file, false)?;
     let default_candidate =
         normalize_optional_string(record.get("defaultProfile").and_then(Value::as_str));
-    let legacy_profile = if parsed_profiles.is_empty() {
+    let legacy_profile = if strict_profiles.is_empty() {
         parse_profile_record(&Value::Object(record.clone()), false)
     } else {
         None
@@ -182,12 +182,12 @@ fn parse_config_contents(
                 .unwrap_or_else(|| DEFAULT_PROFILE_NAME.to_string()),
             profile,
         )]),
-        None => parsed_profiles,
+        None => strict_profiles,
     };
     let mut config = JenkinsConfig {
         version: CONFIG_VERSION,
         profiles,
-        default_profile: default_candidate,
+        default_profile: default_candidate.clone(),
         // A null `debug` falls through to the legacy key, as 1.x read it.
         debug: boolean_flag_value(
             record
@@ -197,6 +197,19 @@ fn parse_config_contents(
         ),
     };
     config.default_profile = config.default_profile_name();
+    if allow_incomplete {
+        for (name, profile) in parse_profiles(&record, config_file, true)? {
+            config.profiles.entry(name).or_insert(profile);
+        }
+        config
+            .profiles
+            .sort_by_cached_key(|name, _| js_key_rank(name));
+        if let Some(name) = default_candidate
+            && config.profiles.contains_key(&name)
+        {
+            config.default_profile = Some(name);
+        }
+    }
     Ok(LoadedConfig {
         config,
         legacy_detected,

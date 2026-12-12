@@ -110,7 +110,13 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &WaitArgs) -> Result<
             build_url: result.build_url.clone(),
             result: (!result.timed_out).then(|| result.result.clone()),
             building: result.timed_out && result.build_number.is_some(),
-            ..status
+            duration_ms: status.duration_ms,
+            queue_time_ms: status.queue_time_ms,
+            parameters: status.parameters,
+            branch: status.branch,
+            revisions: status.revisions,
+            triggered_by: status.triggered_by,
+            ..BuildStatus::default()
         });
         emit_json_success(
             "wait",

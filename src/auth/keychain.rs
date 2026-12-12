@@ -134,6 +134,9 @@ impl Keychain {
 
     /// Deletes an entry and confirms it is gone.
     pub fn delete_verified(&self, account: &str) -> bool {
+        if !self.enabled {
+            return false;
+        }
         self.delete_token(account);
         matches!(self.get_token(account), Ok(None))
     }
@@ -142,7 +145,7 @@ impl Keychain {
     pub fn restore(&self, account: &str, prior: Option<&str>) -> bool {
         match prior {
             Some(token) => self.set_token(account, token).is_ok(),
-            None => self.delete_token(account),
+            None => self.delete_verified(account),
         }
     }
 }

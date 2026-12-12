@@ -508,7 +508,11 @@ pub(crate) fn attribute_change_sets(
 
 fn repo_name_from_remote_url(remote_url: &str) -> String {
     let t = remote_url.trim_end_matches('/');
-    let without_git = if t.len() >= 4 && t[t.len() - 4..].eq_ignore_ascii_case(".git") {
+    let without_git = if t
+        .as_bytes()
+        .last_chunk::<4>()
+        .is_some_and(|s| s.eq_ignore_ascii_case(b".git"))
+    {
         &t[..t.len() - 4]
     } else {
         t

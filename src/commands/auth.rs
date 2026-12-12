@@ -645,24 +645,12 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
 
     let written = write_login_profile(
         ctx,
-        existing_config.unwrap_or_else(JenkinsConfig::empty),
         &profile_name,
-        ProfileConfig {
-            jenkins_url: js_trim(&normalized_url).to_string(),
-            jenkins_user: js_trim(&user).to_string(),
-            jenkins_api_token: Secret::from(js_trim(&plan.token_for_config)),
-            branch_param: (branch_param != DEFAULT_BRANCH_PARAM)
-                .then_some(branch_param)
-                .or_else(|| {
-                    existing_profile
-                        .as_ref()
-                        .and_then(|p| p.branch_param.clone())
-                }),
-            token_storage: plan.token_storage,
-            secure_storage_opt_out: plan.secure_storage_opt_out,
-            protected: protected.unwrap_or(was_protected),
-            ..existing_profile.unwrap_or_default()
-        },
+        &normalized_url,
+        &user,
+        (branch_param != DEFAULT_BRANCH_PARAM).then_some(branch_param),
+        protected,
+        &plan,
         make_default,
     );
     if let Err(mut error) = written {
@@ -938,13 +926,45 @@ fn plan_token_persistence(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_login_profile(
     ctx: &Context,
-    mut config: JenkinsConfig,
     profile_name: &str,
-    next: ProfileConfig,
+    jenkins_url: &str,
+    jenkins_user: &str,
+    branch_param: Option<String>,
+    protected: Option<bool>,
+    plan: &TokenPlan,
     make_default: Option<bool>,
 ) -> Result<(), CliError> {
+    let mut config = read_config(&ctx.paths.config_file())?
+        .map(|loaded| loaded.config)
+        .unwrap_or_else(JenkinsConfig::empty);
+    let existing = config.profiles.get(profile_name);
+    if plan.token_storage == Some(TokenStorage::Keychain)
+        && plan.restore_on_failure.is_none()
+        && existing.is_none_or(|p| {
+            p.token_storage != Some(TokenStorage::Keychain)
+                || account_for(profile_name, &p.jenkins_url).ok().as_deref()
+                    != account_for(profile_name, jenkins_url).ok().as_deref()
+        })
+    {
+        return Err(CliError::new(
+            ErrorCode::SecureStoreError,
+            format!("Profile \"{profile_name}\" changed while logging in."),
+            format!("Re-run `jenkins-cli auth login --profile {profile_name}`."),
+        ));
+    }
+    let next = ProfileConfig {
+        jenkins_url: js_trim(jenkins_url).to_string(),
+        jenkins_user: js_trim(jenkins_user).to_string(),
+        jenkins_api_token: Secret::from(js_trim(&plan.token_for_config)),
+        branch_param: branch_param.or_else(|| existing.and_then(|p| p.branch_param.clone())),
+        token_storage: plan.token_storage,
+        secure_storage_opt_out: plan.secure_storage_opt_out,
+        protected: protected.unwrap_or_else(|| existing.is_some_and(|p| p.protected)),
+        ..existing.cloned().unwrap_or_default()
+    };
     config.profiles.insert(profile_name.to_string(), next);
     config.default_profile = match make_default {
         Some(true) => Some(profile_name.to_string()),

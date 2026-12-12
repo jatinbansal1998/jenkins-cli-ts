@@ -571,7 +571,7 @@ impl JenkinsClient {
         permalink: BuildPermalink,
     ) -> Result<Option<BuildReference>, CliError> {
         let name = permalink.as_str();
-        let payload: serde_json::Value = self
+        let payload: serde_json::Map<String, serde_json::Value> = self
             .http
             .get_json(
                 &tree_url(job_url, &format!("{name}[number]")),
@@ -1368,22 +1368,33 @@ impl JenkinsClient {
             match data.get("result").and_then(|r| r.as_str()) {
                 Some("success") => return Ok(Vec::new()),
                 Some("failure") => {
-                    let errors: Vec<String> = data
-                        .get("errors")
-                        .and_then(|e| e.as_array())
-                        .into_iter()
-                        .flatten()
-                        .flat_map(|e| match e.get("error") {
-                            Some(serde_json::Value::String(s)) => vec![s.clone()],
-                            Some(serde_json::Value::Array(a)) => a
-                                .iter()
-                                .filter_map(|x| x.as_str().map(str::to_string))
-                                .collect(),
-                            _ => Vec::new(),
-                        })
-                        .collect();
-                    if !errors.is_empty() {
-                        return Ok(errors);
+                    let raw_errors = match data.get("errors") {
+                        None => Some(&[][..]),
+                        Some(serde_json::Value::Array(a)) => Some(a.as_slice()),
+                        Some(_) => None,
+                    };
+                    if let Some(raw_errors) = raw_errors {
+                        let mut errors = Vec::new();
+                        let mut valid = true;
+                        for entry in raw_errors {
+                            match entry.get("error") {
+                                Some(serde_json::Value::String(s)) => errors.push(s.clone()),
+                                Some(serde_json::Value::Array(a))
+                                    if a.iter().all(serde_json::Value::is_string) =>
+                                {
+                                    errors.extend(
+                                        a.iter().filter_map(|x| x.as_str().map(str::to_string)),
+                                    );
+                                }
+                                _ => {
+                                    valid = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if valid && !errors.is_empty() {
+                            return Ok(errors);
+                        }
                     }
                 }
                 _ => {}

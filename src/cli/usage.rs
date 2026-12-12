@@ -104,7 +104,7 @@ impl ArgScan {
     pub fn scan(root: &clap::Command, args: &[String]) -> ArgScan {
         let (mut path, mut positionals, mut unknown, mut normalized) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let (mut current, mut i) = (root, 0);
+        let (mut current, mut i, mut failed_active) = (root, 0, false);
         while i < args.len() {
             let token = args[i].as_str();
             i += 1;
@@ -132,11 +132,11 @@ impl ArgScan {
                     let canon = arg.get_long().unwrap_or(name);
                     if is_boolean(arg) {
                         match explicit_boolean(inline, next, &mut i) {
-                            Some(on) => normalized.push(format!("--{canon}={on}")),
+                            Some(on) => push_bool(&mut normalized, canon, on, &mut failed_active),
                             None if inline.is_some() => {
                                 normalized.push(format!("--{canon}={}", inline.unwrap()))
                             }
-                            None => normalized.push(format!("--{canon}=true")),
+                            None => push_bool(&mut normalized, canon, true, &mut failed_active),
                         }
                     } else if let Some(val) = inline {
                         normalized.push(format!("--{canon}={val}"));
@@ -147,11 +147,24 @@ impl ArgScan {
                         normalized.push(format!("--{canon}"));
                     }
                 } else if let Some(base) = name.strip_prefix("no-")
-                    && let Some(arg) = find_long(root, current, base).filter(|a| is_boolean(a))
+                    && let Some(arg) = find_long(root, current, base)
                 {
                     let canon = arg.get_long().unwrap_or(base);
-                    if canon != "failed" || normalized.iter().any(|t| t == "--failed=true") {
-                        normalized.push(format!("--{canon}=false"));
+                    if is_boolean(arg) && supports_negation(canon) {
+                        match explicit_boolean(inline, next, &mut i) {
+                            Some(true) => {
+                                push_bool(&mut normalized, canon, false, &mut failed_active);
+                            }
+                            None if inline.is_none() => {
+                                push_bool(&mut normalized, canon, false, &mut failed_active);
+                            }
+                            Some(false) => {
+                                // Legacy `--no-x false` / `--no-x=false` was a no-op.
+                            }
+                            None => normalized.push(token.to_string()),
+                        }
+                    } else {
+                        normalized.push(token.to_string());
                     }
                 } else {
                     let key = name.strip_prefix("no-").unwrap_or(name);
@@ -185,11 +198,11 @@ impl ArgScan {
                     }
                     let canon = arg.get_long().unwrap_or_default();
                     match explicit_boolean(inline, next, &mut i) {
-                        Some(on) => normalized.push(format!("--{canon}={on}")),
+                        Some(on) => push_bool(&mut normalized, canon, on, &mut failed_active),
                         None if inline.is_some() => {
                             normalized.push(format!("--{canon}={}", inline.unwrap()))
                         }
-                        None => normalized.push(format!("--{canon}=true")),
+                        None => push_bool(&mut normalized, canon, true, &mut failed_active),
                     }
                 }
                 known => match next_val {
@@ -258,6 +271,24 @@ fn camel_case(key: &str) -> String {
         }
     }
     out
+}
+
+fn supports_negation(canon: &str) -> bool {
+    !matches!(canon, "version" | "help" | "default-branch")
+}
+
+fn push_bool(normalized: &mut Vec<String>, canon: &str, on: bool, failed_active: &mut bool) {
+    if canon == "failed" {
+        if on {
+            *failed_active = true;
+            normalized.push("--failed=true".to_string());
+        } else if *failed_active {
+            *failed_active = false;
+            normalized.push("--failed=false".to_string());
+        }
+    } else {
+        normalized.push(format!("--{canon}={on}"));
+    }
 }
 
 pub(crate) fn is_boolean(arg: &clap::Arg) -> bool {

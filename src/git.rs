@@ -135,10 +135,11 @@ pub fn normalize_remote_url(raw: &str) -> Option<String> {
         return None;
     }
     if let Some(rest) = strip_ascii_prefix(trimmed, b"file:") {
-        let path = strip_ascii_prefix(rest, b"//localhost")
-            .filter(|after| after.starts_with('/'))
-            .or_else(|| rest.strip_prefix("//"))
-            .unwrap_or(rest);
+        let path = if let Some(after) = strip_ascii_prefix(rest, b"//localhost") {
+            if after.starts_with('/') { after } else { rest }
+        } else {
+            rest.strip_prefix("//").unwrap_or(rest)
+        };
         let decoded = crate::jenkins::urls::decode_uri_component(path);
         return normalize_local_path(decoded.as_deref().unwrap_or(path));
     }

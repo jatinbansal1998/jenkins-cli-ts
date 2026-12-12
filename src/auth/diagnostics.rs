@@ -455,6 +455,11 @@ pub async fn probe_jenkins_identity(
 
 fn is_html(content_type: Option<&str>, body: &str) -> bool {
     is_html_body(content_type.unwrap_or(""), body)
+        || body
+            .trim_start()
+            .to_lowercase()
+            .strip_prefix("<!doctype")
+            .is_some_and(|r| r.trim_start().starts_with("html"))
 }
 
 pub async fn diagnose_authentication(global: &GlobalArgs, ctx: &Context) -> AuthDiagnostics {

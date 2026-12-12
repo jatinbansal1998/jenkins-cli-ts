@@ -100,11 +100,14 @@ pub fn cache_key(jenkins_url: &str) -> String {
         .unwrap_or_else(|| "jenkins".to_string())
         .to_lowercase();
     let mut safe = String::with_capacity(host.len());
+    let mut in_run = false;
     for c in host.chars() {
         if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-') {
             safe.push(c);
-        } else if !safe.ends_with('-') {
+            in_run = false;
+        } else if !in_run {
             safe.push('-');
+            in_run = true;
         }
     }
     let safe = safe.trim_matches('-');

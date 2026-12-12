@@ -18,11 +18,14 @@ pub fn trimmed(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
 
+/// Trimmed non-empty slice (JS whitespace: strips U+FEFF, keeps U+0085).
+pub fn js_trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(js_trim).filter(|s| !s.is_empty())
+}
+
 /// Trimmed value (JS whitespace), or `None` when missing or blank.
 pub fn normalize_optional_string(value: Option<&str>) -> Option<String> {
-    Some(js_trim(value?))
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    js_trimmed(value).map(str::to_string)
 }
 
 /// Tri-state flag: "true"/"1" is true, "false"/"0" is false, anything else unset.
@@ -155,7 +158,8 @@ pub(crate) fn write_atomic(
     Ok(())
 }
 
-const LOCK_DELAYS_MS: [u64; 12] = [20, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 100];
+const SYNC_LOCK_DELAYS_MS: [u64; 12] = [20, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 100];
+const ASYNC_LOCK_DELAYS_MS: [u64; 12] = [20, 40, 80, 100, 100, 100, 100, 100, 100, 100, 100, 100];
 
 fn open_lock_file(path: &Path, private: bool) -> io::Result<File> {
     let file = OpenOptions::new()
@@ -171,7 +175,7 @@ fn open_lock_file(path: &Path, private: bool) -> io::Result<File> {
 
 pub(crate) fn lock_flock(path: &Path, private: bool, busy_msg: &'static str) -> io::Result<File> {
     let file = open_lock_file(path, private)?;
-    for delay in LOCK_DELAYS_MS {
+    for delay in SYNC_LOCK_DELAYS_MS {
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(delay)),
@@ -189,7 +193,7 @@ pub(crate) async fn lock_flock_async(
     busy_msg: &'static str,
 ) -> io::Result<File> {
     let file = open_lock_file(path, private)?;
-    for delay in LOCK_DELAYS_MS {
+    for delay in ASYNC_LOCK_DELAYS_MS {
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(TryLockError::WouldBlock) => {
