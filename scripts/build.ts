@@ -107,7 +107,7 @@ for (const assetName of HOMEBREW_ASSETS) {
 const rubyTestCmd = "#{bin}/jenkins-cli --help";
 const formula = [
   "class JenkinsCli < Formula",
-  `  desc "Minimal Jenkins CLI for listing jobs, triggering builds, and checking status"`,
+  `  desc "Agent-ready Jenkins CLI for builds, logs, and job management"`,
   `  homepage "https://github.com/${REPO_SLUG}"`,
   "",
   "  on_macos do",
