@@ -57,11 +57,25 @@ fn cancelled_or<T>(result: io::Result<T>) -> Result<Option<T>, CliError> {
     }
 }
 
+/// Fails fast when stdin is not a terminal; otherwise `cliclack` / `console`
+/// falls back to `/dev/tty` when stderr is a TTY and hangs on `< /dev/null`.
+fn require_tty_stdin() -> Result<(), CliError> {
+    if !crate::output::stdin_is_terminal() {
+        return Err(CliError::new(
+            ErrorCode::UnexpectedError,
+            "Interactive prompt failed: not connected",
+            "Pass --non-interactive with the needed flags.",
+        ));
+    }
+    Ok(())
+}
+
 pub fn select(
     message: &str,
     options: &[PromptOption],
     initial: Option<&str>,
 ) -> Result<Option<String>, CliError> {
+    require_tty_stdin()?;
     let _raw = screen::RawMode::enter();
     let mut prompt = cliclack::select(message);
     for option in options {
@@ -74,6 +88,7 @@ pub fn select(
 }
 
 pub fn confirm(message: &str, initial: bool) -> Result<Option<bool>, CliError> {
+    require_tty_stdin()?;
     let _raw = screen::RawMode::enter();
     cancelled_or(cliclack::confirm(message).initial_value(initial).interact())
 }
@@ -90,6 +105,7 @@ pub struct Text<'a> {
 }
 
 pub fn text(options: Text<'_>) -> Result<Option<String>, CliError> {
+    require_tty_stdin()?;
     let _raw = screen::RawMode::enter();
     let mut prompt = cliclack::input(options.message).required(false);
     if let Some(placeholder) = options.placeholder.filter(|text| !text.is_empty()) {
@@ -105,6 +121,7 @@ pub fn text(options: Text<'_>) -> Result<Option<String>, CliError> {
 }
 
 pub fn password(message: &str, validate: Option<Validator>) -> Result<Option<String>, CliError> {
+    require_tty_stdin()?;
     let _raw = screen::RawMode::enter();
     let mut prompt = cliclack::password(message).mask('*').allow_empty();
     if let Some(validate) = validate {
@@ -118,6 +135,7 @@ pub fn multiselect(
     options: &[PromptOption],
     required: bool,
 ) -> Result<Option<Vec<String>>, CliError> {
+    require_tty_stdin()?;
     let _raw = screen::RawMode::enter();
     let mut prompt = cliclack::multiselect(message).required(required);
     for option in options {

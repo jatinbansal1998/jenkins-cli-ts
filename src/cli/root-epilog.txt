@@ -1,8 +1,8 @@
 Examples:
   $0 auth login
       Interactive login (prompts for URL, user, and token).
-  $0 auth login --profile work --url https://jenkins.example.com --user ci --token <token> --non-interactive
-      Scripted login.
+  $0 auth login --profile work --url https://jenkins.example.com --user ci --token-stdin < token.txt
+      Scripted login (reads the token from stdin).
   $0 build "api deploy" --branch main --non-interactive
       Trigger a build by fuzzy job name.
   $0 build --job-url https://jenkins.example.com/job/api/ --branch main --param ENV=staging --non-interactive
@@ -264,13 +264,16 @@ Command-specific options:
     --url <url>            Jenkins base URL
     --user <name>          Jenkins username
     --token <token>        Jenkins API token
+    --token-stdin          Read the API token from standard input
+                           [default: false]
     --profile <name>       Profile name to create or update
     --branch-param <name>  Branch parameter name [default: BRANCH]
     --keychain             Store the token in the OS keychain when available
                            [default: true; use --no-keychain for plaintext]
     --protected            Make the profile read-only; use --no-protected to
-                           clear it. On an existing profile this only toggles
-                           the flag; login otherwise asks, defaulting to no.
+                           clear it. On an existing profile, passing only this
+                           toggles the flag; login otherwise asks, defaulting
+                           to no.
 
   auth status:
     --profile <name>  Check a named profile
