@@ -7,8 +7,8 @@ use serde::Serialize;
 
 use super::logs::{DEFAULT_LOG_POLL_MS, follow_build, wait_for_queued_build};
 use super::wait::{WaitOptions, wait_for_build};
-use super::{job_query, open_session, read_path_or_stdin};
-use crate::cli::args::{GlobalArgs, flag};
+use super::{build_target_selector, open_session, read_path_or_stdin};
+use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ReplayArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
 use crate::context::Context;
@@ -19,10 +19,9 @@ use crate::jenkins::models::{ReplayScripts, TriggerBuildResult};
 use crate::jobs::state::record_recent_job;
 use crate::output::{emit_json_success, print_ok, print_warning, write_stdout};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
+use crate::targets::{ResolvedTarget, SelectorArgs, resolve_build_selector};
 use crate::watch::follow::FollowTarget;
 
-/// How long to look for the build a replay started before giving up.
 const LOCATE_TIMEOUT_MS: u64 = 10_000;
 const LOCATE_POLL_MS: u64 = 500;
 
@@ -36,7 +35,6 @@ struct ReplayTarget {
 struct Replay {
     source: ReplayTarget,
     edited: bool,
-    /// Where the new build is; `None` when it was not found in time.
     started: Option<TriggerBuildResult>,
 }
 
@@ -47,7 +45,6 @@ struct JsonSource {
     build_number: i64,
 }
 
-/// `result` is present when the build was followed.
 #[derive(Debug, Serialize)]
 struct ReplayReceipt {
     source: JsonSource,
@@ -58,24 +55,11 @@ struct ReplayReceipt {
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ReplayArgs) -> Result<u8, CliError> {
     let session = open_session(ctx, global, "replay")?;
-    let selector = SelectorArgs {
-        job: job_query(&args.target.job)?,
-        job_url: args.target.job.job_url.clone(),
-        build: parse_build_selection(args.target.build.build.as_deref())?,
-        build_url: args.target.build_url.build_url.clone(),
-        ..SelectorArgs::default()
-    };
-    let print_script = flag(args.print_script, args.no_print_script) == Some(true);
-    let follow = flag(args.follow, args.no_follow) == Some(true);
-    validate_options(
-        args,
-        &selector,
-        print_script,
-        follow,
-        session.mode == OutputMode::Json,
-    )?;
+    let selector = build_target_selector(&args.target)?;
+    let json = session.mode == OutputMode::Json;
+    validate_options(args, &selector, json)?;
     let non_interactive = !session.interactive();
-    if print_script || args.print_loaded.is_some() {
+    if args.print_script || args.print_loaded.is_some() {
         let target = resolve_replay_target(&session, &selector, non_interactive).await?;
         let scripts = session.client.get_replay_scripts(&target.build_url).await?;
         match &args.print_loaded {
@@ -85,44 +69,38 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ReplayArgs) -> Resul
         return Ok(0);
     }
     let replay = submit_replay(&session, args, &selector, non_interactive).await?;
-    if session.mode == OutputMode::Json {
+    if json {
         let source = JsonSource {
             build_url: replay.source.build_url.clone(),
             build_number: replay.source.build_number,
         };
-        if !follow {
+        let (target, result, code) = if args.follow {
+            let (target, res) = wait_for_replay(ctx, &session, &replay).await?;
+            let code = if res == "SUCCESS" {
+                0
+            } else {
+                exit_code_for_build_result(&res)
+            };
+            (target, Some(res), code)
+        } else {
             let started = replay.started.unwrap_or_else(|| TriggerBuildResult {
                 job_url: Some(replay.source.job_url.clone()),
                 ..TriggerBuildResult::default()
             });
-            emit_json_success(
-                "replay",
-                &ReplayReceipt {
-                    source,
-                    target: json_trigger_target(&started),
-                    result: None,
-                },
-            );
-            return Ok(0);
-        }
-        let (target, result) = wait_for_replay(ctx, &session, &replay).await?;
-        let code = if result == "SUCCESS" {
-            0
-        } else {
-            exit_code_for_build_result(&result)
+            (started, None, 0)
         };
         emit_json_success(
             "replay",
             &ReplayReceipt {
                 source,
                 target: json_trigger_target(&target),
-                result: Some(result),
+                result,
             },
         );
         return Ok(code);
     }
     print_replay_result(&replay);
-    if follow {
+    if args.follow {
         return follow_replay(ctx, &session, &replay).await;
     }
     Ok(0)
@@ -131,41 +109,38 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ReplayArgs) -> Resul
 fn validate_options(
     args: &ReplayArgs,
     selector: &SelectorArgs,
-    print_script: bool,
-    follow: bool,
     json: bool,
 ) -> Result<(), CliError> {
-    let printing = print_script || args.print_loaded.is_some();
+    let printing = args.print_script || args.print_loaded.is_some();
     let submitting = args.script.is_some() || !args.loaded.is_empty();
-    if print_script && args.print_loaded.is_some() {
-        return Err(invalid_usage(
-            "Pass either --print-script or --print-loaded, not both.",
-        ));
-    }
-    if printing && submitting {
-        return Err(invalid_usage(
-            "--print-script and --print-loaded only read; do not combine them with --script or --loaded.",
-        ));
-    }
-    if printing && (follow || json) {
-        return Err(invalid_usage(
-            "--print-script and --print-loaded write the raw script; do not combine them with --follow or --json.",
-        ));
-    }
-    if !printing && !submitting {
-        return Err(invalid_usage(
-            "Pass --script <file> to replay with an edited script, or --print-script to read the build's script.",
-        ));
-    }
-    let build_url = selector
+    let has_build_url = selector
         .build_url
         .as_deref()
-        .map(str::trim)
-        .unwrap_or_default();
-    if selector.build.is_none() && build_url.is_empty() {
-        return Err(invalid_usage(
+        .is_some_and(|u| !u.trim().is_empty());
+    let rules = [
+        (
+            args.print_script && args.print_loaded.is_some(),
+            "Pass either --print-script or --print-loaded, not both.",
+        ),
+        (
+            printing && submitting,
+            "--print-script and --print-loaded only read; do not combine them with --script or --loaded.",
+        ),
+        (
+            printing && (args.follow || json),
+            "--print-script and --print-loaded write the raw script; do not combine them with --follow or --json.",
+        ),
+        (
+            !printing && !submitting,
+            "Pass --script <file> to replay with an edited script, or --print-script to read the build's script.",
+        ),
+        (
+            selector.build.is_none() && !has_build_url,
             "Replay needs an exact build: pass --build <n|alias> with the job, or --build-url.",
-        ));
+        ),
+    ];
+    if let Some((_, msg)) = rules.iter().find(|(broken, _)| *broken) {
+        return Err(invalid_usage(msg));
     }
     Ok(())
 }
@@ -210,25 +185,21 @@ async fn submit_replay(
     non_interactive: bool,
 ) -> Result<Replay, CliError> {
     assert_protected_mutation_allowed(&session.env)?;
-    // Local files are read before Jenkins is contacted so a typo fails fast.
     let main_script = args
         .script
         .as_deref()
-        .map(|path| read_script_file(path, "--script"))
+        .map(|p| read_script_file(p, "--script"))
         .transpose()?;
     let replacements = read_loaded_replacements(&args.loaded)?;
 
     let client = &session.client;
     let source = resolve_replay_target(session, selector, non_interactive).await?;
     let original = client.get_replay_scripts(&source.build_url).await?;
-    // A name the build never loaded fails before anything is posted.
     for name in replacements.keys() {
         loaded_script(&original, name, &source)?;
     }
     let mut loaded_scripts = original.loaded_scripts.clone();
-    for (name, text) in &replacements {
-        loaded_scripts.insert(name.clone(), text.clone());
-    }
+    loaded_scripts.extend(replacements.iter().map(|(k, v)| (k.clone(), v.clone())));
     let scripts = ReplayScripts {
         main_script: main_script.unwrap_or_else(|| original.main_script.clone()),
         loaded_scripts,
@@ -236,54 +207,45 @@ async fn submit_replay(
     let edited = scripts.main_script != original.main_script
         || replacements
             .iter()
-            .any(|(name, text)| original.loaded_scripts.get(name) != Some(text));
+            .any(|(k, v)| original.loaded_scripts.get(k) != Some(v));
 
-    // Build numbers and queue ids only grow, so anything newer than these
-    // baselines was created after the POST.
     let (last_build, queue_items) = tokio::join!(
         client.get_last_build(&source.job_url),
         client.list_queue_items()
     );
-    let after_build_number = last_build?.map_or(source.build_number, |last| last.build_number);
+    let after_build_number = last_build?.map_or(source.build_number, |l| l.build_number);
     let after_queue_id = queue_items?.iter().map(|item| item.id).fold(0, i64::max);
 
     let submission = client
         .replay_build(&source.build_url, &source.job_url, &scripts)
         .await?;
-    let started = match &submission {
-        PostSubmission::Accepted => {
-            locate_replayed_build(session, &source, after_build_number, after_queue_id).await?
-        }
-        // A Jenkins-authored 4xx proves nothing was queued.
-        PostSubmission::Rejected {
-            http_status,
-            detail,
-            kind: RejectionKind::HttpError,
-        } if *http_status < 500 => {
-            return Err(rejection_error(*http_status, detail.as_deref(), &source));
-        }
-        // The replay may still have run; only its build proves it did.
-        PostSubmission::Rejected {
-            http_status,
-            detail,
-            ..
-        } => {
-            let started =
-                locate_replayed_build(session, &source, after_build_number, after_queue_id).await?;
-            if started.is_none() {
+    // A Jenkins-authored 4xx proves nothing was queued.
+    if let PostSubmission::Rejected {
+        http_status,
+        detail,
+        kind: RejectionKind::HttpError,
+    } = &submission
+        && *http_status < 500
+    {
+        return Err(rejection_error(*http_status, detail.as_deref(), &source));
+    }
+    let started =
+        locate_replayed_build(session, &source, after_build_number, after_queue_id).await?;
+    if started.is_none() {
+        match &submission {
+            PostSubmission::Accepted => {}
+            PostSubmission::Rejected {
+                http_status,
+                detail,
+                ..
+            } => {
                 return Err(rejection_error(*http_status, detail.as_deref(), &source));
             }
-            started
-        }
-        PostSubmission::Unconfirmed { reason } => {
-            let started =
-                locate_replayed_build(session, &source, after_build_number, after_queue_id).await?;
-            if started.is_none() {
+            PostSubmission::Unconfirmed { reason } => {
                 return Err(unknown_outcome_error(reason, &source));
             }
-            started
         }
-    };
+    }
     record_recent_job(
         &session.cache_dir,
         &session.env.jenkins_url,
@@ -298,13 +260,12 @@ async fn submit_replay(
 }
 
 fn read_script_file(path: &str, flag: &str) -> Result<String, CliError> {
-    let script = read_path_or_stdin(path).map_err(|error| {
+    let script = read_path_or_stdin(path).map_err(|e| {
         CliError::usage(
             format!("Cannot read {flag} file {path}."),
-            vec![error.to_string()],
+            vec![e.to_string()],
         )
     })?;
-    // Jenkins would run an empty script as a build that does nothing.
     if script.trim().is_empty() {
         let source = if path == "-" { "from stdin" } else { path };
         return Err(CliError::usage(
@@ -320,11 +281,11 @@ fn read_script_file(path: &str, flag: &str) -> Result<String, CliError> {
 fn read_loaded_replacements(values: &[String]) -> Result<IndexMap<String, String>, CliError> {
     let mut replacements = IndexMap::new();
     for value in values {
-        let parsed = value
+        let Some((name, path)) = value
             .split_once('=')
-            .map(|(name, path)| (name.trim(), path.trim()))
-            .filter(|(name, path)| !name.is_empty() && !path.is_empty());
-        let Some((name, path)) = parsed else {
+            .map(|(n, p)| (n.trim(), p.trim()))
+            .filter(|(n, p)| !n.is_empty() && !p.is_empty())
+        else {
             return Err(invalid_usage(&format!(
                 "Invalid --loaded value \"{value}\"; use NAME=file."
             )));
@@ -362,8 +323,6 @@ fn loaded_script<'a>(
     ))
 }
 
-/// Jenkins does not say which build a replay queued, so look for a build or
-/// queue item newer than the baselines whose cause is a replay of `source`.
 async fn locate_replayed_build(
     session: &Session,
     source: &ReplayTarget,
@@ -390,7 +349,7 @@ async fn locate_replayed_build(
 
 fn rejection_error(http_status: u16, detail: Option<&str>, source: &ReplayTarget) -> CliError {
     let label = format!("{} #{}", source.job_label, source.build_number);
-    let detail = detail.map_or(".".to_string(), |detail| format!(": {detail}"));
+    let detail = detail.map_or(".".to_string(), |d| format!(": {d}"));
     match http_status {
         403 => CliError::new(
             ErrorCode::ReplayPermissionDenied,
@@ -466,26 +425,22 @@ fn not_found_to_follow(source: &ReplayTarget) -> CliError {
 async fn follow_replay(ctx: &Context, session: &Session, replay: &Replay) -> Result<u8, CliError> {
     let started = replay.started.as_ref();
     let build_url = match started.and_then(|s| s.build_url.clone()) {
-        Some(build_url) => build_url,
+        Some(url) => url,
         None => match started.and_then(|s| s.queue_url.as_deref()) {
-            Some(queue_url) => {
-                wait_for_queued_build(session, queue_url, DEFAULT_LOG_POLL_MS).await?
-            }
+            Some(q) => wait_for_queued_build(session, q, DEFAULT_LOG_POLL_MS).await?,
             None => return Err(not_found_to_follow(&replay.source)),
         },
     };
     let code = follow_build(ctx, session, &build_url).await?;
     let status = session.client.get_build_status(&build_url).await?;
     if status.building {
-        // Following stopped early; logs already chose the exit code.
         return Ok(code);
     }
     let result = status.result.unwrap_or_else(|| "UNKNOWN".to_string());
     let number = status
         .build_number
-        .map_or("?".to_string(), |number| number.to_string());
+        .map_or("?".to_string(), |n| n.to_string());
     print_ok(&format!("Build #{number} finished: {result}."));
-    // Ctrl+C during the last log read keeps 130 even when the build then ends.
     if code == 0 && result != "SUCCESS" {
         return Ok(exit_code_for_build_result(&result));
     }
@@ -521,10 +476,8 @@ async fn wait_for_replay(
         &replay.source.job_label,
         target,
         &WaitOptions {
-            interval_ms: None,
-            timeout_ms: None,
-            spinner: false,
             suppress_output: true,
+            ..WaitOptions::default()
         },
     )
     .await?;

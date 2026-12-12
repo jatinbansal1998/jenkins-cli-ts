@@ -3,9 +3,6 @@
 
 use crate::output::print_hint;
 
-/// Shows `message` in Notification Center. Never fails: a missing
-/// notification must not fail the build command. `debug` reports why one
-/// didn't show.
 pub async fn notify_build_complete(title: Option<&str>, message: &str, debug: bool) {
     if !cfg!(target_os = "macos") {
         return;
@@ -20,16 +17,14 @@ pub async fn notify_build_complete(title: Option<&str>, message: &str, debug: bo
         .status()
         .await;
     match status {
-        Ok(status) if !status.success() && debug => {
-            print_hint("macOS notification failed (osascript exited non-zero).");
+        Ok(s) if !s.success() && debug => {
+            print_hint("macOS notification failed (osascript exited non-zero).")
         }
         Err(_) if debug => print_hint("macOS notification failed (unable to run osascript)."),
         _ => {}
     }
 }
 
-/// The AppleScript line, or `None` for a blank message. A blank title falls
-/// back to `jenkins-cli`.
 pub fn notification_script(title: Option<&str>, message: &str) -> Option<String> {
     let message = message.trim();
     if message.is_empty() {
@@ -37,17 +32,14 @@ pub fn notification_script(title: Option<&str>, message: &str) -> Option<String>
     }
     let title = title
         .map(str::trim)
-        .filter(|title| !title.is_empty())
+        .filter(|t| !t.is_empty())
         .unwrap_or("jenkins-cli");
+    let esc = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     Some(format!(
         "display notification {} with title {}",
-        apple_script_string(message),
-        apple_script_string(title)
+        esc(message),
+        esc(title)
     ))
-}
-
-fn apple_script_string(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 #[cfg(test)]

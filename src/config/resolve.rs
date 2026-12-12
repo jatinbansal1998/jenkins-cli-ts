@@ -59,14 +59,16 @@ pub struct EnvConfig {
 /// Rejects Jenkins writes against a read-only profile unless the run passed
 /// `--confirm-protected`.
 pub fn assert_protected_mutation_allowed(env: &EnvConfig) -> Result<(), CliError> {
-    match &env.protected_profile_name {
-        Some(name) if !env.confirm_protected => Err(CliError::new(
+    if let Some(name) = &env.protected_profile_name
+        && !env.confirm_protected
+    {
+        return Err(CliError::new(
             ErrorCode::ProfileProtected,
             format!("Profile \"{name}\" is read-only."),
-            vec!["Re-run with --confirm-protected to allow builds, cancels, creates, config changes, reruns, replays, and input approvals or aborts.".to_string()],
-        )),
-        _ => Ok(()),
+            "Re-run with --confirm-protected to allow builds, cancels, creates, config changes, reruns, replays, and input approvals or aborts.",
+        ));
     }
+    Ok(())
 }
 
 pub fn load_env(
@@ -79,121 +81,101 @@ pub fn load_env(
     let cli_user = normalize_optional_string(options.user.as_deref());
     let cli_token = normalize_optional_string(options.api_token.as_ref().map(Secret::expose));
     let requested_profile = normalize_optional_string(options.profile.as_deref());
-    let confirm_protected = options.confirm_protected;
 
     let provided = [&cli_url, &cli_user, &cli_token]
         .iter()
-        .filter(|value| value.is_some())
+        .filter(|v| v.is_some())
         .count();
-    if provided > 0 && provided < 3 {
+    if provided == 1 || provided == 2 {
         return Err(CliError::usage(
             "Incomplete Jenkins CLI credentials.",
-            vec![
-                "Pass --url, --user, and --token together when using one-off credentials."
-                    .to_string(),
-            ],
+            "Pass --url, --user, and --token together when using one-off credentials.",
         ));
     }
 
     let config = migrate_legacy_config_if_needed(loaded, &paths.config_dir, &paths.config_file())
         .map(|loaded| loaded.config);
 
-    if let (Some(url), Some(user), Some(token)) = (cli_url, cli_user, cli_token) {
-        // One-off credentials do not bypass protection: the controller decides.
-        let direct_url = normalize_url(&url)?;
-        let (timeout_ms, transport_retries) = resolve_http_settings(options, env, None)?;
-        return Ok(EnvConfig {
-            protected_profile_name: find_protected_profile_for_url(config.as_ref(), &direct_url),
-            jenkins_url: direct_url,
-            jenkins_user: user,
-            jenkins_api_token: token.into(),
-            profile_name: None,
-            branch_param_default: resolve_branch_param_default(env, None),
-            use_crumb: parse_boolean_flag(env.jenkins_use_crumb.as_deref()).unwrap_or(true),
-            folder_depth: DEFAULT_FOLDER_DEPTH,
-            timeout_ms,
-            transport_retries,
-            token_storage: None,
-            confirm_protected,
-        });
-    }
-
-    let active_name = resolve_active_profile_name(config.as_ref(), requested_profile)?;
-    let active_profile = active_name
-        .as_ref()
-        .and_then(|name| config.as_ref()?.profiles.get(name));
-    if let (Some(name), Some(profile)) = (active_name.clone(), active_profile) {
-        let (timeout_ms, transport_retries) = resolve_http_settings(options, env, Some(profile))?;
-        // A set but unparsable env value still wins and falls back to the
-        // default, not to the profile, as in 1.x.
-        let use_crumb = match &env.jenkins_use_crumb {
-            Some(raw) => parse_boolean_flag(Some(raw)),
-            None => profile.use_crumb,
+    let (jenkins_url, jenkins_user, jenkins_api_token, profile_name, profile, protected) =
+        if let (Some(url), Some(user), Some(token)) = (cli_url, cli_user, cli_token) {
+            // One-off credentials do not bypass protection: the controller decides.
+            let url = normalize_url(&url)?;
+            let protected = find_protected_profile_for_url(config.as_ref(), &url);
+            (url, user, Secret::from(token), None, None, protected)
+        } else if let Some(name) = resolve_active_profile_name(config.as_ref(), requested_profile)?
+            && let Some(p) = config.as_ref().and_then(|c| c.profiles.get(&name))
+        {
+            (
+                normalize_url(&p.jenkins_url)?,
+                p.jenkins_user.clone(),
+                p.jenkins_api_token.clone(),
+                Some(name.clone()),
+                Some(p),
+                p.protected.then_some(name),
+            )
+        } else {
+            let config_file = paths.config_file();
+            let required = |raw: Option<&str>, key: &str, what: &str| {
+                normalize_optional_string(raw).ok_or_else(|| {
+                    CliError::new(
+                        ErrorCode::CredentialsMissing,
+                        format!("Missing {key}."),
+                        [
+                            format!("Set {key} to {what}."),
+                            format!("Or add it to {}.", config_file.display()),
+                        ],
+                    )
+                })
+            };
+            let url = required(
+                env.jenkins_url.as_deref(),
+                "JENKINS_URL",
+                "your Jenkins base URL (e.g., https://jenkins.example.com)",
+            )?;
+            let user = required(
+                env.jenkins_user.as_deref(),
+                "JENKINS_USER",
+                "your Jenkins username or service account",
+            )?;
+            let token = required(
+                env.jenkins_api_token.as_ref().map(Secret::expose),
+                "JENKINS_API_TOKEN",
+                "your Jenkins API token",
+            )?;
+            // Environment-only credentials belong to no profile and stay unrestricted.
+            (
+                normalize_url(&url)?,
+                user,
+                Secret::from(token),
+                None,
+                None,
+                None,
+            )
         };
-        return Ok(EnvConfig {
-            jenkins_url: normalize_url(&profile.jenkins_url)?,
-            jenkins_user: profile.jenkins_user.clone(),
-            jenkins_api_token: profile.jenkins_api_token.clone(),
-            profile_name: Some(name.clone()),
-            branch_param_default: resolve_branch_param_default(
-                env,
-                profile.branch_param.as_deref(),
-            ),
-            use_crumb: use_crumb.unwrap_or(true),
-            folder_depth: profile.folder_depth.unwrap_or(DEFAULT_FOLDER_DEPTH),
-            timeout_ms,
-            transport_retries,
-            token_storage: profile.token_storage,
-            protected_profile_name: profile.protected.then_some(name),
-            confirm_protected,
-        });
-    }
 
-    let config_file = paths.config_file().display().to_string();
-    let required = |raw: Option<&str>, key: &str, what: &str| -> Result<String, CliError> {
-        match raw.map(js_trim) {
-            Some(value) if !value.is_empty() => Ok(value.to_string()),
-            _ => Err(CliError::new(
-                ErrorCode::CredentialsMissing,
-                format!("Missing {key}."),
-                vec![
-                    format!("Set {key} to {what}."),
-                    format!("Or add it to {config_file}."),
-                ],
-            )),
-        }
+    let (timeout_ms, transport_retries) = resolve_http_settings(options, env, profile)?;
+    // A set but unparsable env value still wins and falls back to the default, not the profile.
+    let use_crumb = match &env.jenkins_use_crumb {
+        Some(raw) => parse_boolean_flag(Some(raw)),
+        None => profile.and_then(|p| p.use_crumb),
     };
-    let url = required(
-        env.jenkins_url.as_deref(),
-        "JENKINS_URL",
-        "your Jenkins base URL (e.g., https://jenkins.example.com)",
-    )?;
-    let user = required(
-        env.jenkins_user.as_deref(),
-        "JENKINS_USER",
-        "your Jenkins username or service account",
-    )?;
-    let token = required(
-        env.jenkins_api_token.as_ref().map(Secret::expose),
-        "JENKINS_API_TOKEN",
-        "your Jenkins API token",
-    )?;
-    let jenkins_url = normalize_url(&url)?;
-    let (timeout_ms, transport_retries) = resolve_http_settings(options, env, None)?;
-    // Environment-only credentials belong to no profile and stay unrestricted.
     Ok(EnvConfig {
         jenkins_url,
-        jenkins_user: user,
-        jenkins_api_token: token.into(),
-        profile_name: None,
-        branch_param_default: resolve_branch_param_default(env, None),
-        use_crumb: parse_boolean_flag(env.jenkins_use_crumb.as_deref()).unwrap_or(true),
-        folder_depth: DEFAULT_FOLDER_DEPTH,
+        jenkins_user,
+        jenkins_api_token,
+        profile_name,
+        branch_param_default: normalize_optional_string(env.jenkins_branch_param.as_deref())
+            .or_else(|| profile.and_then(|p| p.branch_param.clone()))
+            .unwrap_or_else(|| DEFAULT_BRANCH_PARAM.to_string()),
+        use_crumb: use_crumb.unwrap_or(true),
+        folder_depth: profile
+            .and_then(|p| p.folder_depth)
+            .unwrap_or(DEFAULT_FOLDER_DEPTH),
         timeout_ms,
         transport_retries,
-        token_storage: None,
-        protected_profile_name: None,
-        confirm_protected,
+        token_storage: profile.and_then(|p| p.token_storage),
+        protected_profile_name: protected,
+        confirm_protected: options.confirm_protected,
     })
 }
 
@@ -204,36 +186,37 @@ pub fn resolve_api_token(env: &EnvConfig, keychain: &Keychain) -> Result<String,
     if env.token_storage != Some(TokenStorage::Keychain) {
         return Ok(env.jenkins_api_token.expose().to_string());
     }
-    let profile = env.profile_name.clone().unwrap_or_default();
-    let account = account_for(&profile, &env.jenkins_url)?;
-    token_from_keychain(keychain.get_token(&account), keychain.label(), &profile)
+    let profile = env.profile_name.as_deref().unwrap_or("");
+    let account = account_for(profile, &env.jenkins_url)?;
+    token_from_keychain(keychain.get_token(&account), keychain.label(), profile)
 }
 
-/// The keychain's answer as a token, or the auth error with re-login hints.
 fn token_from_keychain(
     read: Result<Option<String>, KeychainError>,
     label: &str,
     profile: &str,
 ) -> Result<String, CliError> {
     let relogin = format!("jenkins-cli auth login --profile {profile}");
+    let fallback =
+        format!("Or run `{relogin} --no-keychain` to store the token in the config file.");
     match read {
         // 1.x tested the token for truthiness, so an empty one is missing too.
         Ok(Some(token)) if !token.is_empty() => Ok(token),
         Ok(_) => Err(CliError::new(
             ErrorCode::JenkinsAuthError,
             format!("No Jenkins API token found in the {label} for profile \"{profile}\"."),
-            vec![
+            [
                 format!("Run `{relogin}` to store the token again."),
-                format!("Or run `{relogin} --no-keychain` to store it in the config file."),
+                fallback,
             ],
         )),
         Err(detail) => Err(CliError::new(
             ErrorCode::JenkinsAuthError,
             format!("Unable to read the Jenkins API token from the {label}."),
-            vec![
+            [
                 detail.0,
                 "Ensure your login keychain / keyring is unlocked and accessible.".to_string(),
-                format!("Or run `{relogin} --no-keychain` to store the token in the config file."),
+                fallback,
             ],
         )),
     }
@@ -248,9 +231,7 @@ pub fn debug_default(
     if normalize_optional_string(env.jenkins_debug.as_deref()).is_some() {
         return Ok(parse_boolean_flag(env.jenkins_debug.as_deref()).unwrap_or(false));
     }
-    Ok(load_config()?
-        .and_then(|loaded| loaded.config.debug)
-        .unwrap_or(false))
+    Ok(load_config()?.and_then(|l| l.config.debug).unwrap_or(false))
 }
 
 fn resolve_active_profile_name(
@@ -258,16 +239,15 @@ fn resolve_active_profile_name(
     requested: Option<String>,
 ) -> Result<Option<String>, CliError> {
     let Some(config) = config else {
-        return match requested {
-            Some(name) => Err(missing_profile_error(&name, &[])),
-            None => Ok(None),
-        };
+        return requested
+            .map(|name| Err(missing_profile_error(&name, &[], true)))
+            .transpose();
     };
     match requested {
         Some(name) if config.profiles.contains_key(&name) => Ok(Some(name)),
         Some(name) => {
             let available: Vec<String> = config.profiles.keys().cloned().collect();
-            Err(missing_profile_error(&name, &available))
+            Err(missing_profile_error(&name, &available, true))
         }
         None => Ok(config.default_profile_name()),
     }
@@ -281,17 +261,10 @@ fn find_protected_profile_for_url(
     config?
         .profiles
         .iter()
-        .filter(|(_, profile)| profile.protected)
-        .find(|(_, profile)| {
-            normalize_url(&profile.jenkins_url).ok().as_deref() == Some(normalized_url)
+        .find(|(_, p)| {
+            p.protected && normalize_url(&p.jenkins_url).ok().as_deref() == Some(normalized_url)
         })
         .map(|(name, _)| name.clone())
-}
-
-fn resolve_branch_param_default(env: &EnvSnapshot, profile_branch_param: Option<&str>) -> String {
-    normalize_optional_string(env.jenkins_branch_param.as_deref())
-        .or_else(|| profile_branch_param.map(str::to_string))
-        .unwrap_or_else(|| DEFAULT_BRANCH_PARAM.to_string())
 }
 
 /// Flag, then env var, then profile. A passed flag is validated even when
@@ -301,43 +274,48 @@ fn resolve_http_settings(
     env: &EnvSnapshot,
     profile: Option<&ProfileConfig>,
 ) -> Result<(Option<u64>, Option<u64>), CliError> {
-    let pick =
-        |flag: &Option<String>, flag_name: &str, env_value: &Option<String>, env_key: &str| {
-            match flag {
-                Some(value) => Some((value.clone(), flag_name.to_string())),
-                None => normalize_optional_string(env_value.as_deref())
-                    .map(|value| (value, env_key.to_string())),
-            }
-        };
-    let timeout_ms = match pick(
-        &options.timeout,
-        "--timeout",
-        &env.jenkins_timeout_ms,
-        "JENKINS_TIMEOUT_MS",
-    ) {
-        Some((value, label)) => Some(parse_timeout_ms(&value, &label)?),
-        None => profile.and_then(|profile| profile.timeout_ms),
+    let resolve = |flag: &Option<String>,
+                   flag_name: &str,
+                   env_val: &Option<String>,
+                   env_key: &str,
+                   fallback: Option<u64>,
+                   parse: fn(&str, &str) -> Result<u64, CliError>|
+     -> Result<Option<u64>, CliError> {
+        if let Some(v) = flag {
+            return parse(v, flag_name).map(Some);
+        }
+        if let Some(v) = normalize_optional_string(env_val.as_deref()) {
+            return parse(&v, env_key).map(Some);
+        }
+        Ok(fallback)
     };
-    let retries = match pick(
-        &options.retries,
-        "--retries",
-        &env.jenkins_retries,
-        "JENKINS_RETRIES",
-    ) {
-        Some((value, label)) => Some(parse_retries(&value, &label)?),
-        None => profile.and_then(|profile| profile.retries),
-    };
-    Ok((timeout_ms, retries))
+    Ok((
+        resolve(
+            &options.timeout,
+            "--timeout",
+            &env.jenkins_timeout_ms,
+            "JENKINS_TIMEOUT_MS",
+            profile.and_then(|p| p.timeout_ms),
+            parse_timeout_ms,
+        )?,
+        resolve(
+            &options.retries,
+            "--retries",
+            &env.jenkins_retries,
+            "JENKINS_RETRIES",
+            profile.and_then(|p| p.retries),
+            parse_retries,
+        )?,
+    ))
 }
 
 fn parse_timeout_ms(value: &str, label: &str) -> Result<u64, CliError> {
     let timeout_ms = parse_duration_ms(value, label)?;
-    // The request timer treats 0 as "no deadline", so a hung controller would
-    // block the command forever.
+    // The request timer treats 0 as "no deadline", so a hung controller would block forever.
     if timeout_ms == 0 {
         return Err(CliError::usage(
             format!("Invalid {label} value \"{value}\"."),
-            vec!["Use a timeout greater than 0ms (e.g. 30s).".to_string()],
+            "Use a timeout greater than 0ms (e.g. 30s).",
         ));
     }
     Ok(timeout_ms)
@@ -345,28 +323,31 @@ fn parse_timeout_ms(value: &str, label: &str) -> Result<u64, CliError> {
 
 fn parse_retries(value: &str, label: &str) -> Result<u64, CliError> {
     let trimmed = js_trim(value);
-    let invalid = || {
-        CliError::usage(
-            format!("Invalid {label} value \"{value}\"."),
-            vec!["Use a whole number of retries, 0 or more (e.g. 3).".to_string()],
-        )
-    };
-    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(invalid());
-    }
-    trimmed.parse().map_err(|_| invalid())
+    (!trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| trimmed.parse().ok())
+        .flatten()
+        .ok_or_else(|| {
+            CliError::usage(
+                format!("Invalid {label} value \"{value}\"."),
+                "Use a whole number of retries, 0 or more (e.g. 3).",
+            )
+        })
 }
 
-fn missing_profile_error(requested: &str, available: &[String]) -> CliError {
-    let mut hints = vec!["Run `jenkins-cli auth list` to view profiles.".to_string()];
-    if available.is_empty() {
-        hints.push(
-            "No profiles are configured yet. Run `jenkins-cli auth login --profile <name>`."
-                .to_string(),
-        );
-    } else {
-        hints.push(format!("Available profiles: {}.", available.join(", ")));
+pub(crate) fn missing_profile_error(
+    requested: &str,
+    available: &[String],
+    include_list_hint: bool,
+) -> CliError {
+    let mut hints = Vec::new();
+    if include_list_hint {
+        hints.push("Run `jenkins-cli auth list` to view profiles.".to_string());
     }
+    hints.push(if available.is_empty() {
+        "No profiles are configured yet. Run `jenkins-cli auth login --profile <name>`.".to_string()
+    } else {
+        format!("Available profiles: {}.", available.join(", "))
+    });
     CliError::new(
         ErrorCode::ProfileNotFound,
         format!("Profile \"{requested}\" was not found."),

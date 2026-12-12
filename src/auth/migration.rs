@@ -16,17 +16,13 @@ use crate::secret::Secret;
 /// Only profiles from the config file migrate: env-var and one-off
 /// (`--url/--user/--token`) credentials have no profile to update.
 pub fn should_migrate_token(env: &EnvConfig, profile: Option<&ProfileConfig>) -> bool {
-    let Some(profile) = profile else {
-        return false;
-    };
-    if env.profile_name.is_none()
-        || env.token_storage == Some(TokenStorage::Keychain)
-        || profile.token_storage == Some(TokenStorage::Keychain)
-        || profile.secure_storage_opt_out
-    {
-        return false;
-    }
-    !profile.jenkins_api_token.expose().is_empty()
+    profile.is_some_and(|p| {
+        env.profile_name.is_some()
+            && env.token_storage != Some(TokenStorage::Keychain)
+            && p.token_storage != Some(TokenStorage::Keychain)
+            && !p.secure_storage_opt_out
+            && !p.jenkins_api_token.expose().is_empty()
+    })
 }
 
 /// Migrates an eligible profile. `report` is false for non-interactive runs,
@@ -43,35 +39,27 @@ pub fn maybe_migrate_token(
             output::print_hint(&line);
         }
     };
-    let Some(profile_name) = env.profile_name.clone() else {
+    let (Some(profile_name), Some(config)) = (env.profile_name.as_deref(), config) else {
         return;
     };
-    let Some(config) = config else {
+    let Some(profile) = config
+        .profiles
+        .get(profile_name)
+        .filter(|p| should_migrate_token(env, Some(p)))
+    else {
         return;
     };
-    let profile = config.profiles.get(&profile_name);
-    if !should_migrate_token(env, profile) {
-        return;
-    }
-    let Some(profile) = profile else {
-        return;
-    };
-    // Probing the keyring costs a subprocess or D-Bus round trip; only pay it
-    // for a profile that can actually migrate.
+    // Probing the keyring costs a subprocess or D-Bus round trip; only pay it when eligible.
     if !keychain.is_available() {
         return;
     }
-    let Ok(account) = account_for(&profile_name, &profile.jenkins_url) else {
+    let Ok(account) = account_for(profile_name, &profile.jenkins_url) else {
         return;
     };
     let label = keychain.label();
-    let token = profile.jenkins_api_token.expose().to_string();
-    let stored = keychain
-        .set_token(&account, &token)
-        .and_then(|()| keychain.get_token(&account));
-    match stored {
-        Ok(Some(read_back)) if read_back == token => {}
-        Ok(_) => {
+    match keychain.set_verified(&account, profile.jenkins_api_token.expose()) {
+        Ok(true) => {}
+        Ok(false) => {
             keychain.delete_token(&account);
             hint(format!(
                 "Could not verify the migrated token in the {label}. Your plaintext config remains active."
@@ -89,7 +77,7 @@ pub fn maybe_migrate_token(
 
     let mut next = config.clone();
     next.profiles.insert(
-        profile_name.clone(),
+        profile_name.to_string(),
         ProfileConfig {
             jenkins_api_token: Secret::from(KEYCHAIN_TOKEN_SENTINEL),
             token_storage: Some(TokenStorage::Keychain),

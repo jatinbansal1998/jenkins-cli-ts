@@ -20,113 +20,98 @@ pub struct ChangeFilter {
 }
 
 fn any_contains(needles: &[String], haystack: Option<&str>) -> bool {
-    let haystack = haystack.unwrap_or_default().to_lowercase();
-    needles.iter().any(|needle| {
-        let needle = needle.trim().to_lowercase();
-        !needle.is_empty() && haystack.contains(&needle)
+    let hay = haystack.unwrap_or_default().to_lowercase();
+    needles.iter().any(|n| {
+        let n = n.trim().to_lowercase();
+        !n.is_empty() && hay.contains(&n)
     })
 }
 
-/// The repo name or any of its remote URLs contains one of `needles`.
-fn names_repo(needles: &[String], revision: &Revision) -> bool {
-    std::iter::once(revision.repo.as_deref())
-        .chain(revision.remote_urls.iter().map(|url| Some(url.as_str())))
-        .any(|value| any_contains(needles, value))
+fn names_repo(needles: &[String], rev: &Revision) -> bool {
+    std::iter::once(rev.repo.as_deref())
+        .chain(rev.remote_urls.iter().map(|u| Some(u.as_str())))
+        .any(|v| any_contains(needles, v))
 }
 
-/// Commits per repo Jenkins is asked for when author or message filters may
-/// discard most of them; bounded so one request stays small.
+fn passes(inc: &[String], exc: &[String], pred: impl Fn(&[String]) -> bool) -> bool {
+    (inc.is_empty() || pred(inc)) && !pred(exc)
+}
+
 const FILTERED_FETCH_LIMIT: u64 = 200;
 
 impl ChangeFilter {
-    /// How many commits per repo to ask Jenkins for (it returns one more,
-    /// to tell a cut list) so `limit` matching ones can survive the filters.
     pub fn fetch_limit(&self, limit: u64) -> u64 {
-        let filters_commits = [
+        if [
             &self.author,
             &self.exclude_author,
             &self.message,
             &self.exclude_message,
         ]
         .iter()
-        .any(|values| !values.is_empty());
-        if filters_commits {
+        .any(|v| !v.is_empty())
+        {
             limit.max(FILTERED_FETCH_LIMIT)
         } else {
             limit
         }
     }
 
-    fn keeps_revision(&self, revision: &Revision) -> bool {
-        (self.repo.is_empty() || names_repo(&self.repo, revision))
-            && !names_repo(&self.exclude_repo, revision)
+    fn keeps_revision(&self, rev: &Revision) -> bool {
+        passes(&self.repo, &self.exclude_repo, |n| names_repo(n, rev))
     }
 
-    /// A set Jenkins could not tie to a checkout has no repo to match, so
-    /// `--repo` drops it and `--exclude-repo` keeps it.
     fn keeps_set(&self, set: &BuildChangeSet) -> bool {
-        match &set.revision {
-            Some(revision) => self.keeps_revision(revision),
-            None => self.repo.is_empty(),
-        }
+        set.revision
+            .as_ref()
+            .map_or(self.repo.is_empty(), |r| self.keeps_revision(r))
     }
 
-    fn keeps_change(&self, change: &BuildChange) -> bool {
-        let author = change.author.as_deref();
-        let message = change.message.as_deref();
-        (self.author.is_empty() || any_contains(&self.author, author))
-            && !any_contains(&self.exclude_author, author)
-            && (self.message.is_empty() || any_contains(&self.message, message))
-            && !any_contains(&self.exclude_message, message)
+    fn keeps_change(&self, c: &BuildChange) -> bool {
+        passes(&self.author, &self.exclude_author, |n| {
+            any_contains(n, c.author.as_deref())
+        }) && passes(&self.message, &self.exclude_message, |n| {
+            any_contains(n, c.message.as_deref())
+        })
     }
 }
 
 pub struct SelectedChanges {
     pub change_sets: Vec<BuildChangeSet>,
     pub returned: u64,
-    /// More commits exist than `change_sets` holds.
     pub truncated: bool,
 }
 
-/// The commits `filter` keeps, oldest first and at most `limit` across all
-/// sets, from sets fetched with `filter.fetch_limit(limit)`. Sets left
-/// empty are dropped.
 pub fn select_changes(
     sets: &[BuildChangeSet],
     filter: &ChangeFilter,
     limit: u64,
 ) -> SelectedChanges {
-    // Jenkins is asked for fetch_limit + 1 commits per set, so a full set
-    // means it holds more than were returned, whatever the filter keeps.
     let fetched = filter.fetch_limit(limit);
     let capped = sets
         .iter()
-        .any(|set| filter.keeps_set(set) && set.changes.len() as u64 > fetched);
+        .any(|s| filter.keeps_set(s) && s.changes.len() as u64 > fetched);
     let mut indexed: Vec<(usize, &BuildChange)> = sets
         .iter()
         .enumerate()
-        .filter(|(_, set)| filter.keeps_set(set))
-        .flat_map(|(index, set)| set.changes.iter().map(move |change| (index, change)))
-        .filter(|(_, change)| filter.keeps_change(change))
+        .filter(|(_, s)| filter.keeps_set(s))
+        .flat_map(|(i, s)| s.changes.iter().map(move |c| (i, c)))
+        .filter(|(_, c)| filter.keeps_change(c))
         .collect();
-    // Multi-SCM builds interleave timestamps across sets; sort (stable,
-    // undated last) before the limit so an older commit from a later set is
-    // not the one dropped.
-    indexed.sort_by_key(|(_, change)| change.timestamp_ms.unwrap_or(i64::MAX));
+    indexed.sort_by_key(|(_, c)| c.timestamp_ms.unwrap_or(i64::MAX));
     let truncated = capped || indexed.len() as u64 > limit;
     indexed.truncate(limit as usize);
     let returned = indexed.len() as u64;
-    let mut by_set: Vec<Vec<BuildChange>> = vec![Vec::new(); sets.len()];
-    for (index, change) in indexed {
-        by_set[index].push(change.clone());
+    let mut by_set = vec![Vec::new(); sets.len()];
+    for (i, c) in indexed {
+        by_set[i].push(c.clone());
     }
     let change_sets = sets
         .iter()
         .zip(by_set)
-        .filter(|(_, changes)| !changes.is_empty())
-        .map(|(set, changes)| BuildChangeSet {
+        .filter(|(_, cs)| !cs.is_empty())
+        .map(|(s, changes)| BuildChangeSet {
             changes,
-            ..set.clone()
+            ..s.clone()
         })
         .collect();
     SelectedChanges {
@@ -137,51 +122,49 @@ pub fn select_changes(
 }
 
 fn shares_remote(a: &Revision, b: &Revision) -> bool {
-    a.remote_urls.iter().any(|url| b.remote_urls.contains(url))
+    a.remote_urls.iter().any(|u| b.remote_urls.contains(u))
 }
 
-/// The checkout of the same repo in an older build: the one sharing a
-/// remote URL, or among several, the one on the same branch.
-fn same_repo<'a>(revision: &Revision, older: &'a [Revision]) -> Option<&'a Revision> {
-    let candidates: Vec<&Revision> = older
-        .iter()
-        .filter(|candidate| shares_remote(revision, candidate))
-        .collect();
-    match candidates.as_slice() {
-        [only] => Some(only),
-        _ => {
-            let mut same_branch = candidates.into_iter().filter(|candidate| {
-                candidate.branch.is_some() && candidate.branch == revision.branch
-            });
-            match (same_branch.next(), same_branch.next()) {
-                (Some(only), None) => Some(only),
-                _ => None,
-            }
-        }
+fn same_repo<'a>(rev: &Revision, older: &'a [Revision]) -> Option<&'a Revision> {
+    let matching: Vec<&Revision> = older.iter().filter(|c| shares_remote(rev, c)).collect();
+    if let [only] = matching.as_slice() {
+        return Some(only);
+    }
+    let mut same_branch = matching
+        .into_iter()
+        .filter(|c| c.branch.is_some() && c.branch == rev.branch);
+    match (same_branch.next(), same_branch.next()) {
+        (Some(only), None) => Some(only),
+        _ => None,
     }
 }
 
-/// Fills each checkout's `previous_sha` and `changes_since_previous` from
-/// the next older build in `builds` (newest first). The oldest has nothing
-/// to compare with. Without change sets only `unchanged` can be told.
 pub fn link_previous_revisions(builds: &mut [BuildStatus]) {
-    for index in 0..builds.len().saturating_sub(1) {
-        let (newer, older) = builds.split_at_mut(index + 1);
-        let build = &mut newer[index];
-        let Some(older_revisions) = older[0].revisions.as_deref() else {
+    for i in 0..builds.len().saturating_sub(1) {
+        let (newer, older) = builds.split_at_mut(i + 1);
+        let Some(older_revs) = older[0].revisions.as_deref() else {
             continue;
         };
-        let change_sets = build.change_sets.as_deref();
-        for revision in build.revisions.iter_mut().flatten() {
-            let Some(previous) = same_repo(revision, older_revisions) else {
+        let sets = newer[i].change_sets.as_deref();
+        for rev in newer[i].revisions.iter_mut().flatten() {
+            let Some(prev) = same_repo(rev, older_revs) else {
                 continue;
             };
-            revision.previous_sha = Some(previous.sha.clone());
-            revision.changes_since_previous = if previous.sha == revision.sha {
+            rev.previous_sha = Some(prev.sha.clone());
+            rev.changes_since_previous = if prev.sha == rev.sha {
                 Some(ChangesSincePrevious::Unchanged)
             } else {
-                change_sets.map(|sets| {
-                    if lists_since(sets, revision, previous) {
+                sets.map(|s| {
+                    let listed = rev.branch.is_some()
+                        && rev.branch == prev.branch
+                        && s.iter().any(|set| {
+                            set.head_listed
+                                && set
+                                    .revision
+                                    .as_ref()
+                                    .is_some_and(|r| r.sha == rev.sha && shares_remote(r, rev))
+                        });
+                    if listed {
                         ChangesSincePrevious::Listed
                     } else {
                         ChangesSincePrevious::Unlisted
@@ -192,38 +175,17 @@ pub fn link_previous_revisions(builds: &mut [BuildStatus]) {
     }
 }
 
-/// The git plugin lists commits since the last build of the same branch,
-/// which is the previous build only when that one ran the same branch. The
-/// list must also reach the head: a set matched to its checkout only by
-/// elimination may stop short of it.
-fn lists_since(sets: &[BuildChangeSet], revision: &Revision, previous: &Revision) -> bool {
-    revision.branch.is_some()
-        && revision.branch == previous.branch
-        && sets.iter().any(|set| {
-            set.revision
-                .as_ref()
-                .is_some_and(|r| r.sha == revision.sha && shares_remote(r, revision))
-                && set.head_listed
-        })
-}
-
-/// `refs/remotes/origin/main`, `origin/main` and `refs/heads/main` are all
-/// `main`. Only the default remote name is stripped from the short form,
-/// since a branch name may itself contain a slash.
 pub fn short_branch_name(name: &str) -> &str {
     if let Some(rest) = name.strip_prefix("refs/remotes/") {
-        return rest.split_once('/').map_or(rest, |(_, branch)| branch);
+        return rest.split_once('/').map_or(rest, |(_, b)| b);
     }
     name.strip_prefix("refs/heads/")
         .or_else(|| name.strip_prefix("origin/"))
         .unwrap_or(name)
 }
 
-/// The branch parameter when the build has one; otherwise the branch every
-/// checkout the repo filters keep agrees on. `None` when they disagree or
-/// none is kept.
 pub fn resolve_branch(build: &BuildStatus, filter: &ChangeFilter) -> Option<ResolvedBranch> {
-    if let Some(name) = build.branch.as_deref().filter(|name| !name.is_empty()) {
+    if let Some(name) = build.branch.as_deref().filter(|n| !n.is_empty()) {
         return Some(ResolvedBranch {
             name: name.to_string(),
             source: BranchSource::Parameter,
@@ -233,8 +195,8 @@ pub fn resolve_branch(build: &BuildStatus, filter: &ChangeFilter) -> Option<Reso
         .revisions
         .as_deref()?
         .iter()
-        .filter(|revision| filter.keeps_revision(revision))
-        .filter_map(|revision| revision.branch.as_deref().map(short_branch_name))
+        .filter(|r| filter.keeps_revision(r))
+        .filter_map(|r| r.branch.as_deref().map(short_branch_name))
         .collect();
     names.sort_unstable();
     names.dedup();

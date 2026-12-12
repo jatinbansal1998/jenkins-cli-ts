@@ -11,16 +11,20 @@
 //!
 //! Messages never include tokens or keychain backend details.
 
-use indexmap::IndexMap;
 use serde::Serialize;
 
 use super::keychain::{Keychain, account_for};
+#[cfg(test)]
+use crate::config::file::ProfileConfig;
 use crate::config::file::{
-    JenkinsConfig, ProfileConfig, TokenStorage, migrate_legacy_config_if_needed,
-    normalize_profile_name, read_config, write_config,
+    JenkinsConfig, TokenStorage, migrate_legacy_config_if_needed, normalize_profile_name,
+    read_config, write_config,
 };
 use crate::config::paths::Paths;
+use crate::config::resolve::missing_profile_error;
 use crate::error::{CliError, ErrorCode};
+
+const UNLOCK_HINT: &str = "Ensure your login keychain / keyring is unlocked and try again.";
 
 /// The config file and the keychain the operations change.
 pub struct ProfileStore {
@@ -62,54 +66,31 @@ pub struct RenameResult {
 }
 
 pub fn unknown_profile_error(profile_name: &str, available: &[String]) -> CliError {
-    let hints = if available.is_empty() {
-        vec![
-            "No profiles are configured yet. Run `jenkins-cli auth login --profile <name>`."
-                .to_string(),
-        ]
-    } else {
-        vec![format!("Available profiles: {}.", available.join(", "))]
-    };
-    CliError::new(
-        ErrorCode::ProfileNotFound,
-        format!("Profile \"{profile_name}\" was not found."),
-        hints,
-    )
+    missing_profile_error(profile_name, available, false)
 }
 
 fn profile_name_required() -> CliError {
-    CliError::new(ErrorCode::InvalidUsage, "Profile name is required.", vec![])
+    CliError::usage("Profile name is required.", ())
 }
 
 fn secure_store_access_error() -> CliError {
     CliError::new(
         ErrorCode::SecureStoreError,
         "Unable to access the OS secure store; no changes were made.",
-        vec!["Ensure your login keychain / keyring is unlocked and try again.".to_string()],
+        UNLOCK_HINT,
     )
 }
 
-/// The configured default when it names a profile, else the first one.
-fn resolve_default(
-    profiles: &IndexMap<String, ProfileConfig>,
-    requested: Option<&String>,
-) -> Option<String> {
-    match requested {
-        Some(name) if profiles.contains_key(name) => Some(name.clone()),
-        _ => profiles.keys().next().cloned(),
+fn require_profile(config: &JenkinsConfig, raw: &str) -> Result<String, CliError> {
+    let name = normalize_profile_name(raw);
+    if name.is_empty() {
+        return Err(profile_name_required());
     }
-}
-
-fn config_payload(
-    config: &JenkinsConfig,
-    profiles: IndexMap<String, ProfileConfig>,
-    default_profile: Option<String>,
-) -> JenkinsConfig {
-    JenkinsConfig {
-        profiles,
-        default_profile,
-        ..config.clone()
+    if !config.profiles.contains_key(&name) {
+        let available: Vec<String> = config.profiles.keys().cloned().collect();
+        return Err(unknown_profile_error(&name, &available));
     }
+    Ok(name)
 }
 
 impl ProfileStore {
@@ -132,49 +113,28 @@ impl ProfileStore {
             CliError::new(
                 ErrorCode::ConfigWriteFailed,
                 "Failed to update the config file.",
-                vec!["Check the config file permissions and try again.".to_string()],
+                "Check the config file permissions and try again.",
             )
         })
     }
 
-    fn account(&self, name: &str, profile: &ProfileConfig) -> Result<String, CliError> {
-        account_for(name, &profile.jenkins_url)
-    }
-
-    /// Deletes an entry and checks it is gone: `delete_token` is best effort,
-    /// so the read is what turns a silent failure into an error.
-    fn strict_delete(&self, account: &str) -> Result<(), ()> {
-        self.keychain.delete_token(account);
-        match self.keychain.get_token(account) {
-            Ok(None) => Ok(()),
-            _ => Err(()),
-        }
-    }
-
     pub fn list(&self) -> Result<ProfileList, CliError> {
-        let config = self.read()?;
-        let profiles = config
-            .as_ref()
-            .map(|config| config.profiles.clone())
-            .unwrap_or_default();
-        let default_profile = resolve_default(
-            &profiles,
-            config
-                .as_ref()
-                .and_then(|config| config.default_profile.as_ref()),
-        );
+        let config = self.read()?.unwrap_or_else(JenkinsConfig::empty);
+        let default_profile = config.default_profile_name();
         Ok(ProfileList {
-            profiles: profiles
+            profiles: config
+                .profiles
                 .iter()
-                .map(|(name, profile)| ProfileSummary {
+                .map(|(name, p)| ProfileSummary {
                     name: name.clone(),
-                    jenkins_url: profile.jenkins_url.clone(),
-                    jenkins_user: profile.jenkins_user.clone(),
-                    token_storage: if profile.token_storage == Some(TokenStorage::Keychain) {
-                        "keychain".to_string()
+                    jenkins_url: p.jenkins_url.clone(),
+                    jenkins_user: p.jenkins_user.clone(),
+                    token_storage: if p.token_storage == Some(TokenStorage::Keychain) {
+                        "keychain"
                     } else {
-                        "plaintext".to_string()
-                    },
+                        "plaintext"
+                    }
+                    .to_string(),
                     is_default: Some(name) == default_profile.as_ref(),
                 })
                 .collect(),
@@ -188,57 +148,33 @@ impl ProfileStore {
         if profile_name.is_empty() {
             return Err(profile_name_required());
         }
-        let config = self.read()?.unwrap_or_else(JenkinsConfig::empty);
-        let names: Vec<String> = config.profiles.keys().cloned().collect();
-        if names.is_empty() {
+        let mut config = self.read()?.unwrap_or_else(JenkinsConfig::empty);
+        if config.profiles.is_empty() {
             return Err(CliError::new(
                 ErrorCode::ProfileNotFound,
                 "No profiles are configured.",
-                vec!["Run `jenkins-cli auth login --profile <name>` to add one.".to_string()],
+                "Run `jenkins-cli auth login --profile <name>` to add one.",
             ));
         }
-        if !config.profiles.contains_key(&profile_name) {
-            return Err(unknown_profile_error(&profile_name, &names));
-        }
-        let active = resolve_default(&config.profiles, config.default_profile.as_ref());
-        if active.as_ref() == Some(&profile_name) {
+        let profile_name = require_profile(&config, &profile_name)?;
+        if config.default_profile_name().as_ref() == Some(&profile_name) {
             return Ok((profile_name, false));
         }
-        self.write_or_fail(&config_payload(
-            &config,
-            config.profiles.clone(),
-            Some(profile_name.clone()),
-        ))?;
+        config.default_profile = Some(profile_name.clone());
+        self.write_or_fail(&config)?;
         Ok((profile_name, true))
     }
 
     /// Changes only the read-only flag; `Ok(false)` when it already matched.
     pub fn set_protection(&self, name: &str, protected: bool) -> Result<bool, CliError> {
-        let profile_name = normalize_profile_name(name);
-        if profile_name.is_empty() {
-            return Err(profile_name_required());
-        }
-        let config = self.read()?.unwrap_or_else(JenkinsConfig::empty);
-        let Some(profile) = config.profiles.get(&profile_name) else {
-            let available: Vec<String> = config.profiles.keys().cloned().collect();
-            return Err(unknown_profile_error(&profile_name, &available));
-        };
+        let mut config = self.read()?.unwrap_or_else(JenkinsConfig::empty);
+        let profile_name = require_profile(&config, name)?;
+        let profile = config.profiles.get_mut(&profile_name).unwrap();
         if profile.protected == protected {
             return Ok(false);
         }
-        let mut profiles = config.profiles.clone();
-        profiles.insert(
-            profile_name,
-            ProfileConfig {
-                protected,
-                ..profile.clone()
-            },
-        );
-        self.write_or_fail(&config_payload(
-            &config,
-            profiles,
-            config.default_profile.clone(),
-        ))?;
+        profile.protected = protected;
+        self.write_or_fail(&config)?;
         Ok(true)
     }
 
@@ -247,19 +183,10 @@ impl ProfileStore {
     /// stops before the config changes.
     pub fn delete_strict(&self, names: &[String]) -> Result<DeleteResult, CliError> {
         let config = self.read()?.unwrap_or_else(JenkinsConfig::empty);
-        let available: Vec<String> = config.profiles.keys().cloned().collect();
         let targets: Vec<String> = names
             .iter()
-            .map(|name| normalize_profile_name(name))
-            .collect();
-        for target in &targets {
-            if target.is_empty() {
-                return Err(profile_name_required());
-            }
-            if !config.profiles.contains_key(target) {
-                return Err(unknown_profile_error(target, &available));
-            }
-        }
+            .map(|n| require_profile(&config, n))
+            .collect::<Result<_, _>>()?;
         self.perform_delete(&config, &targets)
     }
 
@@ -287,66 +214,56 @@ impl ProfileStore {
         names: &[String],
     ) -> Result<DeleteResult, CliError> {
         // 1. Keep the keychain tokens so a failed config write can restore them.
-        let mut retained: Vec<RetainedEntry> = Vec::new();
+        let mut retained = Vec::new();
         for name in names {
-            let Some(profile) = config.profiles.get(name) else {
+            let Some(profile) = config
+                .profiles
+                .get(name)
+                .filter(|p| p.token_storage == Some(TokenStorage::Keychain))
+            else {
                 continue;
             };
-            if profile.token_storage != Some(TokenStorage::Keychain) {
-                continue;
-            }
-            let account = self.account(name, profile)?;
+            let account = account_for(name, &profile.jenkins_url)?;
             match self.keychain.get_token(&account) {
-                Ok(Some(token)) => retained.push(RetainedEntry {
-                    profile_name: name.clone(),
-                    account,
-                    token,
-                }),
+                Ok(Some(token)) => retained.push((name.clone(), account, token)),
                 Ok(None) => {}
                 Err(_) => return Err(secure_store_access_error()),
             }
         }
 
         // 2. Delete the entries and check they are gone.
-        let mut deleted_entries: Vec<RetainedEntry> = Vec::new();
+        let mut deleted_entries = Vec::new();
         for entry in &retained {
-            if self.strict_delete(&entry.account).is_err() {
-                let failures = self.restore(&deleted_entries);
-                let mut hints = describe_restore_failures(&failures);
-                hints.push(
-                    "Ensure your login keychain / keyring is unlocked and try again.".to_string(),
-                );
+            if !self.keychain.delete_verified(&entry.1) {
+                let mut hints = self.restore_hints(&deleted_entries);
+                hints.push(UNLOCK_HINT.to_string());
                 return Err(CliError::new(
                     ErrorCode::SecureStoreError,
                     format!(
                         "Unable to delete the secure-store token for profile \"{}\"; the config was not changed.",
-                        entry.profile_name
+                        entry.0
                     ),
                     hints,
                 ));
             }
-            deleted_entries.push(entry.clone());
+            deleted_entries.push(entry);
         }
 
         // 3. Write the config without them.
-        let remaining: IndexMap<String, ProfileConfig> = config
-            .profiles
-            .iter()
-            .filter(|(name, _)| !names.contains(name))
-            .map(|(name, profile)| (name.clone(), profile.clone()))
-            .collect();
-        let kept_default = config
+        let mut next = config.clone();
+        next.profiles.retain(|name, _| !names.contains(name));
+        if next
             .default_profile
             .as_ref()
-            .filter(|name| !names.contains(name));
-        let next_default = resolve_default(&remaining, kept_default);
-        if self
-            .write(&config_payload(config, remaining, next_default.clone()))
-            .is_err()
+            .is_some_and(|d| names.contains(d))
         {
+            next.default_profile = None;
+        }
+        let next_default = next.default_profile_name();
+        next.default_profile = next_default.clone();
+        if self.write(&next).is_err() {
             // 4. Put the deleted entries back.
-            let failures = self.restore(&deleted_entries);
-            let mut hints = describe_restore_failures(&failures);
+            let mut hints = self.restore_hints(&deleted_entries);
             hints.push("Check the config file permissions and try again.".to_string());
             return Err(CliError::new(
                 ErrorCode::ConfigWriteFailed,
@@ -360,16 +277,20 @@ impl ProfileStore {
         })
     }
 
-    fn restore(&self, entries: &[RetainedEntry]) -> Vec<String> {
-        entries
+    fn restore_hints(&self, entries: &[&(String, String, String)]) -> Vec<String> {
+        let failed: Vec<String> = entries
             .iter()
-            .filter(|entry| {
-                self.keychain
-                    .set_token(&entry.account, &entry.token)
-                    .is_err()
-            })
-            .map(|entry| entry.profile_name.clone())
-            .collect()
+            .filter(|(_, account, token)| self.keychain.set_token(account, token).is_err())
+            .map(|(name, _, _)| format!("\"{name}\""))
+            .collect();
+        if failed.is_empty() {
+            vec![]
+        } else {
+            vec![format!(
+                "Rollback also failed: secure-store tokens for {} could not be restored. Run `jenkins-cli auth login` for them.",
+                failed.join(", ")
+            )]
+        }
     }
 
     /// Renames a profile, moving a keychain token to the account derived from
@@ -378,20 +299,15 @@ impl ProfileStore {
         let old_name = normalize_profile_name(old_raw);
         let new_name = normalize_profile_name(new_raw);
         if old_name.is_empty() || new_name.is_empty() {
-            return Err(CliError::new(
-                ErrorCode::InvalidUsage,
+            return Err(CliError::usage(
                 "Profile names are required.",
-                vec!["Run `jenkins-cli auth rename <old> <new>`.".to_string()],
+                "Run `jenkins-cli auth rename <old> <new>`.",
             ));
         }
         let config = self.read()?.unwrap_or_else(JenkinsConfig::empty);
-        let Some(source) = config.profiles.get(&old_name).cloned() else {
-            let available: Vec<String> = config.profiles.keys().cloned().collect();
-            return Err(unknown_profile_error(&old_name, &available));
-        };
-        let is_default = resolve_default(&config.profiles, config.default_profile.as_ref())
-            .as_ref()
-            == Some(&old_name);
+        let old_name = require_profile(&config, &old_name)?;
+        let source = config.profiles[&old_name].clone();
+        let is_default = config.default_profile_name().as_ref() == Some(&old_name);
         if old_name == new_name {
             return Ok(RenameResult {
                 from: old_name,
@@ -401,32 +317,31 @@ impl ProfileStore {
             });
         }
         if config.profiles.contains_key(&new_name) {
-            return Err(CliError::new(
-                ErrorCode::InvalidUsage,
+            return Err(CliError::usage(
                 format!("Profile \"{new_name}\" already exists."),
-                vec!["Choose a different name or delete the existing profile first.".to_string()],
+                "Choose a different name or delete the existing profile first.",
             ));
         }
 
         // Rebuilt in order so the renamed profile keeps its position.
-        let renamed: IndexMap<String, ProfileConfig> = config
+        let mut payload = config.clone();
+        payload.profiles = config
             .profiles
             .iter()
-            .map(|(name, profile)| {
-                let key = if *name == old_name {
-                    new_name.clone()
-                } else {
-                    name.clone()
-                };
-                (key, profile.clone())
+            .map(|(k, v)| {
+                (
+                    if *k == old_name {
+                        new_name.clone()
+                    } else {
+                        k.clone()
+                    },
+                    v.clone(),
+                )
             })
             .collect();
-        let next_default = if config.default_profile.as_ref() == Some(&old_name) {
-            Some(new_name.clone())
-        } else {
-            config.default_profile.clone()
-        };
-        let payload = config_payload(&config, renamed, next_default);
+        if payload.default_profile.as_ref() == Some(&old_name) {
+            payload.default_profile = Some(new_name.clone());
+        }
         let result = RenameResult {
             from: old_name.clone(),
             to: new_name.clone(),
@@ -439,44 +354,40 @@ impl ProfileStore {
             return Ok(result);
         }
 
-        let old_account = self.account(&old_name, &source)?;
-        let new_account = self.account(&new_name, &source)?;
-        let token = match self.keychain.get_token(&old_account) {
-            Ok(token) => token,
-            Err(_) => return Err(secure_store_access_error()),
-        };
-        let Some(token) = token else {
-            // The token is already missing; rename and keep it missing.
+        let old_account = account_for(&old_name, &source.jenkins_url)?;
+        let new_account = account_for(&new_name, &source.jenkins_url)?;
+        let Some(token) = self
+            .keychain
+            .get_token(&old_account)
+            .map_err(|_| secure_store_access_error())?
+        else {
             self.write_or_fail(&payload)?;
             return Ok(result);
         };
 
         // Write and check the new entry before touching anything else.
-        let copied = self
-            .keychain
-            .set_token(&new_account, &token)
-            .and_then(|()| self.keychain.get_token(&new_account));
-        if !matches!(copied, Ok(Some(ref stored)) if *stored == token) {
+        if !matches!(self.keychain.set_verified(&new_account, &token), Ok(true)) {
             self.keychain.delete_token(&new_account);
             return Err(CliError::new(
                 ErrorCode::SecureStoreError,
                 "Unable to write the renamed token to the OS secure store; no changes were made.",
-                vec!["Ensure your login keychain / keyring is unlocked and try again.".to_string()],
+                UNLOCK_HINT,
             ));
         }
 
         if self.write(&payload).is_err() {
-            let hints = if self.strict_delete(&new_account).is_err() {
-                vec![
-                    format!(
-                        "Rollback also failed: an extra secure-store entry for \"{new_name}\" may remain."
-                    ),
+            let mut hints = Vec::new();
+            if !self.keychain.delete_verified(&new_account) {
+                hints.push(format!(
+                    "Rollback also failed: an extra secure-store entry for \"{new_name}\" may remain."
+                ));
+                hints.push(
                     "Check the config file permissions and your keychain, then try again."
                         .to_string(),
-                ]
+                );
             } else {
-                vec!["Check the config file permissions and try again.".to_string()]
-            };
+                hints.push("Check the config file permissions and try again.".to_string());
+            }
             return Err(CliError::new(
                 ErrorCode::ConfigWriteFailed,
                 "Failed to update the config file; the rename was not applied.",
@@ -484,23 +395,19 @@ impl ProfileStore {
             ));
         }
 
-        if self.strict_delete(&old_account).is_err() {
-            // The config already uses the new name but the old entry stayed.
-            // Put the original state back where possible.
+        if !self.keychain.delete_verified(&old_account) {
             let mut hints = Vec::new();
             if self.write(&config).is_err() {
                 hints.push(format!(
                     "Rollback also failed: the config now uses \"{new_name}\" while a stale secure-store entry for \"{old_name}\" remains."
                 ));
             }
-            if self.strict_delete(&new_account).is_err() {
+            if !self.keychain.delete_verified(&new_account) {
                 hints.push(format!(
                     "Rollback also failed: a duplicate secure-store entry for \"{new_name}\" remains."
                 ));
             }
-            hints.push(
-                "Ensure your login keychain / keyring is unlocked and try again.".to_string(),
-            );
+            hints.push(UNLOCK_HINT.to_string());
             return Err(CliError::new(
                 ErrorCode::SecureStoreError,
                 "Failed to remove the old secure-store entry; the rename was rolled back.",
@@ -509,27 +416,6 @@ impl ProfileStore {
         }
         Ok(result)
     }
-}
-
-#[derive(Debug, Clone)]
-struct RetainedEntry {
-    profile_name: String,
-    account: String,
-    token: String,
-}
-
-fn describe_restore_failures(failed_profiles: &[String]) -> Vec<String> {
-    if failed_profiles.is_empty() {
-        return vec![];
-    }
-    let names: Vec<String> = failed_profiles
-        .iter()
-        .map(|name| format!("\"{name}\""))
-        .collect();
-    vec![format!(
-        "Rollback also failed: secure-store tokens for {} could not be restored. Run `jenkins-cli auth login` for them.",
-        names.join(", ")
-    )]
 }
 
 #[cfg(test)]

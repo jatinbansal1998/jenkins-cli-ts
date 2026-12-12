@@ -15,23 +15,19 @@ pub const MAX_OPTIONS: usize = 10;
 const SCORE_EXACT: u32 = 100;
 const SCORE_PREFIX: u32 = 80;
 const SCORE_SUBSTRING: u32 = 60;
-const SCORE_TOKEN_OVERLAP_BASE: f64 = 40.0;
 const MAX_CLOSEST_JOBS: usize = 5;
 const MIN_PARTIAL_TOKEN_LENGTH: usize = 3;
 const MIN_FUZZY_TOKEN_LENGTH: usize = 4;
-const EXACT_TOKEN_CREDIT: f64 = 1.0;
-const PREFIX_TOKEN_CREDIT: f64 = 0.85;
-const TYPO_TOKEN_CREDIT: f64 = 0.75;
 
 pub fn job_display_name(job: &JenkinsJob) -> String {
-    match &job.full_name {
-        Some(full_name) if !full_name.is_empty() => full_name.clone(),
-        _ => job.name.clone(),
-    }
+    job.full_name
+        .as_deref()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&job.name)
+        .to_string()
 }
 
-/// Terminal-only label. Never use it for matching, JSON, cache identity or
-/// URLs.
+/// Terminal-only label. Never use it for matching, JSON, cache identity or URLs.
 pub fn job_display_label(job: &JenkinsJob) -> String {
     let name = job_display_name(job);
     if job.disabled == Some(true) {
@@ -55,10 +51,9 @@ pub struct RankedJob {
 
 /// Lowercase, non-alphanumerics collapsed to single spaces.
 fn normalize_text(input: &str) -> String {
-    let lower = input.to_lowercase();
-    let mut out = String::with_capacity(lower.len());
+    let mut out = String::with_capacity(input.len());
     let mut pending_space = false;
-    for c in lower.chars() {
+    for c in input.to_lowercase().chars() {
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
             if pending_space && !out.is_empty() {
                 out.push(' ');
@@ -72,51 +67,37 @@ fn normalize_text(input: &str) -> String {
     out
 }
 
-fn tokenize(input: &str) -> Vec<String> {
-    input
-        .split(' ')
-        .filter(|token| !token.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-fn job_candidates(job: &JenkinsJob) -> Vec<String> {
-    [Some(job.name.clone()), job.full_name.clone()]
+fn job_names(job: &JenkinsJob) -> impl Iterator<Item = &str> {
+    [Some(job.name.as_str()), job.full_name.as_deref()]
         .into_iter()
         .flatten()
-        .filter(|candidate| !candidate.is_empty())
-        .collect()
+        .filter(|s| !s.is_empty())
 }
 
-/// Highest fuzzy score for `query` against a single job's name / full name.
-pub fn best_job_score(query: &str, job: &JenkinsJob) -> u32 {
-    let normalized_query = normalize_text(query);
-    let query_tokens = tokenize(&normalized_query);
-    job_candidates(job)
-        .iter()
-        .map(|candidate| {
-            score_candidate(&normalized_query, &query_tokens, &normalize_text(candidate))
-        })
+fn score_job(normalized_query: &str, query_tokens: &[&str], job: &JenkinsJob) -> u32 {
+    job_names(job)
+        .map(|name| score_candidate(normalized_query, query_tokens, &normalize_text(name)))
         .max()
         .unwrap_or(0)
 }
 
+/// Highest fuzzy score for `query` against a single job's name / full name.
+pub fn best_job_score(query: &str, job: &JenkinsJob) -> u32 {
+    let normalized = normalize_text(query);
+    let tokens: Vec<&str> = normalized.split(' ').filter(|s| !s.is_empty()).collect();
+    score_job(&normalized, &tokens, job)
+}
+
 pub fn rank_jobs(query: &str, jobs: &[JenkinsJob]) -> Vec<RankedJob> {
-    let normalized_query = normalize_text(query);
-    let query_tokens = tokenize(&normalized_query);
+    let normalized = normalize_text(query);
+    let tokens: Vec<&str> = normalized.split(' ').filter(|s| !s.is_empty()).collect();
     let mut ranked: Vec<RankedJob> = jobs
         .iter()
         .filter_map(|job| {
-            let best = job_candidates(job)
-                .iter()
-                .map(|candidate| {
-                    score_candidate(&normalized_query, &query_tokens, &normalize_text(candidate))
-                })
-                .max()
-                .unwrap_or(0);
-            (best > 0).then(|| RankedJob {
+            let score = score_job(&normalized, &tokens, job);
+            (score > 0).then(|| RankedJob {
                 job: job.clone(),
-                score: best,
+                score,
             })
         })
         .collect();
@@ -128,16 +109,16 @@ fn compare_ranked(a: &RankedJob, b: &RankedJob) -> Ordering {
     let (a_name, b_name) = (job_display_name(&a.job), job_display_name(&b.job));
     b.score
         .cmp(&a.score)
-        .then(js_length(&a_name).cmp(&js_length(&b_name)))
+        .then(
+            a_name
+                .encode_utf16()
+                .count()
+                .cmp(&b_name.encode_utf16().count()),
+        )
         .then_with(|| locale_compare(&a_name, &b_name))
 }
 
-/// JS `string.length`: UTF-16 code units.
-fn js_length(text: &str) -> usize {
-    text.encode_utf16().count()
-}
-
-fn score_candidate(normalized_query: &str, query_tokens: &[String], candidate: &str) -> u32 {
+fn score_candidate(normalized_query: &str, query_tokens: &[&str], candidate: &str) -> u32 {
     if normalized_query.is_empty() || candidate.is_empty() {
         return 0;
     }
@@ -145,51 +126,38 @@ fn score_candidate(normalized_query: &str, query_tokens: &[String], candidate: &
         return SCORE_EXACT;
     }
     let candidate_tokens: Vec<&str> = candidate.split(' ').collect();
-    let Some(credit) = best_token_match_credit(query_tokens, &candidate_tokens) else {
+    let Some(credit_hundredths) = best_token_match_credit(query_tokens, &candidate_tokens) else {
         return 0;
     };
     if candidate.starts_with(normalized_query) {
         return SCORE_PREFIX;
     }
     if candidate.contains(normalized_query) {
-        let query_count = normalized_query.split(' ').count();
-        if candidate_tokens.len() <= query_count {
+        let q = query_tokens.len();
+        if candidate_tokens.len() <= q {
             return SCORE_SUBSTRING;
         }
-        let extra = (candidate_tokens.len() - query_count) as u32;
-        let per_token = if query_count == 1 { 4 } else { 8 };
-        // A genuine substring match never falls below MIN_SCORE, or a more
-        // specific query could hide jobs a shorter one still shows.
+        let extra = (candidate_tokens.len() - q) as u32;
         return SCORE_SUBSTRING
-            .saturating_sub(extra * per_token)
+            .saturating_sub(extra * if q == 1 { 4 } else { 8 })
             .max(MIN_SCORE);
     }
-    if query_tokens.is_empty() {
-        return 0;
-    }
-    (credit / query_tokens.len() as f64 * SCORE_TOKEN_OVERLAP_BASE).round() as u32
+    (credit_hundredths as f64 / (100.0 * query_tokens.len() as f64) * 40.0).round() as u32
 }
 
-/// The best total credit with each query token matched to a different
-/// candidate token, or `None` when some query token cannot be paired.
-/// Solved in O(n^2 * m) with the Hungarian algorithm so long hyphenated
-/// directory or job names never trigger exponential backtracking.
-fn best_token_match_credit(query_tokens: &[String], candidate_tokens: &[&str]) -> Option<f64> {
-    let n = query_tokens.len();
-    let m = candidate_tokens.len();
+/// Best total credit (in hundredths: 100 exact, 85 prefix, 75 typo) pairing each
+/// query token with a distinct candidate token, via O(n^2 * m) Hungarian matching.
+fn best_token_match_credit(query_tokens: &[&str], candidate_tokens: &[&str]) -> Option<i64> {
+    let (n, m) = (query_tokens.len(), candidate_tokens.len());
     if n == 0 || n > m {
         return None;
     }
-    // Discrete credits (1.0, 0.85, 0.75) become nonnegative costs (0, 15, 25).
-    // Any valid complete assignment costs at most 25*n, so a forbidden edge
-    // cost of 100*n + 1 ensures a valid assignment is always preferred.
     let forbidden: i64 = (n as i64) * 100 + 1;
     let mut costs = vec![vec![forbidden; m + 1]; n + 1];
     for (i, query) in query_tokens.iter().enumerate() {
         let mut any_hit = false;
         for (j, candidate) in candidate_tokens.iter().enumerate() {
-            if let Some(credit) = token_match_credit(query, candidate) {
-                let weight = (credit * 100.0).round() as i64;
+            if let Some(weight) = token_match_credit(query, candidate) {
                 costs[i + 1][j + 1] = 100 - weight;
                 any_hit = true;
             }
@@ -199,21 +167,18 @@ fn best_token_match_credit(query_tokens: &[String], candidate_tokens: &[&str]) -
         }
     }
 
-    let mut u = vec![0i64; n + 1];
-    let mut v = vec![0i64; m + 1];
-    let mut p = vec![0usize; m + 1];
-    let mut way = vec![0usize; m + 1];
-
+    let (mut u, mut v, mut p, mut way) = (
+        vec![0i64; n + 1],
+        vec![0i64; m + 1],
+        vec![0usize; m + 1],
+        vec![0usize; m + 1],
+    );
     for i in 1..=n {
         p[0] = i;
-        let mut j0 = 0usize;
-        let mut minv = vec![i64::MAX; m + 1];
-        let mut used = vec![false; m + 1];
+        let (mut j0, mut minv, mut used) = (0usize, vec![i64::MAX; m + 1], vec![false; m + 1]);
         loop {
             used[j0] = true;
-            let i0 = p[j0];
-            let mut delta = i64::MAX;
-            let mut j1 = 0usize;
+            let (i0, mut delta, mut j1) = (p[j0], i64::MAX, 0usize);
             for j in 1..=m {
                 if !used[j] {
                     let cur = costs[i0][j] - u[i0] - v[j];
@@ -240,91 +205,87 @@ fn best_token_match_credit(query_tokens: &[String], candidate_tokens: &[&str]) -
                 break;
             }
         }
-        loop {
+        while j0 != 0 {
             let j1 = way[j0];
             p[j0] = p[j1];
             j0 = j1;
-            if j0 == 0 {
-                break;
-            }
         }
     }
 
-    let mut total_weight = 0i64;
+    let mut total = 0i64;
     for (j, &row) in p.iter().enumerate().skip(1) {
-        if row == 0 {
-            continue;
+        if row != 0 {
+            let cost = costs[row][j];
+            if cost >= forbidden {
+                return None;
+            }
+            total += 100 - cost;
         }
-        let cost = costs[row][j];
-        if cost >= forbidden {
-            return None;
-        }
-        total_weight += 100 - cost;
     }
-    Some(total_weight as f64 / 100.0)
+    Some(total)
 }
 
-fn token_match_credit(query: &str, candidate: &str) -> Option<f64> {
+fn token_match_credit(query: &str, candidate: &str) -> Option<i64> {
     if candidate == query {
-        Some(EXACT_TOKEN_CREDIT)
+        Some(100)
     } else if candidate.starts_with(query) {
-        Some(PREFIX_TOKEN_CREDIT)
+        Some(85)
     } else if query.len() >= MIN_FUZZY_TOKEN_LENGTH && is_one_edit_apart(query, candidate) {
-        Some(TYPO_TOKEN_CREDIT)
+        Some(75)
     } else {
         None
     }
 }
 
-/// One substitution, insertion, deletion or adjacent swap. Tokens are ASCII
-/// after normalization, so bytes are characters.
+/// One substitution, insertion, deletion or adjacent swap (ASCII tokens).
 fn is_one_edit_apart(left: &str, right: &str) -> bool {
-    let (left, right) = (left.as_bytes(), right.as_bytes());
-    if left.len().abs_diff(right.len()) > 1 {
+    let (a, b) = (left.as_bytes(), right.as_bytes());
+    if a.len().abs_diff(b.len()) > 1 {
         return false;
     }
-    if left.len() == right.len() {
-        let mismatches: Vec<usize> = (0..left.len()).filter(|&i| left[i] != right[i]).collect();
-        return match mismatches.as_slice() {
-            [_] => true,
-            [first, second] => {
-                *second == first + 1
-                    && left[*first] == right[*second]
-                    && left[*second] == right[*first]
+    if a.len() == b.len() {
+        let mut diff = [0usize; 2];
+        let mut count = 0;
+        for i in 0..a.len() {
+            if a[i] != b[i] {
+                if count == 2 {
+                    return false;
+                }
+                diff[count] = i;
+                count += 1;
             }
-            _ => false,
-        };
+        }
+        return count == 1
+            || (count == 2
+                && diff[1] == diff[0] + 1
+                && a[diff[0]] == b[diff[1]]
+                && a[diff[1]] == b[diff[0]]);
     }
-    let (shorter, longer) = if left.len() < right.len() {
-        (left, right)
-    } else {
-        (right, left)
-    };
+    let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
     let (mut s, mut l, mut skipped) = (0, 0, false);
-    while s < shorter.len() && l < longer.len() {
-        if shorter[s] == longer[l] {
+    while s < short.len() && l < long.len() {
+        if short[s] == long[l] {
             s += 1;
             l += 1;
-            continue;
-        }
-        if skipped {
+        } else if skipped {
             return false;
+        } else {
+            skipped = true;
+            l += 1;
         }
-        skipped = true;
-        l += 1;
     }
     true
 }
 
-fn ensure_non_empty_query(query: &str) -> Result<String, CliError> {
+fn ensure_non_empty_query(query: &str) -> Result<&str, CliError> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Err(CliError::usage(
             "Job name is required.",
-            vec!["Pass --job <name> or use --job-url <url>.".to_string()],
+            "Pass --job <name> or use --job-url <url>.",
         ));
     }
-    Ok(trimmed.to_string())
+    Ok(trimmed)
 }
 
 fn to_candidate(job: &JenkinsJob) -> JobCandidate {
@@ -337,16 +298,16 @@ fn to_candidate(job: &JenkinsJob) -> JobCandidate {
 /// The one job a query names, or `JOB_AMBIGUOUS` listing the close ones.
 pub fn resolve_job_match(query: &str, jobs: &[JenkinsJob]) -> Result<JenkinsJob, CliError> {
     let trimmed = ensure_non_empty_query(query)?;
-    let options = resolve_job_candidates(&trimmed, jobs)?;
+    let options = resolve_job_candidates(trimmed, jobs)?;
     if options.len() == 1 {
-        return Ok(options[0].clone());
+        return Ok(options.into_iter().next().unwrap());
     }
     let candidates: Vec<JobCandidate> = options.iter().map(to_candidate).collect();
-    let names: Vec<String> = candidates.iter().map(|c| c.name.clone()).collect();
+    let names: Vec<&str> = candidates.iter().map(|c| c.name.as_str()).collect();
     Err(CliError::new(
         ErrorCode::JobAmbiguous,
         format!("Job name is ambiguous for \"{trimmed}\"."),
-        vec![
+        [
             format!("Options: {}", names.join(", ")),
             "Pass `--job <exact name>` or `--job-url <url>`.".to_string(),
         ],
@@ -360,19 +321,15 @@ pub fn resolve_job_candidates(
     jobs: &[JenkinsJob],
 ) -> Result<Vec<JenkinsJob>, CliError> {
     let trimmed = ensure_non_empty_query(query)?;
-    let ranked = rank_jobs(&trimmed, jobs);
-    let top = ranked
-        .first()
-        .map(|m| m.score)
-        .filter(|score| *score >= MIN_SCORE);
-    let Some(top_score) = top else {
-        let candidates: Vec<JobCandidate> = find_closest_jobs(&trimmed, jobs)
+    let ranked = rank_jobs(trimmed, jobs);
+    let Some(top_score) = ranked.first().map(|m| m.score).filter(|&s| s >= MIN_SCORE) else {
+        let candidates: Vec<JobCandidate> = find_closest_jobs(trimmed, jobs)
             .iter()
             .map(to_candidate)
             .collect();
         let mut hints = Vec::new();
         if !candidates.is_empty() {
-            let names: Vec<String> = candidates.iter().map(|c| c.name.clone()).collect();
+            let names: Vec<&str> = candidates.iter().map(|c| c.name.as_str()).collect();
             hints.push(format!("Closest: {}.", names.join(", ")));
         }
         hints.push("Try a different description or run `jenkins-cli list --refresh`.".to_string());
@@ -392,25 +349,24 @@ pub fn resolve_job_candidates(
         .collect())
 }
 
-/// The loose pass behind "No jobs match": ranking needs every token to hit,
-/// so one wrong token hides a whole namespace. Jobs sharing any token let
-/// the caller correct the name without a `list` round trip.
 fn find_closest_jobs(query: &str, jobs: &[JenkinsJob]) -> Vec<JenkinsJob> {
-    let query_tokens = tokenize(&normalize_text(query));
+    let normalized = normalize_text(query);
+    let query_tokens: Vec<&str> = normalized.split(' ').filter(|s| !s.is_empty()).collect();
     let mut scored: Vec<RankedJob> = jobs
         .iter()
         .filter_map(|job| {
-            let candidate_tokens: Vec<String> = job_candidates(job)
+            let norms: Vec<String> = job_names(job).map(normalize_text).collect();
+            let cand: Vec<&str> = norms
                 .iter()
-                .flat_map(|candidate| tokenize(&normalize_text(candidate)))
+                .flat_map(|s| s.split(' '))
+                .filter(|s| !s.is_empty())
                 .collect();
             let matched = query_tokens
                 .iter()
-                .filter(|query| {
-                    candidate_tokens.iter().any(|candidate| {
-                        token_match_credit(query, candidate).is_some()
-                            || (query.len() >= MIN_PARTIAL_TOKEN_LENGTH
-                                && candidate.contains(query.as_str()))
+                .filter(|q| {
+                    cand.iter().any(|c| {
+                        token_match_credit(q, c).is_some()
+                            || (q.len() >= MIN_PARTIAL_TOKEN_LENGTH && c.contains(**q))
                     })
                 })
                 .count() as u32;
@@ -428,7 +384,6 @@ fn find_closest_jobs(query: &str, jobs: &[JenkinsJob]) -> Vec<JenkinsJob> {
         .collect()
 }
 
-/// Up to `MAX_OPTIONS` jobs worth offering for `query`.
 pub fn suggested_jobs(query: &str, jobs: &[JenkinsJob]) -> Vec<JenkinsJob> {
     let trimmed = query.trim();
     if trimmed.is_empty() {

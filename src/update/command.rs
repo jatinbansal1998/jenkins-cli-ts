@@ -7,19 +7,17 @@ use std::time::Duration;
 use chrono::Utc;
 use serde::Serialize;
 
-use super::github::{GitHub, Release};
+use super::github::{GitHub, Release, update_failed};
 use super::install::{
     UPDATE_COMMAND_BREW, current_asset_name, describe_installed_binary, download_and_install,
     install_target, is_homebrew_managed_path, preferred_update_command,
 };
-use super::state::{UpdateState, read_update_state, update_update_state};
+use super::state::{read_update_state, update_update_state};
 use super::version::{Channel, compare_versions, normalize_version_tag};
-use crate::error::{CliError, ErrorCode};
+use crate::error::CliError;
 use crate::logger::iso;
 use crate::output::{print_hint, print_line, print_ok};
 
-/// The whole update, download included. It runs detached from the
-/// auto-update too, where nothing else would ever stop a stuck download.
 const UPDATE_DEADLINE: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -29,7 +27,6 @@ pub struct UpdateOptions {
     pub channel: Option<String>,
 }
 
-/// `update --check --json` data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCheck {
@@ -40,31 +37,34 @@ pub struct UpdateCheck {
     pub checked_at: String,
 }
 
-/// A release is worth installing when it is newer, or when either tag isn't
-/// strict SemVer: then there is no safe way to say "already current".
 pub fn should_install(release: &Release, current_version: &str) -> bool {
-    compare_versions(&release.tag_name, current_version)
-        .is_none_or(|order| order == Ordering::Greater)
+    compare_versions(&release.tag_name, current_version).is_none_or(|o| o == Ordering::Greater)
 }
 
 fn parse_channel(channel: Option<&str>) -> Result<Option<Channel>, CliError> {
-    let Some(raw) = channel else {
-        return Ok(None);
-    };
-    Channel::parse(raw).map(Some).ok_or_else(|| {
-        CliError::usage(
-            format!("Unknown update channel \"{raw}\"."),
-            vec!["Use one of: stable, prerelease.".to_string()],
-        )
-    })
+    channel
+        .map(|raw| {
+            Channel::parse(raw).ok_or_else(|| {
+                CliError::usage(
+                    format!("Unknown update channel \"{raw}\"."),
+                    "Use one of: stable, prerelease.",
+                )
+            })
+        })
+        .transpose()
 }
 
-fn timed_out() -> CliError {
-    CliError::new(
-        ErrorCode::UpdateFailed,
-        "Update timed out after 5 minutes.",
-        vec!["Check your network connection and try again.".to_string()],
-    )
+async fn with_deadline<T>(
+    fut: impl std::future::Future<Output = Result<T, CliError>>,
+) -> Result<T, CliError> {
+    tokio::time::timeout(UPDATE_DEADLINE, fut)
+        .await
+        .unwrap_or_else(|_| {
+            Err(update_failed(
+                "Update timed out after 5 minutes.",
+                "Check your network connection and try again.",
+            ))
+        })
 }
 
 pub async fn run_update(
@@ -73,12 +73,7 @@ pub async fn run_update(
     current_version: &str,
     options: &UpdateOptions,
 ) -> Result<(), CliError> {
-    tokio::time::timeout(
-        UPDATE_DEADLINE,
-        update(github, config_dir, current_version, options),
-    )
-    .await
-    .unwrap_or_else(|_| Err(timed_out()))
+    with_deadline(update(github, config_dir, current_version, options)).await
 }
 
 pub async fn run_update_check_json(
@@ -87,12 +82,7 @@ pub async fn run_update_check_json(
     current_version: &str,
     options: &UpdateOptions,
 ) -> Result<UpdateCheck, CliError> {
-    tokio::time::timeout(
-        UPDATE_DEADLINE,
-        check_json(github, config_dir, current_version, options),
-    )
-    .await
-    .unwrap_or_else(|_| Err(timed_out()))
+    with_deadline(check_json(github, config_dir, current_version, options)).await
 }
 
 async fn update(
@@ -102,10 +92,10 @@ async fn update(
     options: &UpdateOptions,
 ) -> Result<(), CliError> {
     let requested_channel = parse_channel(options.channel.as_deref());
-    if options.check && options.tag.as_deref().is_some_and(|tag| !tag.is_empty()) {
+    if options.check && options.tag.as_deref().is_some_and(|t| !t.is_empty()) {
         return Err(CliError::usage(
             "Cannot use --check with a version tag.",
-            vec![],
+            (),
         ));
     }
     let requested_channel = requested_channel?;
@@ -113,9 +103,9 @@ async fn update(
     let mut state = read_update_state(config_dir);
     if let Some(channel) = requested_channel {
         state.update_channel = Some(channel);
-        update_update_state(config_dir, |saved| saved.update_channel = Some(channel))?;
+        update_update_state(config_dir, |s| s.update_channel = Some(channel))?;
         if !options.check && options.tag.is_none() {
-            print_channel(&state);
+            print_ok(&format!("Update channel: {}.", state.channel().as_str()));
             return Ok(());
         }
     }
@@ -125,7 +115,7 @@ async fn update(
         .tag
         .as_deref()
         .map(str::trim)
-        .filter(|tag| !tag.is_empty());
+        .filter(|t| !t.is_empty());
     print_line(&format!("Current version: {current_version}"));
     match (requested_tag, channel) {
         (Some(tag), _) => print_line(&format!(
@@ -139,7 +129,7 @@ async fn update(
     if options.check {
         let latest = github.latest_release(channel).await?;
         let checked_at = iso(Utc::now());
-        update_update_state(config_dir, |saved| saved.last_checked_at = Some(checked_at))?;
+        update_update_state(config_dir, |s| s.last_checked_at = Some(checked_at))?;
         if should_install(&latest, current_version) {
             print_ok(&format!("Latest version is {}.", latest.tag_name));
             print_hint(&format!(
@@ -149,7 +139,7 @@ async fn update(
         } else {
             print_ok(&format!("Already on latest version ({current_version})."));
         }
-        print_channel(&state);
+        print_ok(&format!("Update channel: {}.", state.channel().as_str()));
         return Ok(());
     }
 
@@ -157,7 +147,6 @@ async fn update(
         Some(tag) => github.release_by_tag(&normalize_version_tag(tag)).await?,
         None => github.latest_release(channel).await?,
     };
-    // An explicit tag installs even if older: that is how users roll back.
     if requested_tag.is_none() && !should_install(&release, current_version) {
         print_ok(&format!("Already on latest version ({current_version})."));
         return Ok(());
@@ -166,10 +155,9 @@ async fn update(
     let asset_name = current_asset_name()?;
     let target = install_target()?;
     if is_homebrew_managed_path(&target) {
-        return Err(CliError::new(
-            ErrorCode::UpdateFailed,
+        return Err(update_failed(
             "This jenkins-cli installation is managed by Homebrew.",
-            vec![
+            [
                 format!("Use `{UPDATE_COMMAND_BREW}` to update."),
                 if requested_tag.is_some() {
                     "Installing a specific tag is not supported via Homebrew installs."
@@ -189,15 +177,15 @@ async fn update(
     download_and_install(github, &release, asset_name, &target).await?;
 
     let installed_tag = release.tag_name.clone();
-    update_update_state(config_dir, |saved| {
-        saved.last_checked_at = Some(iso(Utc::now()));
-        saved.last_notified_version = Some(installed_tag);
+    update_update_state(config_dir, |s| {
+        s.last_checked_at = Some(iso(Utc::now()));
+        s.last_notified_version = Some(installed_tag);
     })?;
-    let description = describe_installed_binary(&target)
+    let desc = describe_installed_binary(&target)
         .await
         .unwrap_or(target_version);
     print_ok(&format!(
-        "Successfully updated from {current_version} to version {description}."
+        "Successfully updated from {current_version} to version {desc}."
     ));
     Ok(())
 }
@@ -211,26 +199,25 @@ async fn check_json(
     if !options.check {
         return Err(CliError::usage(
             "--json is supported only with update --check.",
-            vec!["Pass --check to inspect update availability without installing.".to_string()],
+            "Pass --check to inspect update availability without installing.",
         ));
     }
-    if options.tag.as_deref().is_some_and(|tag| !tag.is_empty()) {
+    if options.tag.as_deref().is_some_and(|t| !t.is_empty()) {
         return Err(CliError::usage(
             "--json --check cannot be combined with a version tag.",
-            vec![],
+            (),
         ));
     }
     let requested_channel = parse_channel(options.channel.as_deref())?;
-    let state = read_update_state(config_dir);
-    let channel = requested_channel.unwrap_or(state.channel());
+    let channel = requested_channel.unwrap_or_else(|| read_update_state(config_dir).channel());
     let latest = github.latest_release(channel).await?;
     let checked_at = iso(Utc::now());
     let saved_at = checked_at.clone();
-    update_update_state(config_dir, |saved| {
-        if let Some(channel) = requested_channel {
-            saved.update_channel = Some(channel);
+    update_update_state(config_dir, |s| {
+        if let Some(ch) = requested_channel {
+            s.update_channel = Some(ch);
         }
-        saved.last_checked_at = Some(saved_at);
+        s.last_checked_at = Some(saved_at);
     })?;
     Ok(UpdateCheck {
         current_version: current_version.to_string(),
@@ -239,10 +226,6 @@ async fn check_json(
         channel,
         checked_at,
     })
-}
-
-fn print_channel(state: &UpdateState) {
-    print_ok(&format!("Update channel: {}.", state.channel().as_str()));
 }
 
 #[cfg(test)]

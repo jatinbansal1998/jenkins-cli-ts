@@ -5,7 +5,6 @@ use chrono::Utc;
 use super::{bold, format_duration, format_local_time, js_float};
 use crate::jenkins::models::{BuildParameter, BuildStatus, PipelineStage};
 
-/// `Last build for <job>: #<n> <RESULT>`; `Build for ...` for an exact build.
 pub fn format_status_summary(
     job_label: &str,
     build_number: i64,
@@ -23,6 +22,25 @@ fn label_value(label: &str, value: &str) -> String {
     format!("{} {value}", bold(label))
 }
 
+fn duration_parts(status: &BuildStatus) -> Option<(&'static str, String)> {
+    let duration = resolve_duration_ms(status);
+    if duration <= 0 {
+        return None;
+    }
+    let label = if status.building {
+        "Elapsed:"
+    } else {
+        "Duration:"
+    };
+    let mut value = format_duration(duration);
+    if status.building
+        && let Some(est) = status.estimated_duration_ms.filter(|&e| e > 0)
+    {
+        value.push_str(&format!(" (est {})", format_duration(est)));
+    }
+    Some((label, value))
+}
+
 /// One line for a watch: `#12 RUNNING | [2/5] Build (IN_PROGRESS) | Elapsed: 1m`.
 pub fn format_compact_status(
     build_number: Option<i64>,
@@ -30,9 +48,9 @@ pub fn format_compact_status(
     status: &BuildStatus,
     known_total_stages: Option<f64>,
 ) -> String {
-    let mut parts = Vec::new();
-    if let Some(number) = build_number {
-        parts.push(format!("#{number}"));
+    let mut parts = Vec::with_capacity(4);
+    if let Some(n) = build_number {
+        parts.push(format!("#{n}"));
     }
     parts.push(result.to_string());
     if let Some(stage) = format_stage_text(
@@ -42,22 +60,8 @@ pub fn format_compact_status(
     ) {
         parts.push(stage);
     }
-    let duration = resolve_duration_ms(status);
-    if duration > 0 {
-        let label = if status.building {
-            "Elapsed"
-        } else {
-            "Duration"
-        };
-        let mut value = format_duration(duration);
-        if status.building
-            && let Some(estimate) = status
-                .estimated_duration_ms
-                .filter(|estimate| *estimate > 0)
-        {
-            value.push_str(&format!(" (est {})", format_duration(estimate)));
-        }
-        parts.push(format!("{label}: {value}"));
+    if let Some((label, value)) = duration_parts(status) {
+        parts.push(format!("{label} {value}"));
     }
     parts.join(" | ")
 }
@@ -69,18 +73,18 @@ pub fn format_status_details(
     url: &str,
 ) -> String {
     let mut lines = vec![label_value("URL:", url)];
-    let mut timing: Vec<String> = Vec::new();
-    if let Some(timestamp) = status.timestamp_ms {
-        timing.push(label_value("Started:", &format_local_time(timestamp)));
+    let mut timing = Vec::new();
+    if let Some(ts) = status.timestamp_ms {
+        timing.push(label_value("Started:", &format_local_time(ts)));
     }
-    if let Some(by) = status.triggered_by.as_deref().filter(|by| !by.is_empty()) {
+    if let Some(by) = status.triggered_by.as_deref().filter(|s| !s.is_empty()) {
         timing.push(label_value("By:", by));
     }
-    if let Some(queue) = status.queue_time_ms.filter(|queue| *queue > 0) {
-        timing.push(label_value("Queue:", &format_duration(queue)));
+    if let Some(q) = status.queue_time_ms.filter(|&q| q > 0) {
+        timing.push(label_value("Queue:", &format_duration(q)));
     }
-    if let Some(duration) = duration_text(status) {
-        timing.push(duration);
+    if let Some((label, value)) = duration_parts(status) {
+        timing.push(label_value(label, &value));
     }
     if !timing.is_empty() {
         lines.push(timing.join(" | "));
@@ -96,142 +100,50 @@ pub fn format_status_details(
     lines.join("\n")
 }
 
-/// `Elapsed: 1m 2s (est 5m 0s)` while building, `Duration: ...` after.
-fn duration_text(status: &BuildStatus) -> Option<String> {
-    let duration = resolve_duration_ms(status);
-    if duration <= 0 {
-        return None;
-    }
-    let label = if status.building {
-        "Elapsed:"
-    } else {
-        "Duration:"
-    };
-    let mut value = format_duration(duration);
-    if status.building
-        && let Some(estimate) = status
-            .estimated_duration_ms
-            .filter(|estimate| *estimate > 0)
-    {
-        value.push_str(&format!(" (est {})", format_duration(estimate)));
-    }
-    Some(label_value(label, &value))
-}
-
-/// Elapsed time while building, else the recorded duration.
 pub fn resolve_duration_ms(status: &BuildStatus) -> i64 {
     if status.building
-        && let Some(timestamp) = status.timestamp_ms.filter(|timestamp| *timestamp > 0)
+        && let Some(ts) = status.timestamp_ms.filter(|&t| t > 0)
     {
-        return (Utc::now().timestamp_millis() - timestamp).max(0);
+        return (Utc::now().timestamp_millis() - ts).max(0);
     }
     status.duration_ms.unwrap_or(0)
 }
 
-/// Parameters four to a line, values on one line each.
 fn format_params(params: Option<&[BuildParameter]>) -> Vec<String> {
-    let Some(params) = params.filter(|params| !params.is_empty()) else {
-        return vec![];
+    let Some(params) = params.filter(|p| !p.is_empty()) else {
+        return Vec::new();
     };
     let entries: Vec<String> = params
         .iter()
-        .map(|param| {
-            let value = param.value.split_whitespace().collect::<Vec<_>>().join(" ");
-            format!("{}={value}", param.name)
+        .map(|p| {
+            let v = p.value.split_whitespace().collect::<Vec<_>>().join(" ");
+            format!("{}={v}", p.name)
         })
-        .filter(|entry| !entry.is_empty())
         .collect();
-    let prefix_label = "Params:";
-    let indent = " ".repeat(prefix_label.len() + 1);
     entries
         .chunks(4)
         .enumerate()
-        .map(|(index, chunk)| {
-            let label = if index == 0 {
-                format!("{} ", bold(prefix_label))
+        .map(|(i, chunk)| {
+            let prefix = if i == 0 {
+                format!("{} ", bold("Params:"))
             } else {
-                indent.clone()
+                "        ".into()
             };
-            format!("{label}{}", chunk.join(", "))
+            format!("{prefix}{}", chunk.join(", "))
         })
         .collect()
 }
 
-fn normalized_status(stage: &PipelineStage) -> String {
-    stage
-        .status
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .to_uppercase()
+pub(crate) fn is_settled_stage_status(status: Option<&str>) -> bool {
+    let s = status.unwrap_or_default().trim();
+    ["SUCCESS", "UNSTABLE", "FAILED", "FAILURE", "ABORTED"]
+        .iter()
+        .any(|k| s.eq_ignore_ascii_case(k))
 }
 
 fn is_active(stage: &PipelineStage) -> bool {
-    matches!(
-        normalized_status(stage).as_str(),
-        "IN_PROGRESS" | "PAUSED_PENDING_INPUT"
-    )
-}
-
-fn is_completed(stage: &PipelineStage) -> bool {
-    matches!(
-        normalized_status(stage).as_str(),
-        "SUCCESS" | "UNSTABLE" | "FAILED" | "FAILURE" | "ABORTED"
-    )
-}
-
-struct StageDisplay {
-    index: usize,
-    number: usize,
-    total: usize,
-}
-
-/// The running stage, else the last one that ran.
-fn resolve_stage_display(stages: &[PipelineStage]) -> Option<StageDisplay> {
-    if let Some(index) = stages.iter().position(is_active) {
-        return Some(StageDisplay {
-            index,
-            number: index + 1,
-            total: stages.len(),
-        });
-    }
-    let executed: Vec<usize> = (0..stages.len())
-        .filter(|index| is_active(&stages[*index]) || is_completed(&stages[*index]))
-        .collect();
-    let completed = executed
-        .iter()
-        .filter(|index| is_completed(&stages[**index]))
-        .count();
-    let last = executed
-        .iter()
-        .rev()
-        .find(|index| {
-            let stage = &stages[**index];
-            stage.name.as_deref().is_some_and(|name| !name.is_empty())
-                || stage
-                    .status
-                    .as_deref()
-                    .is_some_and(|status| !status.is_empty())
-        })
-        .or(executed.last())?;
-    Some(StageDisplay {
-        index: *last,
-        number: if completed > 0 {
-            completed.min(stages.len())
-        } else {
-            1
-        },
-        total: stages.len(),
-    })
-}
-
-/// A remembered total is only trusted when it covers what this build shows.
-fn resolve_known_total(known: Option<f64>, observed: usize, stage_number: usize) -> Option<f64> {
-    let known = known.filter(|known| *known > 0.0)?;
-    if known < observed as f64 || known < stage_number as f64 {
-        return None;
-    }
-    Some(known)
+    let s = stage.status.as_deref().unwrap_or_default().trim();
+    s.eq_ignore_ascii_case("IN_PROGRESS") || s.eq_ignore_ascii_case("PAUSED_PENDING_INPUT")
 }
 
 /// `[2/5] Build (IN_PROGRESS)`; the prefix only when the total is known.
@@ -241,24 +153,35 @@ pub fn format_stage_text(
     known_total_stages: Option<f64>,
 ) -> Option<String> {
     let stages = stages?;
-    let display = resolve_stage_display(stages)?;
-    let stage = &stages[display.index];
-    let name = stage.name.as_deref().filter(|name| !name.is_empty())?;
-    let status = match stage.status.as_deref().filter(|status| !status.is_empty()) {
-        Some(status) => format!(" ({status})"),
-        None => String::new(),
-    };
-    let total = if building {
-        resolve_known_total(known_total_stages, stages.len(), display.number)
+    let (index, number) = if let Some(i) = stages.iter().position(is_active) {
+        (i, i + 1)
     } else {
-        Some(display.total as f64)
+        let mut count = 0;
+        let mut last = None;
+        for (i, s) in stages.iter().enumerate() {
+            if is_settled_stage_status(s.status.as_deref()) {
+                count += 1;
+                last = Some(i);
+            }
+        }
+        (last?, count.min(stages.len()))
+    };
+    let stage = &stages[index];
+    let name = stage.name.as_deref().filter(|n| !n.is_empty())?;
+    let status = stage
+        .status
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map_or_else(String::new, |s| format!(" ({s})"));
+    let total = if building {
+        known_total_stages.filter(|&k| k > 0.0 && k >= stages.len() as f64 && k >= number as f64)
+    } else {
+        Some(stages.len() as f64)
     };
     match total {
-        Some(total) if total > 1.0 => Some(format!(
-            "[{}/{}] {name}{status}",
-            display.number,
-            js_float(total)
-        )),
+        Some(total) if total > 1.0 => {
+            Some(format!("[{number}/{}] {name}{status}", js_float(total)))
+        }
         _ => Some(format!("{name}{status}")),
     }
 }

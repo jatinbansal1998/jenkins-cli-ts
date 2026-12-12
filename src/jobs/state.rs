@@ -5,11 +5,11 @@
 
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
 
 use chrono::Utc;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::fuzzy::sort_jobs_by_display_name;
 use super::{job_state_path, write_json_file};
@@ -19,12 +19,11 @@ use crate::jenkins::urls::{
     job_url_from_build_url, job_url_key, normalize_job_url, normalize_optional_job_url,
 };
 use crate::logger::iso;
+use crate::util::lock_flock_async;
 
 pub const MAX_RECENT_JOBS: usize = 20;
 const MAX_BRANCHES_PER_JOB: usize = 10;
 const DEFAULT_BRANCHES: [&str; 3] = ["development", "staging", "master"];
-/// About one second of waiting, as proper-lockfile's 12 retries did.
-const LOCK_RETRY_DELAYS_MS: [u64; 12] = [20, 40, 80, 100, 100, 100, 100, 100, 100, 100, 100, 100];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,8 +32,6 @@ pub struct KnownStageTotal {
     pub updated_at: String,
 }
 
-/// `branches` and `known_stage_totals` are keyed by `job_url_key`;
-/// `repo_recent_jobs` is keyed by normalized git remote.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobState {
@@ -45,19 +42,24 @@ pub struct JobState {
     pub repo_recent_jobs: IndexMap<String, Vec<String>>,
 }
 
-/// The file as written; each part is validated on its own so one bad part
-/// does not lose the others.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawJobState {
     #[serde(default, deserialize_with = "lenient")]
-    recent_jobs: Option<Vec<serde_json::Value>>,
+    recent_jobs: Option<Vec<Value>>,
     #[serde(default, deserialize_with = "lenient")]
-    branches: Option<IndexMap<String, serde_json::Value>>,
+    branches: Option<IndexMap<String, Value>>,
     #[serde(default, deserialize_with = "lenient")]
-    known_stage_totals: Option<IndexMap<String, serde_json::Value>>,
+    known_stage_totals: Option<IndexMap<String, Value>>,
     #[serde(default, deserialize_with = "lenient")]
-    repo_recent_jobs: Option<IndexMap<String, serde_json::Value>>,
+    repo_recent_jobs: Option<IndexMap<String, Value>>,
+}
+
+fn str_list(values: &[Value]) -> Vec<String> {
+    values
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
 }
 
 pub fn read_job_state(cache_dir: &Path, jenkins_url: &str) -> JobState {
@@ -67,54 +69,31 @@ pub fn read_job_state(cache_dir: &Path, jenkins_url: &str) -> JobState {
     let Ok(raw) = serde_json::from_str::<RawJobState>(&text) else {
         return JobState::default();
     };
-    let recent: Vec<String> = raw
-        .recent_jobs
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|entry| entry.as_str().map(str::to_string))
-        .collect();
     JobState {
-        recent_jobs: normalize_recent_jobs(&recent),
+        recent_jobs: normalize_recent_jobs(&str_list(&raw.recent_jobs.unwrap_or_default())),
         branches: raw
             .branches
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|(key, entries)| {
-                let entries = entries.as_array()?;
-                Some((
-                    key,
-                    entries
-                        .iter()
-                        .filter_map(|e| e.as_str().map(str::to_string))
-                        .collect(),
-                ))
-            })
+            .filter_map(|(k, v)| Some((k, str_list(v.as_array()?))))
             .collect(),
         known_stage_totals: raw
             .known_stage_totals
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|(key, entry)| {
-                let total: KnownStageTotal = serde_json::from_value(entry).ok()?;
-                (total.total_stages.is_finite() && total.total_stages > 0.0).then_some((key, total))
+            .filter_map(|(k, v)| {
+                let total: KnownStageTotal = serde_json::from_value(v).ok()?;
+                (total.total_stages.is_finite() && total.total_stages > 0.0).then_some((k, total))
             })
             .collect(),
         repo_recent_jobs: raw
             .repo_recent_jobs
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|(key, entries)| {
-                let key = key.trim().to_string();
-                if key.is_empty() {
-                    return None;
-                }
-                let entries: Vec<String> = entries
-                    .as_array()?
-                    .iter()
-                    .filter_map(|e| e.as_str().map(str::to_string))
-                    .collect();
-                let normalized = normalize_recent_jobs(&entries);
-                (!normalized.is_empty()).then_some((key, normalized))
+            .filter_map(|(k, v)| {
+                let k = k.trim().to_string();
+                let list = normalize_recent_jobs(&str_list(v.as_array()?));
+                (!k.is_empty() && !list.is_empty()).then_some((k, list))
             })
             .collect(),
     }
@@ -132,20 +111,19 @@ pub async fn update_job_state(
         CliError::new(
             ErrorCode::UnexpectedError,
             format!("Unable to update {}: {error}", state_path.display()),
-            vec![],
+            (),
         )
     };
     fs::create_dir_all(cache_dir).map_err(failed)?;
     let mut lock_path = state_path.clone().into_os_string();
     lock_path.push(".flock");
-    let lock_file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .map_err(failed)?;
-    acquire_lock(&lock_file).await.map_err(failed)?;
-    // The OS releases the lock when `lock_file` is dropped, even on error.
+    let _lock = lock_flock_async(
+        Path::new(&lock_path),
+        false,
+        "the job state file is locked by another command",
+    )
+    .await
+    .map_err(failed)?;
     if let Some(next) = update(read_job_state(cache_dir, jenkins_url)) {
         let text = serde_json::to_string(&next).unwrap_or_default();
         write_json_file(cache_dir, &state_path, &text).map_err(failed)?;
@@ -153,39 +131,46 @@ pub async fn update_job_state(
     Ok(())
 }
 
-async fn acquire_lock(file: &fs::File) -> std::io::Result<()> {
-    for delay in LOCK_RETRY_DELAYS_MS {
-        match file.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(fs::TryLockError::WouldBlock) => {
-                tokio::time::sleep(Duration::from_millis(delay)).await;
-            }
-            Err(fs::TryLockError::Error(error)) => return Err(error),
+fn dedupe_by(
+    entries: impl IntoIterator<Item = String>,
+    mut key_of: impl FnMut(&str) -> Option<String>,
+) -> Vec<String> {
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for entry in entries {
+        if let Some(key) = key_of(&entry)
+            && !seen.contains(&key)
+        {
+            seen.push(key);
+            out.push(entry);
         }
     }
-    file.try_lock().map_err(|error| match error {
-        fs::TryLockError::WouldBlock => {
-            std::io::Error::other("the job state file is locked by another command")
-        }
-        fs::TryLockError::Error(error) => error,
-    })
+    out
+}
+
+/// Moves `item` to the front of `list`, removing duplicates by `key_of` and
+/// capping at `limit`. Returns `false` if `item` was already first.
+fn prepend_unique(
+    list: &mut Vec<String>,
+    item: String,
+    limit: usize,
+    key_of: impl Fn(&str) -> Option<String>,
+) -> bool {
+    if list.first() == Some(&item) {
+        return false;
+    }
+    let key = key_of(&item);
+    list.retain(|entry| key_of(entry) != key);
+    list.insert(0, item);
+    list.truncate(limit);
+    true
 }
 
 /// Canonical URLs, deduplicated by case-insensitive key, in order.
 pub fn normalize_recent_jobs(entries: &[String]) -> Vec<String> {
-    let mut seen = Vec::new();
-    let mut normalized = Vec::new();
-    for entry in entries {
-        let canonical = normalize_job_url(entry);
-        let Some(key) = job_url_key(Some(&canonical)) else {
-            continue;
-        };
-        if !seen.contains(&key) {
-            seen.push(key);
-            normalized.push(canonical);
-        }
-    }
-    normalized
+    dedupe_by(entries.iter().map(|e| normalize_job_url(e)), |e| {
+        job_url_key(Some(e))
+    })
 }
 
 /// Recently used jobs first, then the rest by name.
@@ -195,73 +180,54 @@ pub fn preferred_jobs(cache_dir: &Path, jenkins_url: &str, jobs: &[JenkinsJob]) 
         .iter()
         .filter_map(|job| Some((job_url_key(Some(&job.url))?, job)))
         .collect();
-    let preferred: Vec<JenkinsJob> = state
+    let mut result: Vec<JenkinsJob> = state
         .recent_jobs
         .iter()
-        .filter_map(|url| {
-            by_key
-                .get(&job_url_key(Some(url)).unwrap_or_default())
-                .map(|job| (*job).clone())
-        })
+        .filter_map(|url| by_key.get(&job_url_key(Some(url))?).map(|j| (*j).clone()))
         .collect();
-    if preferred.is_empty() {
+    if result.is_empty() {
         return sort_jobs_by_display_name(jobs);
     }
-    let seen: Vec<String> = preferred
+    let seen: Vec<String> = result
         .iter()
         .filter_map(|j| job_url_key(Some(&j.url)))
         .collect();
-    let mut result = preferred;
     result.extend(
         sort_jobs_by_display_name(jobs)
             .into_iter()
-            .filter(|job| !seen.contains(&job_url_key(Some(&job.url)).unwrap_or_default())),
+            .filter(|j| !seen.contains(&job_url_key(Some(&j.url)).unwrap_or_default())),
     );
     result
 }
 
-/// Best effort: a failed write only loses the recency hint.
 pub async fn record_recent_job(cache_dir: &Path, jenkins_url: &str, job_url: &str) {
     let job_url = normalize_job_url(job_url);
     if job_url.is_empty() {
         return;
     }
-    let key = job_url_key(Some(&job_url));
     let _ = update_job_state(cache_dir, jenkins_url, |mut state| {
-        if state.recent_jobs.first() == Some(&job_url) {
-            return None;
-        }
-        let mut recent = vec![job_url.clone()];
-        recent.extend(
-            state
-                .recent_jobs
-                .into_iter()
-                .filter(|entry| job_url_key(Some(entry)) != key),
-        );
-        recent.truncate(MAX_RECENT_JOBS);
-        state.recent_jobs = recent;
-        Some(state)
+        prepend_unique(&mut state.recent_jobs, job_url, MAX_RECENT_JOBS, |e| {
+            job_url_key(Some(e))
+        })
+        .then_some(state)
     })
     .await;
 }
 
-/// Recent job URLs recorded while inside any of `repo_keys`, deduplicated in
-/// key priority order.
 pub fn repo_recent_jobs(cache_dir: &Path, jenkins_url: &str, repo_keys: &[&str]) -> Vec<String> {
     if repo_keys.is_empty() {
         return Vec::new();
     }
     let state = read_job_state(cache_dir, jenkins_url);
-    let mut combined = Vec::new();
-    for repo_key in repo_keys {
-        if let Some(entries) = state.repo_recent_jobs.get(*repo_key) {
-            combined.extend(entries.iter().cloned());
-        }
-    }
+    let combined: Vec<String> = repo_keys
+        .iter()
+        .filter_map(|k| state.repo_recent_jobs.get(*k))
+        .flatten()
+        .cloned()
+        .collect();
     normalize_recent_jobs(&combined)
 }
 
-/// Records `job_url` as recently used for `repo_key`. Best effort.
 pub async fn record_repo_recent_job(
     cache_dir: &Path,
     jenkins_url: &str,
@@ -273,25 +239,9 @@ pub async fn record_repo_recent_job(
     if repo_key.is_empty() || job_url.is_empty() {
         return;
     }
-    let key = job_url_key(Some(&job_url));
     let _ = update_job_state(cache_dir, jenkins_url, |mut state| {
-        let existing = state
-            .repo_recent_jobs
-            .get(&repo_key)
-            .cloned()
-            .unwrap_or_default();
-        if existing.first() == Some(&job_url) {
-            return None;
-        }
-        let mut recent = vec![job_url.clone()];
-        recent.extend(
-            existing
-                .into_iter()
-                .filter(|entry| job_url_key(Some(entry)) != key),
-        );
-        recent.truncate(MAX_RECENT_JOBS);
-        state.repo_recent_jobs.insert(repo_key.clone(), recent);
-        Some(state)
+        let list = state.repo_recent_jobs.entry(repo_key).or_default();
+        prepend_unique(list, job_url, MAX_RECENT_JOBS, |e| job_url_key(Some(e))).then_some(state)
     })
     .await;
 }
@@ -301,16 +251,7 @@ fn is_default_branch(branch: &str) -> bool {
 }
 
 pub fn dedupe_case_insensitive(entries: &[String]) -> Vec<String> {
-    let mut seen = Vec::new();
-    let mut result = Vec::new();
-    for entry in entries {
-        let key = entry.to_lowercase();
-        if !seen.contains(&key) {
-            seen.push(key);
-            result.push(entry.clone());
-        }
-    }
-    result
+    dedupe_by(entries.iter().cloned(), |e| Some(e.to_lowercase()))
 }
 
 pub fn remove_branch(entries: &[String], target: &str) -> Vec<String> {
@@ -322,28 +263,24 @@ pub fn remove_branch(entries: &[String], target: &str) -> Vec<String> {
         .collect()
 }
 
-/// Branches used before for a job, without the built-in defaults.
 pub fn cached_branch_history(cache_dir: &Path, jenkins_url: &str, job_url: &str) -> Vec<String> {
     let Some(key) = job_url_key(Some(job_url)) else {
         return Vec::new();
     };
-    let state = read_job_state(cache_dir, jenkins_url);
-    let entries: Vec<String> = state
+    let entries: Vec<String> = read_job_state(cache_dir, jenkins_url)
         .branches
         .get(&key)
-        .cloned()
-        .unwrap_or_default()
-        .iter()
+        .into_iter()
+        .flatten()
         .map(|e| e.trim().to_string())
         .filter(|e| !e.is_empty() && !is_default_branch(e))
         .collect();
     dedupe_case_insensitive(&entries)
 }
 
-/// Branch history followed by the defaults.
 pub fn cached_branches(cache_dir: &Path, jenkins_url: &str, job_url: &str) -> Vec<String> {
     let mut entries = cached_branch_history(cache_dir, jenkins_url, job_url);
-    entries.extend(DEFAULT_BRANCHES.iter().map(|b| b.to_string()));
+    entries.extend(DEFAULT_BRANCHES.iter().map(|b| (*b).to_string()));
     dedupe_case_insensitive(&entries)
 }
 
@@ -354,57 +291,45 @@ pub async fn record_branch_selection(
     branch: &str,
 ) -> Result<(), CliError> {
     let branch = branch.trim().to_string();
-    let Some(key) = job_url_key(Some(job_url)) else {
+    let Some(key) = job_url_key(Some(job_url)).filter(|_| !branch.is_empty()) else {
         return Ok(());
     };
-    if branch.is_empty() {
-        return Ok(());
-    }
     update_job_state(cache_dir, jenkins_url, |mut state| {
-        let existing = state.branches.get(&key).cloned().unwrap_or_default();
-        if existing.first() == Some(&branch) {
-            return None;
-        }
-        let mut updated = vec![branch.clone()];
-        updated.extend(remove_branch(&existing, &branch));
-        updated.truncate(MAX_BRANCHES_PER_JOB);
-        state.branches.insert(key.clone(), updated);
-        Some(state)
+        let list = state.branches.entry(key).or_default();
+        prepend_unique(list, branch, MAX_BRANCHES_PER_JOB, |e| {
+            Some(e.to_lowercase())
+        })
+        .then_some(state)
     })
     .await
 }
 
-/// `true` when the branch was in the history.
 pub async fn remove_cached_branch(
     cache_dir: &Path,
     jenkins_url: &str,
     job_url: &str,
     branch: &str,
 ) -> Result<bool, CliError> {
-    let target = branch.trim().to_string();
-    let Some(key) = job_url_key(Some(job_url)) else {
+    let target = branch.trim();
+    let Some(key) =
+        job_url_key(Some(job_url)).filter(|_| !target.is_empty() && !is_default_branch(target))
+    else {
         return Ok(false);
     };
-    if target.is_empty() || is_default_branch(&target) {
-        return Ok(false);
-    }
     let mut removed = false;
     update_job_state(cache_dir, jenkins_url, |mut state| {
-        let existing = state.branches.get(&key).cloned().unwrap_or_default();
-        let updated = remove_branch(&existing, &target);
-        if updated.len() == existing.len() {
-            return None;
-        }
-        removed = true;
-        state.branches.insert(key.clone(), updated);
-        Some(state)
+        let existing = state.branches.get(&key)?;
+        let updated = remove_branch(existing, target);
+        (updated.len() != existing.len()).then(|| {
+            removed = true;
+            state.branches.insert(key, updated);
+            state
+        })
     })
     .await?;
     Ok(removed)
 }
 
-/// The job a stage total belongs to: the explicit job URL, else the one
-/// the build URL sits under.
 pub fn stage_cache_job_url(job_url: Option<&str>, build_url: Option<&str>) -> Option<String> {
     normalize_optional_job_url(job_url).or_else(|| job_url_from_build_url(build_url))
 }
@@ -419,11 +344,9 @@ pub fn known_stage_total(
     read_job_state(cache_dir, jenkins_url)
         .known_stage_totals
         .get(&key)
-        .map(|total| total.total_stages)
+        .map(|t| t.total_stages)
 }
 
-/// Remembers how many stages a job's builds have, for progress display.
-/// Best effort.
 pub async fn record_known_stage_total(
     cache_dir: &Path,
     jenkins_url: &str,
@@ -431,10 +354,10 @@ pub async fn record_known_stage_total(
     build_url: Option<&str>,
     total_stages: usize,
 ) {
-    if total_stages == 0 {
-        return;
-    }
-    let Some(key) = job_url_key(stage_cache_job_url(job_url, build_url).as_deref()) else {
+    let Some(key) = (total_stages > 0)
+        .then(|| job_url_key(stage_cache_job_url(job_url, build_url).as_deref()))
+        .flatten()
+    else {
         return;
     };
     let total = total_stages as f64;
@@ -443,7 +366,7 @@ pub async fn record_known_stage_total(
             return None;
         }
         state.known_stage_totals.insert(
-            key.clone(),
+            key,
             KnownStageTotal {
                 total_stages: total,
                 updated_at: iso(Utc::now()),

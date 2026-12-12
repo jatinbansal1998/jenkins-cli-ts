@@ -1,11 +1,8 @@
 //! Before an interactive build: pick the job, then the branch, custom
 //! parameters or the job's discovered parameters.
-//!
-//! Each handler returns the next step directly, so the transitions sit
-//! next to the decisions that pick them and are tested through the handlers.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 
@@ -31,7 +28,6 @@ const CUSTOM_MORE_CANCEL_VALUE: &str = "__jenkins_cli_custom_more_cancel__";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildPreState {
-    /// The job picker.
     Entry,
     DiscoveredMode,
     ConfigureDiscovered,
@@ -54,13 +50,10 @@ pub enum ParameterMode {
     Discovered,
 }
 
-/// What the build will be triggered with, filled in as the flow runs.
 #[derive(Debug, Clone, Default)]
 pub struct BuildPreContext {
     pub cache_dir: PathBuf,
     pub jenkins_url: String,
-    /// `--job-url` was given, so Esc from the build mode exits instead of
-    /// reopening the job picker.
     pub job_selection_locked: bool,
     pub initial_query: Option<String>,
     pub selected_job_url: Option<String>,
@@ -68,7 +61,6 @@ pub struct BuildPreContext {
     pub branch_param: String,
     pub branch: String,
     pub custom_params: IndexMap<String, String>,
-    /// Trigger with Jenkins' defaults.
     pub default_branch: bool,
     pub parameter_mode: Option<ParameterMode>,
     pub build_mode_prompted: bool,
@@ -79,12 +71,9 @@ pub struct BuildPreContext {
     pub parameter_definitions: Option<Vec<JobParameterDefinition>>,
     pub parameter_discovery_attempted: bool,
     pub sensitive_parameter_names: BTreeSet<String>,
-    /// Current local git branch, offered first in branch choices when set.
     pub git_branch: Option<String>,
 }
 
-/// Branch choices with the current git branch first (deduplicated
-/// case-insensitively against cached/default branches).
 pub fn branch_choices_with_git(cached: &[String], git_branch: Option<&str>) -> Vec<String> {
     let mut combined = Vec::with_capacity(cached.len() + 1);
     if let Some(branch) = git_branch.map(str::trim).filter(|b| !b.is_empty()) {
@@ -94,8 +83,6 @@ pub fn branch_choices_with_git(cached: &[String], git_branch: Option<&str>) -> V
     dedupe_case_insensitive(&combined)
 }
 
-/// Builds picker rows, labelling the current git branch while keeping the
-/// raw branch name as the submitted value.
 pub fn branch_picker_options(
     choices: &[String],
     removable: &[String],
@@ -105,7 +92,7 @@ pub fn branch_picker_options(
     let mut options: Vec<PromptOption> = choices
         .iter()
         .map(|branch| {
-            let label = if git_branch.is_some_and(|current| current.eq_ignore_ascii_case(branch)) {
+            let label = if git_branch.is_some_and(|cur| cur.eq_ignore_ascii_case(branch)) {
                 format!("{branch} (current git branch)")
             } else {
                 branch.clone()
@@ -122,14 +109,32 @@ pub fn branch_picker_options(
     options
 }
 
-/// The job picker's answer.
+pub async fn remove_branch_from_cache(
+    cache_dir: &Path,
+    jenkins_url: &str,
+    job_url: &str,
+    branch: &str,
+    git_branch: Option<&str>,
+    choices: &mut Vec<String>,
+    removable: &mut Vec<String>,
+) -> Result<(), CliError> {
+    if job_url.is_empty() || branch.is_empty() {
+        return Ok(());
+    }
+    if remove_cached_branch(cache_dir, jenkins_url, job_url, branch).await? {
+        *removable = remove_branch(removable, branch);
+        if !git_branch.is_some_and(|cur| cur.to_lowercase() == branch.to_lowercase()) {
+            *choices = remove_branch(choices, branch);
+        }
+    }
+    Ok(())
+}
+
 pub enum JobPick {
     Selected(Box<JenkinsJob>),
-    /// What was typed, offered again if the picker reopens.
     Cancelled(String),
 }
 
-/// The discovered parameters as answered by the user (`None`: cancelled).
 pub struct ConfiguredParameters {
     pub branch: String,
     pub custom_params: IndexMap<String, String>,
@@ -205,7 +210,6 @@ impl BuildPreContext {
         Step::Go(BuildPreState::ConfigureDiscovered)
     }
 
-    /// Esc from a build-mode menu.
     pub fn leave_build_mode(&self) -> Step<BuildPreState> {
         if self.job_selection_locked {
             Step::Done(Terminal::ExitCommand)
@@ -214,23 +218,22 @@ impl BuildPreContext {
         }
     }
 
-    /// After discovery: which question comes next. Branch choices are read
-    /// only when the branch picker will show them.
     pub fn after_discovery(&mut self) -> Step<BuildPreState> {
         if self
             .parameter_definitions
             .as_ref()
-            .is_some_and(|definitions| !definitions.is_empty())
+            .is_some_and(|d| !d.is_empty())
         {
             let has_values = !self.branch.trim().is_empty() || !self.custom_params.is_empty();
             if has_values || self.parameter_mode == Some(ParameterMode::Discovered) {
                 self.parameter_mode = Some(ParameterMode::Discovered);
                 return Step::Go(BuildPreState::ConfigureDiscovered);
             }
-            if self.default_branch {
-                return Step::Done(Terminal::Complete);
-            }
-            return Step::Go(BuildPreState::DiscoveredMode);
+            return if self.default_branch {
+                Step::Done(Terminal::Complete)
+            } else {
+                Step::Go(BuildPreState::DiscoveredMode)
+            };
         }
 
         self.branch = self.branch.trim().to_string();
@@ -274,7 +277,6 @@ impl BuildPreContext {
             .to_string()
     }
 
-    /// A branch from the picker or the text prompt; blank asks again.
     pub fn submit_branch(&mut self, value: &str) -> Step<BuildPreState> {
         let branch = value.trim();
         if branch.is_empty() {
@@ -292,8 +294,8 @@ impl BuildPreContext {
 
     pub fn submit_custom_param_key(&mut self, value: &str) -> Step<BuildPreState> {
         let key = value.trim();
-        let retry = |message: String, hint: String| {
-            print_error(&message);
+        let retry = |msg: String, hint: String| {
+            print_error(&msg);
             print_hint(&hint);
             Step::Go(BuildPreState::CustomKey)
         };
@@ -323,7 +325,7 @@ impl BuildPreContext {
         let Some(key) = self
             .pending_custom_param_key
             .take()
-            .filter(|key| !key.trim().is_empty())
+            .filter(|k| !k.trim().is_empty())
         else {
             return Step::Go(BuildPreState::CustomKey);
         };
@@ -332,7 +334,6 @@ impl BuildPreContext {
         Step::Go(BuildPreState::CustomMore)
     }
 
-    /// Esc from the parameter name.
     pub fn cancel_custom_param_entry(&mut self) -> Step<BuildPreState> {
         self.pending_custom_param_key = None;
         if self.parameter_mode == Some(ParameterMode::Custom) && self.custom_params.is_empty() {
@@ -341,17 +342,17 @@ impl BuildPreContext {
             return Step::Go(BuildPreState::BranchMode);
         }
         if !self.custom_params.is_empty() {
-            return Step::Go(BuildPreState::CustomMore);
+            Step::Go(BuildPreState::CustomMore)
+        } else {
+            Step::Done(Terminal::Complete)
         }
-        Step::Done(Terminal::Complete)
     }
 
-    /// Esc from the "Custom parameter options" menu reopens the last value.
     pub fn revisit_last_custom_param(&mut self) -> Step<BuildPreState> {
         match self
             .last_added_custom_param_key
             .clone()
-            .filter(|key| !key.trim().is_empty())
+            .filter(|k| !k.trim().is_empty())
         {
             Some(key) => {
                 self.pending_custom_param_key = Some(key);
@@ -362,20 +363,17 @@ impl BuildPreContext {
     }
 
     pub fn configured(&mut self, configured: Option<ConfiguredParameters>) -> Step<BuildPreState> {
-        let Some(configured) = configured else {
+        let Some(c) = configured else {
             return Step::Done(Terminal::ExitCommand);
         };
-        self.branch = configured.branch;
-        self.custom_params = configured.custom_params;
-        self.sensitive_parameter_names = configured.sensitive_names;
+        self.branch = c.branch;
+        self.custom_params = c.custom_params;
+        self.sensitive_parameter_names = c.sensitive_names;
         self.default_branch = false;
         Step::Done(Terminal::Complete)
     }
 }
 
-/// Runs the flow from `start` (`Entry`, or `PrepareBranch` when the job is
-/// already known). `discover` reads the job's parameter definitions and
-/// `configure` asks for their values (`None`: cancelled).
 pub async fn run_build_pre_flow(
     context: &mut BuildPreContext,
     start: BuildPreState,
@@ -399,10 +397,8 @@ pub async fn run_build_pre_flow(
                 if !context.parameter_discovery_attempted && !job_url.is_empty() {
                     context.parameter_discovery_attempted = true;
                     context.parameter_definitions = match discover(&job_url).await {
-                        Ok(definitions) => Some(definitions),
-                        Err(error) if error.code == ErrorCode::JenkinsAuthError => {
-                            return Err(error);
-                        }
+                        Ok(defs) => Some(defs),
+                        Err(e) if e.code == ErrorCode::JenkinsAuthError => return Err(e),
                         Err(_) => {
                             print_hint(
                                 "Could not discover job parameters; continuing with manual parameter entry.",
@@ -420,12 +416,12 @@ pub async fn run_build_pre_flow(
                     (BUILD_WITHOUT_PARAMS_VALUE, "Run with default parameters"),
                 ],
             )? {
-                Some(value) => context.select_discovered_mode(&value),
+                Some(v) => context.select_discovered_mode(&v),
                 None => context.leave_build_mode(),
             },
             ConfigureDiscovered => {
-                let definitions = context.parameter_definitions.clone().unwrap_or_default();
-                let configured = configure(&definitions, context).await?;
+                let defs = context.parameter_definitions.clone().unwrap_or_default();
+                let configured = configure(&defs, context).await?;
                 context.configured(configured)
             }
             BranchMode => match select(
@@ -436,7 +432,7 @@ pub async fn run_build_pre_flow(
                     (BUILD_WITHOUT_PARAMS_VALUE, "Run with default parameters"),
                 ],
             )? {
-                Some(value) => context.select_build_mode(&value),
+                Some(v) => context.select_build_mode(&v),
                 None => context.leave_build_mode(),
             },
             BranchSelect => {
@@ -451,13 +447,12 @@ pub async fn run_build_pre_flow(
                     Some("e.g. main"),
                 )? {
                     None => Step::Go(BranchMode),
-                    Some(value)
-                        if value == BRANCH_REMOVE_VALUE
-                            && !context.removable_branches.is_empty() =>
+                    Some(v)
+                        if v == BRANCH_REMOVE_VALUE && !context.removable_branches.is_empty() =>
                     {
                         Step::Go(BranchRemove)
                     }
-                    Some(value) => match context.submit_branch(&value) {
+                    Some(v) => match context.submit_branch(&v) {
                         Step::Go(BranchEntry) => Step::Go(BranchSelect),
                         step => step,
                     },
@@ -467,22 +462,19 @@ pub async fn run_build_pre_flow(
                 let options: Vec<PromptOption> = context
                     .removable_branches
                     .iter()
-                    .map(|branch| PromptOption::new(branch, branch))
+                    .map(|b| PromptOption::new(b, b))
                     .collect();
-                match prompts::select("Remove cached branch", &options, None)? {
-                    None => Step::Go(BranchSelect),
-                    Some(branch) => {
-                        remove_branch_choice(context, branch.trim()).await?;
-                        Step::Go(BranchSelect)
-                    }
+                if let Some(branch) = prompts::select("Remove cached branch", &options, None)? {
+                    remove_branch_choice(context, branch.trim()).await?;
                 }
+                Step::Go(BranchSelect)
             }
             BranchEntry => match prompts::text(Text {
                 message: "Branch name",
                 placeholder: Some("e.g. main"),
                 ..Text::default()
             })? {
-                Some(value) => context.submit_branch(&value),
+                Some(v) => context.submit_branch(&v),
                 None => Step::Go(BranchMode),
             },
             CustomConfirm => match prompts::confirm("Add custom parameters?", false)? {
@@ -494,7 +486,7 @@ pub async fn run_build_pre_flow(
                 placeholder: Some("e.g. DEPLOY_ENV"),
                 ..Text::default()
             })? {
-                Some(value) => context.submit_custom_param_key(&value),
+                Some(v) => context.submit_custom_param_key(&v),
                 None => context.cancel_custom_param_entry(),
             },
             CustomValue => {
@@ -510,7 +502,7 @@ pub async fn run_build_pre_flow(
                     default: current.as_deref(),
                     ..Text::default()
                 })? {
-                    Some(value) => context.submit_custom_param_value(&value),
+                    Some(v) => context.submit_custom_param_value(&v),
                     None => Step::Go(CustomKey),
                 }
             }
@@ -540,27 +532,23 @@ pub async fn run_build_pre_flow(
 fn select(message: &str, options: &[(&str, &str)]) -> Result<Option<String>, CliError> {
     let options: Vec<PromptOption> = options
         .iter()
-        .map(|(value, label)| PromptOption::new(*value, *label))
+        .map(|(v, l)| PromptOption::new(*v, *l))
         .collect();
     prompts::select(message, &options, None)
 }
 
 async fn remove_branch_choice(context: &mut BuildPreContext, branch: &str) -> Result<(), CliError> {
     let job_url = context.job_url();
-    if job_url.is_empty() || branch.is_empty() {
-        return Ok(());
-    }
-    if remove_cached_branch(&context.cache_dir, &context.jenkins_url, &job_url, branch).await? {
-        context.removable_branches = remove_branch(&context.removable_branches, branch);
-        if !context
-            .git_branch
-            .as_deref()
-            .is_some_and(|current| current.to_lowercase() == branch.to_lowercase())
-        {
-            context.branch_choices = remove_branch(&context.branch_choices, branch);
-        }
-    }
-    Ok(())
+    remove_branch_from_cache(
+        &context.cache_dir,
+        &context.jenkins_url,
+        &job_url,
+        branch,
+        context.git_branch.as_deref(),
+        &mut context.branch_choices,
+        &mut context.removable_branches,
+    )
+    .await
 }
 
 #[cfg(test)]

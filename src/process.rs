@@ -2,32 +2,43 @@
 //! arguments, detached so it outlives the command that started it and never
 //! holds its terminal) and the browser launcher.
 
+use std::io::Write;
 use std::process::{Command, Stdio};
 
 /// Starts `<this binary> <args>` in the background and returns at once.
-/// Errors only if the process could not be started.
 pub fn spawn_detached(args: &[&str]) -> std::io::Result<()> {
+    spawn_detached_with_stdin(args, None)
+}
+
+/// Starts `<this binary> <args>` detached, optionally piping `stdin_data` to its stdin.
+pub fn spawn_detached_with_stdin(args: &[&str], stdin_data: Option<&str>) -> std::io::Result<()> {
     let mut command = Command::new(std::env::current_exe()?);
     command
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if stdin_data.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // Its own process group, so Ctrl-C in the terminal doesn't kill it.
         command.process_group(0);
     }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+        command.creation_flags(0x0000_0008 | 0x0800_0000); // DETACHED_PROCESS | CREATE_NO_WINDOW
     }
-    // Dropping the handle neither waits for nor kills the child.
-    command.spawn().map(drop)
+    let mut child = command.spawn()?;
+    if let Some(payload) = stdin_data
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        stdin.write_all(payload.as_bytes())?;
+    }
+    Ok(())
 }
 
 /// Opens `url` in the default browser; false when the launcher could not

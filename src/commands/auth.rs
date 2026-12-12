@@ -3,12 +3,12 @@
 use serde::Serialize;
 
 use crate::auth::diagnostics::{
-    AuthDiagnostics, AuthOptions, CredentialResolution, ProbeKind, UnexpectedReason,
-    diagnose_authentication, resolve_auth_credentials,
+    AuthDiagnostics, CredentialResolution, ProbeKind, UnexpectedReason, diagnose_authentication,
+    resolve_auth_credentials,
 };
 use crate::auth::keychain::{Keychain, account_for};
 use crate::auth::profiles::{ProfileStore, unknown_profile_error};
-use crate::cli::args::{GlobalArgs, flag};
+use crate::cli::args::GlobalArgs;
 use crate::cli::commands::{AuthCommand, LoginArgs};
 use crate::config::file::{
     DEFAULT_PROFILE_NAME, JenkinsConfig, KEYCHAIN_TOKEN_SENTINEL, ProfileConfig, TokenStorage,
@@ -30,67 +30,51 @@ pub async fn run(
     global: &GlobalArgs,
     command: &AuthCommand,
 ) -> Result<(), CliError> {
-    // `--quiet` implies `--non-interactive`, as in 1.x.
     let non_interactive = global.non_interactive || global.quiet;
-    let options = AuthOptions {
-        profile: global.profile.clone(),
-        url: global.url.clone(),
-        user: global.user.clone(),
-        api_token: global
-            .token
-            .as_ref()
-            .map(|token| token.expose().to_string()),
-    };
     let store = ProfileStore {
         paths: ctx.paths.clone(),
         keychain: Keychain::from_env(&ctx.env),
     };
     match command {
         AuthCommand::Login(args) => login(ctx, args, non_interactive),
-        AuthCommand::Status(_) => status(ctx, &options, global.json).await,
+        AuthCommand::Status(_) => status(ctx, global).await,
         AuthCommand::List(_) => list(&store, global.json),
         AuthCommand::Use(args) => {
             let (name, changed) = store.select(&args.name)?;
-            if changed {
-                print_line(&format!("OK: Default profile set to \"{name}\"."));
+            print_line(&if changed {
+                format!("OK: Default profile set to \"{name}\".")
             } else {
-                print_line(&format!("OK: Profile \"{name}\" is already the default."));
-            }
+                format!("OK: Profile \"{name}\" is already the default.")
+            });
             Ok(())
         }
-        AuthCommand::Current(_) => current(ctx, &options, global.json),
+        AuthCommand::Current(_) => current(ctx, global),
         AuthCommand::Rename(args) => {
-            let result = store.rename(&args.old, &args.new)?;
-            if !result.changed {
-                print_line(&format!(
-                    "OK: Profile \"{}\" already has that name.",
-                    result.to
-                ));
+            let r = store.rename(&args.old, &args.new)?;
+            if !r.changed {
+                print_line(&format!("OK: Profile \"{}\" already has that name.", r.to));
                 return Ok(());
             }
             print_line(&format!(
                 "OK: Renamed profile \"{}\" to \"{}\".",
-                result.from, result.to
+                r.from, r.to
             ));
-            if result.is_default {
-                print_line(&format!("OK: Default profile is \"{}\".", result.to));
+            if r.is_default {
+                print_line(&format!("OK: Default profile is \"{}\".", r.to));
             }
             Ok(())
         }
-        AuthCommand::Logout(args) => logout(
-            &store,
-            global.profile.as_deref(),
-            flag(args.all, args.no_all) == Some(true),
-            non_interactive,
-        ),
+        AuthCommand::Logout(args) => {
+            logout(&store, global.profile.as_deref(), args.all, non_interactive)
+        }
     }
 }
 
 // --- status -----------------------------------------------------------------
 
-async fn status(ctx: &Context, options: &AuthOptions, json: bool) -> Result<(), CliError> {
-    let result = diagnose_authentication(options, ctx).await;
-    if json {
+async fn status(ctx: &Context, global: &GlobalArgs) -> Result<(), CliError> {
+    let result = diagnose_authentication(global, ctx).await;
+    if global.json {
         if !result.success {
             return Err(auth_failure(&result));
         }
@@ -110,50 +94,6 @@ fn labelled(label: &str, value: &str) -> String {
     format!("{label:<18}{value}")
 }
 
-fn format_auth_report(result: &AuthDiagnostics) -> String {
-    let credentials = &result.credentials;
-    let probe = result.probe.as_ref();
-    let mut fields = vec![
-        labelled("Profile:", non_empty_or_unknown(&credentials.profile_label)),
-        labelled("Controller:", unknown(credentials.controller.as_deref())),
-        labelled("Username:", unknown(credentials.username.as_deref())),
-        labelled(
-            "Token storage:",
-            unknown(credentials.token_storage.as_deref()),
-        ),
-        labelled("Token present:", yes_no(credentials.token_present)),
-        labelled(
-            "Authenticated:",
-            match probe.map(|probe| probe.kind) {
-                Some(ProbeKind::Authenticated) => "Yes",
-                Some(ProbeKind::Anonymous | ProbeKind::Unauthorized) => "No",
-                _ => "Unknown",
-            },
-        ),
-        labelled(
-            "Jenkins user:",
-            unknown(probe.and_then(|probe| probe.jenkins_user.as_deref())),
-        ),
-        labelled(
-            "Jenkins version:",
-            unknown(probe.and_then(|probe| probe.jenkins_version.as_deref())),
-        ),
-        labelled("Config file:", &result.config_file),
-    ];
-    if let Some(location) = probe.and_then(|probe| probe.redirect_location.as_deref()) {
-        fields.push(labelled("Redirect:", location));
-    }
-    fields.join("\n")
-}
-
-fn unknown(value: Option<&str>) -> &str {
-    value.unwrap_or("Unknown")
-}
-
-fn non_empty_or_unknown(value: &str) -> &str {
-    if value.is_empty() { "Unknown" } else { value }
-}
-
 fn yes_no(value: Option<bool>) -> &'static str {
     match value {
         Some(true) => "Yes",
@@ -162,146 +102,187 @@ fn yes_no(value: Option<bool>) -> &'static str {
     }
 }
 
-fn auth_failure(result: &AuthDiagnostics) -> CliError {
-    let credentials = &result.credentials;
+fn credential_lines(c: &CredentialResolution, token_presence: &str) -> [String; 5] {
+    let label = if c.profile_label.is_empty() {
+        "Unknown"
+    } else {
+        &c.profile_label
+    };
+    [
+        labelled("Profile:", label),
+        labelled("Controller:", c.controller.as_deref().unwrap_or("Unknown")),
+        labelled("Username:", c.username.as_deref().unwrap_or("Unknown")),
+        labelled(
+            "Token storage:",
+            c.token_storage.as_deref().unwrap_or("Unknown"),
+        ),
+        labelled("Token present:", token_presence),
+    ]
+}
+
+fn format_auth_report(result: &AuthDiagnostics) -> String {
     let probe = result.probe.as_ref();
-    if let Some(problem) = &credentials.problem {
-        return problem.to_error();
+    let mut fields = credential_lines(
+        &result.credentials,
+        yes_no(result.credentials.token_present),
+    )
+    .to_vec();
+    fields.extend([
+        labelled(
+            "Authenticated:",
+            match probe.map(|p| p.kind) {
+                Some(ProbeKind::Authenticated) => "Yes",
+                Some(ProbeKind::Anonymous | ProbeKind::Unauthorized) => "No",
+                _ => "Unknown",
+            },
+        ),
+        labelled(
+            "Jenkins user:",
+            probe
+                .and_then(|p| p.jenkins_user.as_deref())
+                .unwrap_or("Unknown"),
+        ),
+        labelled(
+            "Jenkins version:",
+            probe
+                .and_then(|p| p.jenkins_version.as_deref())
+                .unwrap_or("Unknown"),
+        ),
+        labelled("Config file:", &result.config_file),
+    ]);
+    if let Some(loc) = probe.and_then(|p| p.redirect_location.as_deref()) {
+        fields.push(labelled("Redirect:", loc));
     }
-    let probe_hints = probe_context_hints(result);
-    if credentials.keychain_read_error {
+    fields.join("\n")
+}
+
+fn auth_failure(result: &AuthDiagnostics) -> CliError {
+    let c = &result.credentials;
+    if let Some(problem) = &c.problem {
+        return problem.clone();
+    }
+    let probe_hint = result.probe.as_ref().and_then(|p| match p.kind {
+        ProbeKind::Anonymous => {
+            Some("The controller responded but treated the probe as anonymous.".to_string())
+        }
+        ProbeKind::Redirect => Some(match &p.redirect_location {
+            Some(loc) => format!("The controller redirected the probe to {loc}."),
+            None => "The controller redirected the anonymous probe.".to_string(),
+        }),
+        ProbeKind::Timeout | ProbeKind::NetworkError => {
+            Some("The controller could not be reached during the anonymous probe.".to_string())
+        }
+        _ => None,
+    });
+    if c.keychain_read_error {
         let mut hints = vec![
             "Unlock the login keychain / keyring and try again.".to_string(),
             format!(
                 "Run `jenkins-cli auth login --profile {}` to store the token again.",
-                credentials.profile_label
+                c.profile_label
             ),
         ];
-        hints.extend(probe_hints);
+        hints.extend(probe_hint);
         return CliError::new(
             ErrorCode::JenkinsAuthError,
             "The Jenkins API token secure store is inaccessible.",
             hints,
         );
     }
-    if credentials.token_present == Some(false) {
-        let mut hints = vec![if credentials.profile_label == "Environment" {
+    if c.token_present == Some(false) {
+        let mut hints = vec![if c.profile_label == "Environment" {
             "Set JENKINS_API_TOKEN or run `jenkins-cli auth login`.".to_string()
         } else {
             format!(
                 "Run `jenkins-cli auth login --profile {}` to store a token.",
-                credentials.profile_label
+                c.profile_label
             )
         }];
-        hints.extend(probe_hints);
+        hints.extend(probe_hint);
         return CliError::new(
             ErrorCode::CredentialsMissing,
             "No Jenkins API token was found.",
             hints,
         );
     }
+
     let relogin = "Check the username and API token, then run `jenkins-cli auth login` again.";
-    let check_controller = "Check the Jenkins controller, reverse proxy, and SSO configuration.";
-    let failure = |code: ErrorCode, message: String, hint: &str| {
-        CliError::new(code, message, vec![hint.to_string()])
-    };
-    let Some(probe) = probe else {
-        return failure(
+    let check_ctrl = "Check the Jenkins controller, reverse proxy, and SSO configuration.";
+    let unconfirmed = || {
+        CliError::new(
             ErrorCode::JenkinsAuthError,
-            "Authentication could not be confirmed.".to_string(),
+            "Authentication could not be confirmed.",
             "Check the Jenkins controller and run the command again.",
-        );
+        )
+    };
+    let Some(probe) = &result.probe else {
+        return unconfirmed();
     };
     match probe.kind {
-        ProbeKind::Unauthorized => failure(
+        ProbeKind::Unauthorized => CliError::new(
             ErrorCode::JenkinsAuthError,
-            "Jenkins rejected the supplied credentials (HTTP 401).".to_string(),
+            "Jenkins rejected the supplied credentials (HTTP 401).",
             relogin,
         ),
         ProbeKind::Forbidden => CliError::new(
             ErrorCode::JenkinsAuthError,
             "Jenkins denied access to the identity endpoint (HTTP 403), so authentication could not be confirmed.",
-            vec![
-                "Check whether this Jenkins user may access /whoAmI/api/json.".to_string(),
-                "A 403 does not prove that the API token is invalid.".to_string(),
+            [
+                "Check whether this Jenkins user may access /whoAmI/api/json.",
+                "A 403 does not prove that the API token is invalid.",
             ],
         ),
-        ProbeKind::Redirect => failure(
+        ProbeKind::Redirect => CliError::new(
             ErrorCode::JenkinsLoginRedirect,
-            "The Jenkins API request was redirected by SSO or a reverse proxy.".to_string(),
-            &match &probe.redirect_location {
-                Some(location) => format!("Check the proxy or SSO route at {location}."),
+            "The Jenkins API request was redirected by SSO or a reverse proxy.",
+            match &probe.redirect_location {
+                Some(loc) => format!("Check the proxy or SSO route at {loc}."),
                 None => "Check the Jenkins reverse-proxy or SSO configuration.".to_string(),
             },
         ),
-        ProbeKind::Anonymous => failure(
+        ProbeKind::Anonymous => CliError::new(
             ErrorCode::JenkinsAuthError,
-            "Jenkins treated the request as anonymous.".to_string(),
+            "Jenkins treated the request as anonymous.",
             relogin,
         ),
-        ProbeKind::Timeout => failure(
+        ProbeKind::Timeout => CliError::new(
             ErrorCode::JenkinsTimeout,
-            "The Jenkins controller could not be reached before the request timed out."
-                .to_string(),
+            "The Jenkins controller could not be reached before the request timed out.",
             "Check the controller URL, network, VPN, proxy, and firewall, then try again.",
         ),
-        ProbeKind::NetworkError => failure(
+        ProbeKind::NetworkError => CliError::new(
             ErrorCode::JenkinsUnreachable,
-            "The Jenkins controller could not be reached because of a network, DNS, TLS, or connection error.".to_string(),
+            "The Jenkins controller could not be reached because of a network, DNS, TLS, or connection error.",
             "Check the controller URL, network, VPN, TLS trust, proxy, and firewall, then try again.",
         ),
-        ProbeKind::UnexpectedResponse => match probe.unexpected_reason {
-            Some(UnexpectedReason::Html) => failure(
-                ErrorCode::JenkinsInvalidResponse,
-                "The identity endpoint returned HTML instead of Jenkins JSON.".to_string(),
-                "Check whether a proxy or SSO login page intercepted the request.",
-            ),
-            Some(UnexpectedReason::MalformedJson) => failure(
-                ErrorCode::JenkinsInvalidResponse,
-                "The identity endpoint returned malformed JSON.".to_string(),
-                check_controller,
-            ),
-            Some(UnexpectedReason::HttpStatus) => failure(
-                ErrorCode::JenkinsInvalidResponse,
-                format!(
-                    "The identity endpoint returned unexpected HTTP {}.",
-                    probe
-                        .http_status
-                        .map_or("status".to_string(), |status| status.to_string())
+        ProbeKind::UnexpectedResponse => {
+            let (msg, hint) = match probe.unexpected_reason {
+                Some(UnexpectedReason::Html) => (
+                    "The identity endpoint returned HTML instead of Jenkins JSON.".to_string(),
+                    "Check whether a proxy or SSO login page intercepted the request.",
                 ),
-                check_controller,
-            ),
-            _ => failure(
-                ErrorCode::JenkinsInvalidResponse,
-                "The identity endpoint returned an incomplete or contradictory identity."
-                    .to_string(),
-                check_controller,
-            ),
-        },
-        ProbeKind::Authenticated => failure(
-            ErrorCode::JenkinsAuthError,
-            "Authentication could not be confirmed.".to_string(),
-            "Check the Jenkins controller and run the command again.",
-        ),
-    }
-}
-
-fn probe_context_hints(result: &AuthDiagnostics) -> Vec<String> {
-    let Some(probe) = &result.probe else {
-        return vec![];
-    };
-    match probe.kind {
-        ProbeKind::Anonymous => {
-            vec!["The controller responded but treated the probe as anonymous.".to_string()]
+                Some(UnexpectedReason::MalformedJson) => (
+                    "The identity endpoint returned malformed JSON.".to_string(),
+                    check_ctrl,
+                ),
+                Some(UnexpectedReason::HttpStatus) => (
+                    format!(
+                        "The identity endpoint returned unexpected HTTP {}.",
+                        probe
+                            .http_status
+                            .map_or("status".to_string(), |s| s.to_string())
+                    ),
+                    check_ctrl,
+                ),
+                _ => (
+                    "The identity endpoint returned an incomplete or contradictory identity."
+                        .to_string(),
+                    check_ctrl,
+                ),
+            };
+            CliError::new(ErrorCode::JenkinsInvalidResponse, msg, hint)
         }
-        ProbeKind::Redirect => vec![match &probe.redirect_location {
-            Some(location) => format!("The controller redirected the probe to {location}."),
-            None => "The controller redirected the anonymous probe.".to_string(),
-        }],
-        ProbeKind::Timeout | ProbeKind::NetworkError => {
-            vec!["The controller could not be reached during the anonymous probe.".to_string()]
-        }
-        _ => vec![],
+        ProbeKind::Authenticated => unconfirmed(),
     }
 }
 
@@ -329,15 +310,15 @@ fn list(store: &ProfileStore, json: bool) -> Result<(), CliError> {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct JsonAuthCurrent {
-    source: String,
-    profile: String,
+struct JsonAuthCurrent<'a> {
+    source: &'a str,
+    profile: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    controller: Option<String>,
+    controller: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    username: Option<String>,
+    username: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    token_storage: Option<String>,
+    token_storage: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     token_present: Option<bool>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -346,64 +327,50 @@ struct JsonAuthCurrent {
 
 /// Which credentials a run would use, resolved locally: never a network
 /// request, never the token. `auth status` is the network-backed check.
-fn current(ctx: &Context, options: &AuthOptions, json: bool) -> Result<(), CliError> {
-    let credentials = resolve_auth_credentials(options, ctx);
-    if let Some(problem) = &credentials.problem {
-        return Err(problem.to_error());
+fn current(ctx: &Context, global: &GlobalArgs) -> Result<(), CliError> {
+    let c = resolve_auth_credentials(global, ctx);
+    if let Some(problem) = c.problem {
+        return Err(problem);
     }
-    let source = credential_source(options, &credentials);
-    if json {
+    let source = if global.url.is_some() || global.user.is_some() || global.token.is_some() {
+        "Command-line credentials"
+    } else if global.profile.is_some() {
+        "Explicit profile (--profile)"
+    } else if c.token_storage.as_deref() == Some("Environment variables") {
+        "Environment variables"
+    } else {
+        "Default profile"
+    };
+    if global.json {
         emit_json_success(
             "auth current",
             &JsonAuthCurrent {
                 source,
-                profile: credentials.profile_label.clone(),
-                controller: credentials.controller.clone(),
-                username: credentials.username.clone(),
-                token_storage: credentials.token_storage.clone(),
-                token_present: credentials.token_present,
-                keychain_read_error: credentials.keychain_read_error,
+                profile: &c.profile_label,
+                controller: c.controller.as_deref(),
+                username: c.username.as_deref(),
+                token_storage: c.token_storage.as_deref(),
+                token_present: c.token_present,
+                keychain_read_error: c.keychain_read_error,
             },
         );
         return Ok(());
     }
-    let token_presence = if credentials.keychain_read_error {
+    print_line(&labelled("Source:", source));
+    let presence = if c.keychain_read_error {
         "Unavailable"
     } else {
-        yes_no(credentials.token_present)
+        yes_no(c.token_present)
     };
-    for line in [
-        labelled("Source:", &source),
-        labelled("Profile:", non_empty_or_unknown(&credentials.profile_label)),
-        labelled("Controller:", unknown(credentials.controller.as_deref())),
-        labelled("Username:", unknown(credentials.username.as_deref())),
-        labelled(
-            "Token storage:",
-            unknown(credentials.token_storage.as_deref()),
-        ),
-        labelled("Token present:", token_presence),
-    ] {
+    for line in credential_lines(&c, presence) {
         print_line(&line);
     }
-    if credentials.keychain_read_error {
+    if c.keychain_read_error {
         print_hint(
             "The OS secure store could not be read. Unlock your login keychain / keyring, or run `jenkins-cli auth status` for a full check.",
         );
     }
     Ok(())
-}
-
-fn credential_source(options: &AuthOptions, credentials: &CredentialResolution) -> String {
-    if options.url.is_some() || options.user.is_some() || options.api_token.is_some() {
-        "Command-line credentials"
-    } else if options.profile.is_some() {
-        "Explicit profile (--profile)"
-    } else if credentials.token_storage.as_deref() == Some("Environment variables") {
-        "Environment variables"
-    } else {
-        "Default profile"
-    }
-    .to_string()
 }
 
 // --- logout -------------------------------------------------------------------
@@ -417,11 +384,11 @@ fn logout(
     if all && profile.is_some() {
         return Err(CliError::usage(
             "--all and --profile are mutually exclusive.",
-            vec!["Pass --all to remove every profile, or --profile <name> for one.".to_string()],
+            "Pass --all to remove every profile, or --profile <name> for one.",
         ));
     }
+    let listed = store.list()?;
     if all {
-        let listed = store.list()?;
         if listed.profiles.is_empty() {
             print_line("OK: No profiles configured.");
             return Ok(());
@@ -442,31 +409,28 @@ fn logout(
         return Ok(());
     }
 
-    let listed = store.list()?;
     let target = match profile {
         Some(raw) => {
             let target = normalize_profile_name(raw);
             if target.is_empty() {
                 return Err(CliError::usage(
                     "Profile name is required.",
-                    vec!["Run `jenkins-cli auth logout --profile <name>`.".to_string()],
+                    "Run `jenkins-cli auth logout --profile <name>`.",
                 ));
             }
-            if !listed.profiles.iter().any(|row| row.name == target) {
-                let names: Vec<String> =
-                    listed.profiles.iter().map(|row| row.name.clone()).collect();
+            if !listed.profiles.iter().any(|r| r.name == target) {
+                let names: Vec<String> = listed.profiles.iter().map(|r| r.name.clone()).collect();
                 return Err(unknown_profile_error(&target, &names));
             }
             target
         }
-        None => listed.default_profile.clone().ok_or_else(|| {
+        None => listed.default_profile.ok_or_else(|| {
             CliError::new(
                 ErrorCode::ProfileNotFound,
                 "No active profile to log out.",
-                vec![
-                    "Run `jenkins-cli auth logout --profile <name>` to target a profile."
-                        .to_string(),
-                    "Run `jenkins-cli auth list` to see configured profiles.".to_string(),
+                [
+                    "Run `jenkins-cli auth logout --profile <name>` to target a profile.",
+                    "Run `jenkins-cli auth list` to see configured profiles.",
                 ],
             )
         })?,
@@ -484,8 +448,6 @@ fn logout(
     Ok(())
 }
 
-/// Logout asks before deleting unless `--non-interactive`; anything but Yes
-/// aborts.
 fn confirm_or_abort(non_interactive: bool, message: &str) -> Result<(), CliError> {
     if non_interactive || prompts::confirm(message, false)? == Some(true) {
         Ok(())
@@ -504,14 +466,12 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
         None => {
             let fallback = existing_config
                 .as_ref()
-                .and_then(|config| config.default_profile.clone())
+                .and_then(|c| c.default_profile.clone())
                 .unwrap_or_else(|| DEFAULT_PROFILE_NAME.to_string());
             if non_interactive {
                 fallback
             } else {
-                // Normalized before the lookup the way the save normalizes it
-                // (`js_trim`, so U+FEFF goes too); a miss would overwrite the
-                // stored profile.
+                // Normalized with `js_trim` so U+FEFF matches the saved lookup key.
                 normalize_profile_name(&prompt_text(Text {
                     message: "Profile name",
                     placeholder: Some(&fallback),
@@ -523,14 +483,12 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
     };
     let existing_profile = existing_config
         .as_ref()
-        .and_then(|config| config.profiles.get(&profile_name))
+        .and_then(|c| c.profiles.get(&profile_name))
         .cloned();
     let keychain = Keychain::from_env(&ctx.env);
-    let protected = flag(args.protected, args.no_protected);
 
-    // Changing an existing profile's protection is config-only: no
-    // credential write, no keychain access.
-    if let (Some(protected), Some(_)) = (protected, &existing_profile) {
+    // Changing an existing profile's protection is config-only: no keychain access.
+    if let (Some(protected), Some(_)) = (args.protected, &existing_profile) {
         let store = ProfileStore {
             paths: ctx.paths.clone(),
             keychain,
@@ -545,38 +503,24 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
         return Ok(());
     }
 
-    let missing = |flag: &str| {
-        CliError::usage(
-            format!("Missing required --{flag}."),
-            vec![
-                "Run `jenkins-cli auth login --url <url> --user <user> --token <token>`."
-                    .to_string(),
-            ],
-        )
-    };
-    // A blank answer keeps the stored value, so the prompts accept one only
-    // when there is something to keep.
     let existing_url = existing_profile
         .as_ref()
-        .and_then(|profile| normalize_optional_string(Some(&profile.jenkins_url)));
-    let url = match normalize_optional_string(args.url.as_deref()) {
-        Some(url) => url,
-        None if non_interactive => existing_url.clone().ok_or_else(|| missing("url"))?,
-        None => {
+        .and_then(|p| normalize_optional_string(Some(&p.jenkins_url)));
+    let url = resolve_login_field(
+        args.url.as_deref(),
+        existing_url.as_deref(),
+        "url",
+        non_interactive,
+        || {
             let keep = existing_url.clone();
-            let answer = prompt_text(Text {
+            prompt_text(Text {
                 message: "Jenkins URL",
                 placeholder: Some("https://jenkins.example.com"),
                 default: existing_url.as_deref(),
-                validate: Some(Box::new(move |value: &str| {
-                    validate_login_url(value, keep.as_deref())
-                })),
-            })?;
-            normalize_optional_string(Some(&answer))
-                .or_else(|| existing_url.clone())
-                .unwrap_or_default()
-        }
-    };
+                validate: Some(Box::new(move |v| validate_login_url(v, keep.as_deref()))),
+            })
+        },
+    )?;
     // Checked before the remaining prompts so a bad URL is reported at once.
     let normalized_url = normalize_url(&url)?;
     offer_to_open(
@@ -586,24 +530,24 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
             "Open {normalized_url} in your browser? (useful for finding your Jenkins username)"
         ),
     )?;
+
     let existing_user = existing_profile
         .as_ref()
-        .and_then(|profile| normalize_optional_string(Some(&profile.jenkins_user)));
-    let user = match normalize_optional_string(args.user.as_deref()) {
-        Some(user) => user,
-        None if non_interactive => existing_user.clone().ok_or_else(|| missing("user"))?,
-        None => {
-            let answer = prompt_text(Text {
+        .and_then(|p| normalize_optional_string(Some(&p.jenkins_user)));
+    let user = resolve_login_field(
+        args.user.as_deref(),
+        existing_user.as_deref(),
+        "user",
+        non_interactive,
+        || {
+            prompt_text(Text {
                 message: "Jenkins username",
                 placeholder: Some("e.g. your-username"),
                 default: existing_user.as_deref(),
                 validate: Some(required(existing_user.clone())),
-            })?;
-            normalize_optional_string(Some(&answer))
-                .or_else(|| existing_user.clone())
-                .unwrap_or_default()
-        }
-    };
+            })
+        },
+    )?;
     let security_url = format!(
         "{normalized_url}/user/{}/security/",
         encode_uri_component(js_trim(&user))
@@ -613,28 +557,29 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
         &security_url,
         &format!("Open {security_url} in your browser? (useful for creating an API token)"),
     )?;
+
     let existing_token = existing_profile
         .as_ref()
-        .and_then(|profile| normalize_optional_string(Some(profile.jenkins_api_token.expose())));
-    let api_token = match normalize_optional_string(args.token.as_ref().map(Secret::expose)) {
-        Some(token) => token,
-        None if non_interactive => existing_token.clone().ok_or_else(|| missing("token"))?,
-        None => {
-            let message = if existing_token.is_some() {
+        .and_then(|p| normalize_optional_string(Some(p.jenkins_api_token.expose())));
+    let api_token = resolve_login_field(
+        args.token.as_ref().map(Secret::expose),
+        existing_token.as_deref(),
+        "token",
+        non_interactive,
+        || {
+            let msg = if existing_token.is_some() {
                 "Jenkins API token (leave blank to keep current token)"
             } else {
                 "Jenkins API token"
             };
-            let answer = prompts::password(message, Some(required(existing_token.clone())))?
-                .ok_or_else(operation_cancelled)?;
-            normalize_optional_string(Some(&answer))
-                .or_else(|| existing_token.clone())
-                .unwrap_or_default()
-        }
-    };
+            prompts::password(msg, Some(required(existing_token.clone())))?
+                .ok_or_else(operation_cancelled)
+        },
+    )?;
+
     let profile_branch_param = existing_profile
         .as_ref()
-        .and_then(|profile| profile.branch_param.as_deref());
+        .and_then(|p| p.branch_param.as_deref());
     let branch_param = match normalize_optional_string(args.branch_param.as_deref()) {
         Some(param) => param,
         None => {
@@ -653,31 +598,31 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
             }
         }
     };
-    let profile_count = existing_config
+    let make_default = if existing_config
         .as_ref()
-        .map_or(0, |config| config.profiles.len());
-    let make_default = if profile_count == 0 {
+        .is_none_or(|c| c.profiles.is_empty())
+    {
         Some(true)
     } else if existing_profile.is_some() {
         None
     } else if non_interactive {
         Some(false)
     } else {
-        let message = format!("Set \"{profile_name}\" as the default profile?");
-        let chosen = prompts::confirm(&message, false)?.ok_or_else(operation_cancelled)?;
-        // Declining still makes it the default when no default is set.
+        let chosen = prompts::confirm(
+            &format!("Set \"{profile_name}\" as the default profile?"),
+            false,
+        )?
+        .ok_or_else(operation_cancelled)?;
         Some(
             chosen
                 || existing_config
                     .as_ref()
-                    .is_none_or(|config| config.default_profile.is_none()),
+                    .is_none_or(|c| c.default_profile.is_none()),
         )
     };
-    let was_protected = existing_profile
-        .as_ref()
-        .is_some_and(|profile| profile.protected);
-    let protected = match protected {
-        Some(protected) => Some(protected),
+    let was_protected = existing_profile.as_ref().is_some_and(|p| p.protected);
+    let protected = match args.protected {
+        Some(p) => Some(p),
         None if non_interactive => None,
         None => Some(
             prompts::confirm(
@@ -688,38 +633,39 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
         ),
     };
 
-    // `--keychain` defaults to true, and `overrides_with` resets it to that
-    // default when `--no-keychain` follows, so only the negative flag says.
-    let no_keychain = args.no_keychain;
     let plan = plan_token_persistence(
         ctx,
         &keychain,
-        &TokenInput {
-            profile_name: profile_name.clone(),
-            normalized_url: normalized_url.clone(),
-            api_token,
-            existing_profile: existing_profile.clone(),
-            no_keychain,
-        },
+        &profile_name,
+        &normalized_url,
+        &api_token,
+        existing_profile.as_ref(),
+        !args.keychain,
     )?;
 
     let written = write_login_profile(
         ctx,
-        &LoginProfile {
-            profile_name: profile_name.clone(),
-            jenkins_url: normalized_url,
-            jenkins_user: user,
-            jenkins_api_token: plan.token_for_config.clone(),
-            branch_param: (branch_param != DEFAULT_BRANCH_PARAM).then_some(branch_param),
-            make_default,
+        existing_config.unwrap_or_else(JenkinsConfig::empty),
+        &profile_name,
+        ProfileConfig {
+            jenkins_url: js_trim(&normalized_url).to_string(),
+            jenkins_user: js_trim(&user).to_string(),
+            jenkins_api_token: Secret::from(js_trim(&plan.token_for_config)),
+            branch_param: (branch_param != DEFAULT_BRANCH_PARAM)
+                .then_some(branch_param)
+                .or_else(|| {
+                    existing_profile
+                        .as_ref()
+                        .and_then(|p| p.branch_param.clone())
+                }),
             token_storage: plan.token_storage,
             secure_storage_opt_out: plan.secure_storage_opt_out,
-            protected,
+            protected: protected.unwrap_or(was_protected),
+            ..existing_profile.unwrap_or_default()
         },
+        make_default,
     );
     if let Err(mut error) = written {
-        // A failed restore is reported, since the keychain then holds a token
-        // the config does not match.
         if !plan.rollback(&keychain) || plan.keychain_unrestored {
             error.hints.push(format!(
                 "Restoring the previous {} entry also failed; run `jenkins-cli auth login --profile {profile_name}` again to store a matching token.",
@@ -746,10 +692,8 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
     if make_default == Some(true) {
         print_ok(&format!("Default profile set to \"{profile_name}\"."));
     }
-    // Only a change is reported, so a plain re-login stays quiet.
-    let is_protected = protected.unwrap_or(was_protected);
-    if is_protected != was_protected {
-        print_ok(&if is_protected {
+    if protected.unwrap_or(was_protected) != was_protected {
+        print_ok(&if protected.unwrap_or(was_protected) {
             format!("Profile \"{profile_name}\" is now read-only.")
         } else {
             format!("Profile \"{profile_name}\" is no longer read-only.")
@@ -760,25 +704,45 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
         "Credentials are ready. Use --profile {} to target this profile.",
         shell_escape(&profile_name)
     ));
-    if in_keychain {
-        print_line(&format!(
+    print_line(&if in_keychain {
+        format!(
             "The CLI reads {config_path} directly and loads the API token from the {}.",
             keychain.label()
-        ));
+        )
     } else {
-        print_line(&format!(
-            "The CLI reads {config_path} directly; no environment variables need to be set."
-        ));
-    }
+        format!("The CLI reads {config_path} directly; no environment variables need to be set.")
+    });
     Ok(())
 }
 
-/// A text answer; Esc aborts the login.
+fn resolve_login_field(
+    flag: Option<&str>,
+    existing: Option<&str>,
+    flag_name: &str,
+    non_interactive: bool,
+    prompt: impl FnOnce() -> Result<String, CliError>,
+) -> Result<String, CliError> {
+    if let Some(value) = normalize_optional_string(flag) {
+        return Ok(value);
+    }
+    if non_interactive {
+        return existing.map(str::to_string).ok_or_else(|| {
+            CliError::usage(
+                format!("Missing required --{flag_name}."),
+                "Run `jenkins-cli auth login --url <url> --user <user> --token <token>`.",
+            )
+        });
+    }
+    let answer = prompt()?;
+    Ok(normalize_optional_string(Some(&answer))
+        .or_else(|| existing.map(str::to_string))
+        .unwrap_or_default())
+}
+
 fn prompt_text(options: Text<'_>) -> Result<String, CliError> {
     prompts::text(options)?.ok_or_else(operation_cancelled)
 }
 
-/// "Value required." unless the answer or the value it would keep is set.
 fn required(keep: Option<String>) -> Validator {
     Box::new(move |value: &str| {
         if js_trim(value).is_empty() && keep.is_none() {
@@ -789,25 +753,22 @@ fn required(keep: Option<String>) -> Validator {
     })
 }
 
-/// The URL error and its first hint, inline under the prompt.
 fn validate_login_url(value: &str, keep: Option<&str>) -> Result<(), String> {
     let value = js_trim(value);
     if value.is_empty() {
-        return match keep {
-            Some(_) => Ok(()),
-            None => Err("Value required.".to_string()),
-        };
+        return keep
+            .map(|_| ())
+            .ok_or_else(|| "Value required.".to_string());
     }
     normalize_url(value).map(|_| ()).map_err(|error| {
-        std::iter::once(error.message.clone())
-            .chain(error.hints.first().cloned())
+        std::iter::once(error.message.as_str())
+            .chain(error.hints.first().map(String::as_str))
             .filter(|part| !part.is_empty())
-            .collect::<Vec<String>>()
+            .collect::<Vec<_>>()
             .join(" ")
     })
 }
 
-/// Asks to open `url` in the browser; a failed launch is only a hint.
 fn offer_to_open(non_interactive: bool, url: &str, message: &str) -> Result<(), CliError> {
     if non_interactive || !prompts::confirm(message, false)?.ok_or_else(operation_cancelled)? {
         return Ok(());
@@ -825,60 +786,40 @@ pub fn shell_escape(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// `JENKINS_BRANCH_PARAM`, then this profile's, then the default profile's,
-/// then `BRANCH`.
 fn branch_param_default(
     ctx: &Context,
     profile_branch_param: Option<&str>,
     config: Option<&JenkinsConfig>,
 ) -> String {
-    if let Some(value) = normalize_optional_string(ctx.env.jenkins_branch_param.as_deref()) {
-        return value;
-    }
-    if let Some(value) = profile_branch_param.filter(|value| !value.is_empty()) {
-        return value.to_string();
-    }
-    config
-        .and_then(|config| {
-            let name = config.default_profile.as_ref()?;
-            let profile = config.profiles.get(name)?;
-            normalize_optional_string(profile.branch_param.as_deref())
+    normalize_optional_string(ctx.env.jenkins_branch_param.as_deref())
+        .or_else(|| {
+            profile_branch_param
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            let c = config?;
+            let p = c.profiles.get(c.default_profile.as_ref()?)?;
+            normalize_optional_string(p.branch_param.as_deref())
         })
         .unwrap_or_else(|| DEFAULT_BRANCH_PARAM.to_string())
-}
-
-struct TokenInput {
-    profile_name: String,
-    normalized_url: String,
-    api_token: String,
-    existing_profile: Option<ProfileConfig>,
-    no_keychain: bool,
 }
 
 /// How the token is saved, and what to undo or finish around the config write.
 struct TokenPlan {
     token_storage: Option<TokenStorage>,
     token_for_config: String,
-    /// Only an explicit `--no-keychain` opts out; an automatic fallback stays
-    /// eligible for migration once a keychain appears.
     secure_storage_opt_out: bool,
-    /// A stale entry for the old host, removed once the config is written.
     delete_after_write: Option<String>,
-    /// The new entry's account and what it held before (`None`: nothing),
-    /// restored if the config write fails.
     restore_on_failure: Option<(String, Option<String>)>,
-    /// A keychain update that failed verification could not be undone before
-    /// falling back to plaintext, so the keychain may hold the unverified token.
     keychain_unrestored: bool,
 }
 
 impl TokenPlan {
-    /// `false` when the keychain could not be put back as it was.
     fn rollback(&self, keychain: &Keychain) -> bool {
         match &self.restore_on_failure {
             None => true,
-            Some((account, None)) => keychain.delete_token(account),
-            Some((account, Some(token))) => keychain.set_token(account, token).is_ok(),
+            Some((account, prior)) => keychain.restore(account, prior.as_deref()),
         }
     }
 }
@@ -887,44 +828,46 @@ impl TokenPlan {
 fn plan_token_persistence(
     ctx: &Context,
     keychain: &Keychain,
-    input: &TokenInput,
+    profile_name: &str,
+    normalized_url: &str,
+    api_token: &str,
+    existing_profile: Option<&ProfileConfig>,
+    no_keychain: bool,
 ) -> Result<TokenPlan, CliError> {
     let config_file = ctx.paths.config_file().display().to_string();
-    let account = account_for(&input.profile_name, &input.normalized_url)?;
-    let existing_in_keychain = input
-        .existing_profile
-        .as_ref()
-        .is_some_and(|profile| profile.token_storage == Some(TokenStorage::Keychain));
-    let previous_account = match (&input.existing_profile, existing_in_keychain) {
-        (Some(profile), true) => Some(account_for(&input.profile_name, &profile.jenkins_url)?),
+    let account = account_for(profile_name, normalized_url)?;
+    let previous_account = match existing_profile {
+        Some(p) if p.token_storage == Some(TokenStorage::Keychain) => {
+            Some(account_for(profile_name, &p.jenkins_url)?)
+        }
         _ => None,
     };
-    // Re-running login for a keychain profile without a new token echoes the
-    // sentinel, not a real secret.
-    let token_unchanged = input
-        .existing_profile
-        .as_ref()
-        .is_some_and(|profile| profile.jenkins_api_token.expose() == input.api_token);
-
-    let plaintext = |opt_out: bool| -> Result<TokenPlan, CliError> {
-        let mut token = input.api_token.clone();
-        if token_unchanged && let Some(previous) = &previous_account {
-            let stored = keychain.get_token(previous).ok().flatten();
-            let Some(stored) = stored.filter(|stored| !stored.is_empty()) else {
-                return Err(CliError::new(
-                    ErrorCode::SecureStoreError,
-                    "Cannot move the existing keychain token to plaintext automatically.",
-                    vec![format!(
-                        "Re-run `jenkins-cli auth login --profile {} --no-keychain --token <token>` with the token.",
-                        input.profile_name
-                    )],
-                ));
-            };
-            token = stored;
+    let token_unchanged =
+        existing_profile.is_some_and(|p| p.jenkins_api_token.expose() == api_token);
+    let read_previous_token = |msg: &str, flag: &str| -> Result<String, CliError> {
+        if token_unchanged && let Some(prev) = &previous_account {
+            return keychain
+                .get_token(prev)
+                .ok()
+                .flatten()
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| {
+                    CliError::new(
+                        ErrorCode::SecureStoreError,
+                        msg,
+                        format!("Re-run `jenkins-cli auth login --profile {profile_name}{flag} --token <token>` with the token."),
+                    )
+                });
         }
+        Ok(api_token.to_string())
+    };
+    let plaintext = |opt_out: bool| -> Result<TokenPlan, CliError> {
         Ok(TokenPlan {
             token_storage: None,
-            token_for_config: token,
+            token_for_config: read_previous_token(
+                "Cannot move the existing keychain token to plaintext automatically.",
+                " --no-keychain",
+            )?,
             secure_storage_opt_out: opt_out,
             delete_after_write: previous_account.clone(),
             restore_on_failure: None,
@@ -932,7 +875,7 @@ fn plan_token_persistence(
         })
     };
 
-    if input.no_keychain {
+    if no_keychain {
         return plaintext(true);
     }
     if !keychain.is_available() {
@@ -942,7 +885,6 @@ fn plan_token_persistence(
         return plaintext(false);
     }
     if token_unchanged && previous_account.as_ref() == Some(&account) {
-        // Nothing changed: keep the entry and rewrite the sentinel.
         return Ok(TokenPlan {
             token_storage: Some(TokenStorage::Keychain),
             token_for_config: KEYCHAIN_TOKEN_SENTINEL.to_string(),
@@ -953,22 +895,10 @@ fn plan_token_persistence(
         });
     }
 
-    let mut token_to_store = input.api_token.clone();
-    if token_unchanged && let Some(previous) = &previous_account {
-        let previous_token = keychain.get_token(previous).ok().flatten();
-        let Some(previous_token) = previous_token.filter(|token| !token.is_empty()) else {
-            return Err(CliError::new(
-                ErrorCode::SecureStoreError,
-                "Cannot move the existing keychain token to the updated Jenkins host.",
-                vec![format!(
-                    "Re-run `jenkins-cli auth login --profile {} --token <token>` with the token.",
-                    input.profile_name
-                )],
-            ));
-        };
-        token_to_store = previous_token;
-    }
-
+    let token_to_store = read_previous_token(
+        "Cannot move the existing keychain token to the updated Jenkins host.",
+        "",
+    )?;
     let prior = match keychain.get_token(&account) {
         Ok(prior) => prior,
         Err(error) => {
@@ -979,22 +909,17 @@ fn plan_token_persistence(
             return plaintext(false);
         }
     };
-    let stored = keychain
-        .set_token(&account, &token_to_store)
-        .and_then(|()| keychain.get_token(&account));
-    let failure = match stored {
-        Ok(Some(stored)) if stored == token_to_store => None,
-        Ok(_) => Some("the stored token could not be verified".to_string()),
+    let failure = match keychain.set_verified(&account, &token_to_store) {
+        Ok(true) => None,
+        Ok(false) => Some("the stored token could not be verified".to_string()),
         Err(error) => Some(error.to_string()),
     };
     let plan = TokenPlan {
         token_storage: Some(TokenStorage::Keychain),
         token_for_config: KEYCHAIN_TOKEN_SENTINEL.to_string(),
         secure_storage_opt_out: false,
-        delete_after_write: previous_account
-            .clone()
-            .filter(|previous| *previous != account),
-        restore_on_failure: Some((account.clone(), prior)),
+        delete_after_write: previous_account.clone().filter(|p| *p != account),
+        restore_on_failure: Some((account, prior)),
         keychain_unrestored: false,
     };
     match failure {
@@ -1005,68 +930,31 @@ fn plan_token_persistence(
                 "Could not store the token in the {} ({detail}); falling back to plaintext in {config_file}.",
                 keychain.label()
             ));
-            plaintext(false).map(|plan| TokenPlan {
+            plaintext(false).map(|p| TokenPlan {
                 keychain_unrestored: !restored,
-                ..plan
+                ..p
             })
         }
     }
 }
 
-struct LoginProfile {
-    profile_name: String,
-    jenkins_url: String,
-    jenkins_user: String,
-    jenkins_api_token: String,
-    branch_param: Option<String>,
+fn write_login_profile(
+    ctx: &Context,
+    mut config: JenkinsConfig,
+    profile_name: &str,
+    next: ProfileConfig,
     make_default: Option<bool>,
-    token_storage: Option<TokenStorage>,
-    secure_storage_opt_out: bool,
-    protected: Option<bool>,
-}
-
-/// Saves one profile, keeping the settings login has no flags for.
-fn write_login_profile(ctx: &Context, input: &LoginProfile) -> Result<(), CliError> {
-    let current = read_config(&ctx.paths.config_file())?
-        .map(|loaded| loaded.config)
-        .unwrap_or_else(JenkinsConfig::empty);
-    let existing = current.profiles.get(&input.profile_name);
-    let next = ProfileConfig {
-        jenkins_url: js_trim(&input.jenkins_url).to_string(),
-        jenkins_user: js_trim(&input.jenkins_user).to_string(),
-        jenkins_api_token: Secret::from(js_trim(&input.jenkins_api_token)),
-        branch_param: input
-            .branch_param
-            .clone()
-            .or_else(|| existing.and_then(|profile| profile.branch_param.clone())),
-        use_crumb: existing.and_then(|profile| profile.use_crumb),
-        folder_depth: existing.and_then(|profile| profile.folder_depth),
-        timeout_ms: existing.and_then(|profile| profile.timeout_ms),
-        retries: existing.and_then(|profile| profile.retries),
-        token_storage: input.token_storage,
-        secure_storage_opt_out: input.secure_storage_opt_out,
-        // Only an explicit choice clears protection; credential updates keep it.
-        protected: input
-            .protected
-            .unwrap_or_else(|| existing.is_some_and(|profile| profile.protected)),
-    };
-    let mut profiles = current.profiles.clone();
-    profiles.insert(input.profile_name.clone(), next);
-    let default_profile = match input.make_default {
-        Some(true) => Some(input.profile_name.clone()),
-        _ => match &current.default_profile {
-            Some(name) if profiles.contains_key(name) => Some(name.clone()),
-            _ if input.make_default == Some(false) => profiles.keys().next().cloned(),
-            _ => Some(input.profile_name.clone()),
+) -> Result<(), CliError> {
+    config.profiles.insert(profile_name.to_string(), next);
+    config.default_profile = match make_default {
+        Some(true) => Some(profile_name.to_string()),
+        _ => match &config.default_profile {
+            Some(name) if config.profiles.contains_key(name) => Some(name.clone()),
+            _ if make_default == Some(false) => config.profiles.keys().next().cloned(),
+            _ => Some(profile_name.to_string()),
         },
     };
-    let payload = JenkinsConfig {
-        profiles,
-        default_profile,
-        debug: current.debug,
-        ..JenkinsConfig::empty()
-    };
-    write_config(&payload, &ctx.paths.config_dir, &ctx.paths.config_file())
+    write_config(&config, &ctx.paths.config_dir, &ctx.paths.config_file())
 }
 
 #[cfg(test)]

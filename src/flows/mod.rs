@@ -1,9 +1,4 @@
 //! Interactive flows as plain state machines.
-//!
-//! Each flow is an enum of states and a pure `next` function from a state
-//! and what happened to the next state or a terminal outcome; the async
-//! runner only shows prompts and runs actions. Exhaustive `match`es make the
-//! compiler check every transition.
 
 pub mod build_pre;
 pub mod job_parameters;
@@ -16,7 +11,6 @@ use crate::error::{CliError, ErrorCode};
 use crate::output::print_cli_error;
 use crate::prompts::{self, PromptOption};
 
-/// How a flow ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Terminal {
     ExitCommand,
@@ -32,9 +26,6 @@ pub enum Step<S> {
     Done(Terminal),
 }
 
-/// What a menu action reports back (`ActionEffectResult`). A protected
-/// profile's refusal is `MutationBlocked`, kept apart from `Error` so the
-/// menu stays on the current target instead of unwinding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionEffect {
     Ok,
@@ -45,7 +36,6 @@ pub enum ActionEffect {
     Exit,
 }
 
-/// The follow-up actions the list, status and post-build menus offer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     Build,
@@ -80,7 +70,6 @@ impl MenuAction {
         MenuAction::Done,
     ];
 
-    /// The option value 1.x used, kept so the menus read the same.
     pub fn value(self) -> &'static str {
         match self {
             MenuAction::Build => "build",
@@ -100,13 +89,10 @@ impl MenuAction {
     }
 
     fn from_value(value: &str) -> Option<MenuAction> {
-        MenuAction::ALL
-            .into_iter()
-            .find(|action| action.value() == value)
+        MenuAction::ALL.into_iter().find(|a| a.value() == value)
     }
 }
 
-// Menus list actions in one shared order (`ACTION_MENU_ORDER`).
 const LIST_MENU: [(MenuAction, &str); 12] = [
     (MenuAction::Build, "Build"),
     (MenuAction::RerunLast, "Rerun last build"),
@@ -145,21 +131,17 @@ const BUILD_POST_MENU: [(MenuAction, &str); 8] = [
     (MenuAction::Done, "Done"),
 ];
 
-/// Shows an action menu; `Ok(None)` is Esc.
 fn choose_action(
     message: &str,
     menu: &[(MenuAction, &str)],
 ) -> Result<Option<MenuAction>, CliError> {
     let options: Vec<PromptOption> = menu
         .iter()
-        .map(|(action, label)| PromptOption::new(action.value(), *label))
+        .map(|(a, l)| PromptOption::new(a.value(), *l))
         .collect();
-    Ok(prompts::select(message, &options, None)?.and_then(|value| MenuAction::from_value(&value)))
+    Ok(prompts::select(message, &options, None)?.and_then(|v| MenuAction::from_value(&v)))
 }
 
-/// Prints a failed menu action like the top-level handler, then maps it to
-/// the flow outcome: a protected-profile refusal keeps the menu open, any
-/// other failure takes `fallback`.
 pub fn menu_action_result(ctx: &Context, result: Result<ActionEffect, CliError>) -> ActionEffect {
     match result {
         Ok(effect) => effect,
@@ -178,8 +160,6 @@ pub fn print_menu_action_error(ctx: &Context, error: &CliError) {
     ctx.logger.log_cli_error(error, Utc::now());
     print_cli_error(error);
 }
-
-// --- list: pick a job, then act on it ----------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListState {
@@ -215,8 +195,6 @@ pub fn list_next(state: ListState, event: ListEvent) -> Step<ListState> {
     }
 }
 
-/// `pick` shows the job picker (`None`: cancelled) and `perform` runs an
-/// action on the picked job.
 pub async fn run_list_flow<J: Clone>(
     mut pick: impl AsyncFnMut() -> Result<Option<J>, CliError>,
     label: impl Fn(&J) -> String,
@@ -235,15 +213,13 @@ pub async fn run_list_flow<J: Clone>(
             },
             ListState::ActionMenu => {
                 let name = selected.as_ref().map_or_else(|| "job".to_string(), &label);
-                match choose_action(&format!("Action for {name}"), &LIST_MENU)? {
-                    Some(action) => ListEvent::Chose(action),
-                    None => ListEvent::Esc,
-                }
+                choose_action(&format!("Action for {name}"), &LIST_MENU)?
+                    .map_or(ListEvent::Esc, ListEvent::Chose)
             }
-            ListState::RunAction(action) => match &selected {
-                Some(job) => ListEvent::Ran(perform(action, job).await),
-                None => ListEvent::Ran(ActionEffect::Error),
-            },
+            ListState::RunAction(action) => ListEvent::Ran(match &selected {
+                Some(job) => perform(action, job).await,
+                None => ActionEffect::Error,
+            }),
         };
         match list_next(state, event) {
             Step::Go(next) => state = next,
@@ -251,8 +227,6 @@ pub async fn run_list_flow<J: Clone>(
         }
     }
 }
-
-// --- status: act on the shown job, then offer another ------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusState {
@@ -286,30 +260,23 @@ pub fn status_next(state: StatusState, event: StatusEvent) -> Step<StatusState> 
     }
 }
 
-/// With no single target (several jobs shown) the flow starts at the
-/// "Check another job?" question.
 pub async fn run_status_flow(
     target_label: Option<&str>,
     mut perform: impl AsyncFnMut(MenuAction) -> ActionEffect,
 ) -> Result<Terminal, CliError> {
-    let mut state = match target_label {
-        Some(_) => StatusState::ActionMenu,
-        None => StatusState::AgainConfirm,
+    let mut state = if target_label.is_some() {
+        StatusState::ActionMenu
+    } else {
+        StatusState::AgainConfirm
     };
     let label = target_label.unwrap_or("selected jobs");
     loop {
         let event = match state {
-            StatusState::ActionMenu => {
-                match choose_action(&format!("Action for {label}"), &STATUS_MENU)? {
-                    Some(action) => StatusEvent::Chose(action),
-                    None => StatusEvent::Esc,
-                }
-            }
+            StatusState::ActionMenu => choose_action(&format!("Action for {label}"), &STATUS_MENU)?
+                .map_or(StatusEvent::Esc, StatusEvent::Chose),
             StatusState::RunAction(action) => StatusEvent::Ran(perform(action).await),
-            StatusState::AgainConfirm => match prompts::confirm("Check another job?", false)? {
-                Some(answer) => StatusEvent::Confirmed(answer),
-                None => StatusEvent::Esc,
-            },
+            StatusState::AgainConfirm => prompts::confirm("Check another job?", false)?
+                .map_or(StatusEvent::Esc, StatusEvent::Confirmed),
         };
         match status_next(state, event) {
             Step::Go(next) => state = next,
@@ -317,8 +284,6 @@ pub async fn run_status_flow(
         }
     }
 }
-
-// --- after a build: follow it up, then offer another --------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildPostState {
@@ -335,8 +300,6 @@ pub enum BuildPostEvent {
     Confirmed(bool),
 }
 
-/// `return_to_caller`: launched from another menu, which gets control back
-/// instead of the "Trigger another build?" question.
 pub fn build_post_next(
     state: BuildPostState,
     event: BuildPostEvent,
@@ -344,9 +307,9 @@ pub fn build_post_next(
 ) -> Step<BuildPostState> {
     use BuildPostEvent::*;
     use BuildPostState::*;
-    let leave = |terminal| {
+    let leave = |t| {
         if return_to_caller {
-            Step::Done(terminal)
+            Step::Done(t)
         } else {
             Step::Go(RepeatConfirm)
         }
@@ -374,18 +337,12 @@ pub async fn run_build_post_flow(
     loop {
         let event = match state {
             BuildPostState::ActionMenu => {
-                match choose_action(&format!("Next action for {job_label}"), &BUILD_POST_MENU)? {
-                    Some(action) => BuildPostEvent::Chose(action),
-                    None => BuildPostEvent::Esc,
-                }
+                choose_action(&format!("Next action for {job_label}"), &BUILD_POST_MENU)?
+                    .map_or(BuildPostEvent::Esc, BuildPostEvent::Chose)
             }
             BuildPostState::RunAction(action) => BuildPostEvent::Ran(perform(action).await),
-            BuildPostState::RepeatConfirm => {
-                match prompts::confirm("Trigger another build?", false)? {
-                    Some(answer) => BuildPostEvent::Confirmed(answer),
-                    None => BuildPostEvent::Esc,
-                }
-            }
+            BuildPostState::RepeatConfirm => prompts::confirm("Trigger another build?", false)?
+                .map_or(BuildPostEvent::Esc, BuildPostEvent::Confirmed),
         };
         match build_post_next(state, event, return_to_caller) {
             Step::Go(next) => state = next,

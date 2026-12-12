@@ -27,68 +27,54 @@ impl Platform {
     }
 }
 
-/// Every environment variable the CLI reads. `None` means unset; an empty
-/// value stays `Some("")` because some rules treat "set but empty" differently.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct EnvSnapshot {
-    pub jenkins_url: Option<String>,
-    pub jenkins_user: Option<String>,
-    pub jenkins_api_token: Option<Secret>,
-    pub jenkins_branch_param: Option<String>,
-    pub jenkins_use_crumb: Option<String>,
-    pub jenkins_timeout_ms: Option<String>,
-    pub jenkins_retries: Option<String>,
-    pub jenkins_debug: Option<String>,
-    pub jenkins_cli_config_dir: Option<String>,
-    pub home: Option<String>,
-    pub xdg_config_home: Option<String>,
-    pub xdg_cache_home: Option<String>,
-    pub appdata: Option<String>,
-    pub localappdata: Option<String>,
-    pub no_color: Option<String>,
-    pub force_color: Option<String>,
-    pub term: Option<String>,
-    /// `null` disables the OS keychain (the integration suites set it).
-    pub ts_keyring_backend: Option<String>,
-    pub dbus_session_bus_address: Option<String>,
-    pub xdg_runtime_dir: Option<String>,
-    /// Extra CA bundles trusted on top of the OS store (plan R4).
-    pub ssl_cert_file: Option<String>,
-    pub node_extra_ca_certs: Option<String>,
-    /// The OS account's home directory, independent of `$HOME`.
-    pub native_home: Option<PathBuf>,
+macro_rules! env_snapshot {
+    ($( $field:ident : $ty:ty => $var:literal ),* $(,)?) => {
+        /// Every environment variable the CLI reads. `None` means unset; an empty
+        /// value stays `Some("")` because some rules treat "set but empty" differently.
+        #[derive(Debug, Clone, Default, PartialEq, Eq)]
+        pub struct EnvSnapshot {
+            $(pub $field: Option<$ty>,)*
+            /// The OS account's home directory, independent of `$HOME`.
+            pub native_home: Option<PathBuf>,
+        }
+
+        impl EnvSnapshot {
+            pub fn from_process() -> EnvSnapshot {
+                EnvSnapshot {
+                    $($field: std::env::var($var).ok().map(Into::into),)*
+                    native_home: std::env::home_dir(),
+                }
+            }
+        }
+    };
+}
+
+env_snapshot! {
+    jenkins_url: String => "JENKINS_URL",
+    jenkins_user: String => "JENKINS_USER",
+    jenkins_api_token: Secret => "JENKINS_API_TOKEN",
+    jenkins_branch_param: String => "JENKINS_BRANCH_PARAM",
+    jenkins_use_crumb: String => "JENKINS_USE_CRUMB",
+    jenkins_timeout_ms: String => "JENKINS_TIMEOUT_MS",
+    jenkins_retries: String => "JENKINS_RETRIES",
+    jenkins_debug: String => "JENKINS_DEBUG",
+    jenkins_cli_config_dir: String => "JENKINS_CLI_CONFIG_DIR",
+    home: String => "HOME",
+    xdg_config_home: String => "XDG_CONFIG_HOME",
+    xdg_cache_home: String => "XDG_CACHE_HOME",
+    appdata: String => "APPDATA",
+    localappdata: String => "LOCALAPPDATA",
+    no_color: String => "NO_COLOR",
+    force_color: String => "FORCE_COLOR",
+    term: String => "TERM",
+    ts_keyring_backend: String => "TS_KEYRING_BACKEND",
+    dbus_session_bus_address: String => "DBUS_SESSION_BUS_ADDRESS",
+    xdg_runtime_dir: String => "XDG_RUNTIME_DIR",
+    ssl_cert_file: String => "SSL_CERT_FILE",
+    node_extra_ca_certs: String => "NODE_EXTRA_CA_CERTS",
 }
 
 impl EnvSnapshot {
-    pub fn from_process() -> EnvSnapshot {
-        let var = |name: &str| std::env::var(name).ok();
-        EnvSnapshot {
-            jenkins_url: var("JENKINS_URL"),
-            jenkins_user: var("JENKINS_USER"),
-            jenkins_api_token: var("JENKINS_API_TOKEN").map(Secret::from),
-            jenkins_branch_param: var("JENKINS_BRANCH_PARAM"),
-            jenkins_use_crumb: var("JENKINS_USE_CRUMB"),
-            jenkins_timeout_ms: var("JENKINS_TIMEOUT_MS"),
-            jenkins_retries: var("JENKINS_RETRIES"),
-            jenkins_debug: var("JENKINS_DEBUG"),
-            jenkins_cli_config_dir: var("JENKINS_CLI_CONFIG_DIR"),
-            home: var("HOME"),
-            xdg_config_home: var("XDG_CONFIG_HOME"),
-            xdg_cache_home: var("XDG_CACHE_HOME"),
-            appdata: var("APPDATA"),
-            localappdata: var("LOCALAPPDATA"),
-            no_color: var("NO_COLOR"),
-            force_color: var("FORCE_COLOR"),
-            term: var("TERM"),
-            ts_keyring_backend: var("TS_KEYRING_BACKEND"),
-            dbus_session_bus_address: var("DBUS_SESSION_BUS_ADDRESS"),
-            xdg_runtime_dir: var("XDG_RUNTIME_DIR"),
-            ssl_cert_file: var("SSL_CERT_FILE"),
-            node_extra_ca_certs: var("NODE_EXTRA_CA_CERTS"),
-            native_home: std::env::home_dir(),
-        }
-    }
-
     /// 1.x's rules: `--no-color` wins, then
     /// `FORCE_COLOR` (`0`/`false` turn color off), then `NO_COLOR` or a dumb
     /// terminal, then whether stdout is a terminal.
@@ -99,10 +85,7 @@ impl EnvSnapshot {
         if let Some(force) = &self.force_color {
             return !matches!(force.as_str(), "0" | "false");
         }
-        if self.no_color.is_some() || self.term.as_deref() == Some("dumb") {
-            return false;
-        }
-        stdout_is_tty
+        self.no_color.is_none() && self.term.as_deref() != Some("dumb") && stdout_is_tty
     }
 }
 

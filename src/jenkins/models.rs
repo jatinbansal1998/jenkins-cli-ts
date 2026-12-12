@@ -10,597 +10,453 @@ use indexmap::IndexMap;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// Absent, `null` or the wrong type all read as `None`.
-pub fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).ok())
+pub fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
 }
 
-/// For fields where `null` differs from absent: absent is `None` (via
-/// `#[serde(default)]`), `null` or a value of the wrong type is `Some(None)`.
-pub fn lenient_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(Some(serde_json::from_value(value).ok()))
+/// Absent is `None` (via `#[serde(default)]`), `null` or wrong type is `Some(None)`.
+pub fn lenient_nullable<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Ok(Some(lenient(d)?))
 }
 
-/// For the job cache's `lastBuild`: `null` is `Some(None)` (never built), and
-/// a value of the wrong shape is `None` (unknown). A wrong shape must not read
-/// as "never built".
-pub fn nullable_or_unknown<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    if value.is_null() {
-        return Ok(Some(None));
-    }
-    Ok(serde_json::from_value(value).ok().map(Some))
+/// `null` -> `Some(None)` (never built); wrong shape -> `None` (unknown).
+pub fn nullable_or_unknown<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(if v.is_null() {
+        Some(None)
+    } else {
+        serde_json::from_value(v).ok().map(Some)
+    })
 }
 
-/// A list whose entries of the wrong shape are dropped one by one.
-pub fn lenient_list<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    match value {
-        serde_json::Value::Array(items) => Ok(Some(
+/// List whose invalid elements are dropped one by one.
+pub fn lenient_list<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<Vec<T>>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Array(items) => Some(
             items
                 .into_iter()
-                .filter_map(|item| serde_json::from_value(item).ok())
+                .filter_map(|v| serde_json::from_value(v).ok())
                 .collect(),
-        )),
-        _ => Ok(None),
-    }
+        ),
+        _ => None,
+    })
 }
 
-/// Pipeline ids are numbers on some controllers and strings on others.
-pub fn lenient_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(id_text(&value))
-}
-
-fn id_text(value: &serde_json::Value) -> Option<String> {
-    match value {
-        serde_json::Value::String(text) => Some(text.clone()),
-        serde_json::Value::Number(number) => Some(number.to_string()),
+fn id_text(v: serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) => Some(s),
+        serde_json::Value::Number(n) => Some(n.to_string()),
         _ => None,
     }
 }
 
-pub fn lenient_ids<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    match value {
-        serde_json::Value::Array(items) => Ok(Some(items.iter().filter_map(id_text).collect())),
-        _ => Ok(None),
-    }
+pub fn lenient_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(id_text(serde_json::Value::deserialize(d)?))
+}
+
+pub fn lenient_ids<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Array(items) => Some(items.into_iter().filter_map(id_text).collect()),
+        _ => None,
+    })
+}
+
+/// Wire-format `Deserialize` struct with `camelCase` and `lenient` fields by default.
+/// Modifiers: `@list`, `@nullable`, `@id`, `@ids`, `@raw`, `@strict`, `@skip`, `@rename("...")`.
+macro_rules! api_struct {
+    ($(#[$meta:meta])* $vis:vis struct $name:ident { $($body:tt)* }) => {
+        api_struct!(@f [$(#[$meta])* $vis struct $name] [] $($body)*);
+    };
+    (@f [$($hdr:tt)*] [$($acc:tt)*]) => {
+        #[derive(Debug, Clone, Default, Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
+        $($hdr)* { $($acc)* }
+    };
+    (@f $h:tt [$($a:tt)*] @rename($r:literal) $f:ident : $ty:ty, $($rest:tt)*) => {
+        api_struct!(@f $h [$($a)* #[serde(rename = $r, deserialize_with = "lenient")] pub $f: Option<$ty>,] $($rest)*);
+    };
+    (@f $h:tt [$($a:tt)*] @list $f:ident : $ty:ty, $($rest:tt)*) => {
+        api_struct!(@f $h [$($a)* #[serde(deserialize_with = "lenient_list")] pub $f: Option<Vec<$ty>>,] $($rest)*);
+    };
+    (@f $h:tt [$($a:tt)*] @nullable $f:ident : $ty:ty, $($rest:tt)*) => {
+        api_struct!(@f $h [$($a)* #[serde(deserialize_with = "lenient_nullable")] pub $f: Option<Option<$ty>>,] $($rest)*);
+    };
+    (@f $h:tt [$($a:tt)*] @id $f:ident, $($rest:tt)*) => {
+        api_struct!(@f $h [$($a)* #[serde(deserialize_with = "lenient_id")] pub $f: Option<String>,] $($rest)*);
+    };
+    (@f $h:tt [$($a:tt)*] @ids $f:ident, $($rest:tt)*) => {
+        api_struct!(@f $h [$($a)* #[serde(deserialize_with = "lenient_ids")] pub $f: Option<Vec<String>>,] $($rest)*);
+    };
+    (@f $h:tt [$($a:tt)*] @raw $f:ident : $ty:ty, $($rest:tt)*) => {
+        api_struct!(@f $h [$($a)* pub $f: Option<$ty>,] $($rest)*);
+    };
+    (@f $h:tt [$($a:tt)*] @skip $f:ident : $ty:ty, $($rest:tt)*) => {
+        api_struct!(@f $h [$($a)* #[serde(skip)] pub $f: $ty,] $($rest)*);
+    };
+    (@f $h:tt [$($a:tt)*] $f:ident : $ty:ty, $($rest:tt)*) => {
+        api_struct!(@f $h [$($a)* #[serde(deserialize_with = "lenient")] pub $f: Option<$ty>,] $($rest)*);
+    };
+}
+
+/// Serialized `camelCase` model struct where `@opt` skips `None` and `@rename("...")` renames.
+macro_rules! model_struct {
+    ($(#[$meta:meta])* $vis:vis struct $name:ident { $($body:tt)* }) => {
+        model_struct!(@f [$(#[$meta])* $vis struct $name] [] $($body)*);
+    };
+    (@f [$($hdr:tt)*] [$($acc:tt)*]) => {
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+        #[serde(rename_all = "camelCase")]
+        $($hdr)* { $($acc)* }
+    };
+    (@f $h:tt [$($a:tt)*] @opt $f:ident : $ty:ty, $($rest:tt)*) => {
+        model_struct!(@f $h [$($a)* #[serde(skip_serializing_if = "Option::is_none")] pub $f: Option<$ty>,] $($rest)*);
+    };
+    (@f $h:tt [$($a:tt)*] @opt_default $f:ident : $ty:ty, $($rest:tt)*) => {
+        model_struct!(@f $h [$($a)* #[serde(default, skip_serializing_if = "Option::is_none")] pub $f: Option<$ty>,] $($rest)*);
+    };
+    (@f $h:tt [$($a:tt)*] @rename($r:literal) $f:ident : $ty:ty, $($rest:tt)*) => {
+        model_struct!(@f $h [$($a)* #[serde(rename = $r)] pub $f: $ty,] $($rest)*);
+    };
+    (@f $h:tt [$($a:tt)*] @skip $f:ident : $ty:ty, $($rest:tt)*) => {
+        model_struct!(@f $h [$($a)* #[serde(skip)] pub $f: $ty,] $($rest)*);
+    };
+    (@f $h:tt [$($a:tt)*] $f:ident : $ty:ty, $($rest:tt)*) => {
+        model_struct!(@f $h [$($a)* pub $f: $ty,] $($rest)*);
+    };
 }
 
 // ---------------------------------------------------------------------------
 // Wire format
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiJob {
-    #[serde(rename = "_class", default, deserialize_with = "lenient")]
-    pub class: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub name: Option<String>,
-    #[serde(rename = "fullName", default, deserialize_with = "lenient")]
-    pub full_name: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub url: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub disabled: Option<bool>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub jobs: Option<Vec<ApiJob>>,
-    /// Absent means "activity unknown"; `null` means "never built".
-    #[serde(rename = "lastBuild", default, deserialize_with = "lenient_nullable")]
-    pub last_build: Option<Option<ApiBuild>>,
+api_struct! {
+    pub(crate) struct ApiJob {
+        @rename("_class") class: String,
+        name: String,
+        full_name: String,
+        url: String,
+        disabled: bool,
+        buildable: bool,
+        @nullable description: String,
+        @list jobs: ApiJob,
+        @nullable last_build: ApiBuild,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiBuildParameter {
+        @rename("_class") class: String,
+        name: String,
+        @raw value: serde_json::Value,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiName {
+        name: String,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiGitRevision {
+        @rename("SHA1") sha1: String,
+        @list branch: ApiName,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiBuildCause {
+        @rename("_class") class: String,
+        short_description: String,
+        user_id: String,
+        user_name: String,
+        upstream_project: String,
+        upstream_build: i64,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiBuildAction {
+        @rename("_class") class: String,
+        @list parameters: ApiBuildParameter,
+        last_built_revision: ApiGitRevision,
+        @list remote_urls: String,
+        @list causes: ApiBuildCause,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiBuild {
+        number: i64,
+        url: String,
+        @nullable result: String,
+        building: bool,
+        timestamp: i64,
+        duration: i64,
+        estimated_duration: i64,
+        queue_id: i64,
+        @list actions: ApiBuildAction,
+        @list artifacts: ApiArtifact,
+        change_set: ApiChangeSet,
+        change_sets: Vec<ApiChangeSet>,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiBuildNumber {
+        number: i64,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiBuildsResponse {
+        @list builds: ApiBuild,
+        last_build: ApiBuildNumber,
+        first_build: ApiBuildNumber,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiArtifact {
+        file_name: String,
+        relative_path: String,
+        display_path: String,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiQueueItem {
+        id: i64,
+        url: String,
+        why: String,
+        in_queue_since: i64,
+        blocked: bool,
+        buildable: bool,
+        stuck: bool,
+        cancelled: bool,
+        task: ApiJob,
+        executable: ApiBuildNumber,
+        @list actions: ApiBuildAction,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiQueueItemsResponse {
+        @list items: ApiQueueItem,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiComputerExecutor {
+        current_executable: ApiBuild,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiComputer {
+        display_name: String,
+        offline: bool,
+        temporarily_offline: bool,
+        offline_cause_reason: String,
+        num_executors: f64,
+        @list assigned_labels: ApiName,
+        @list executors: ApiComputerExecutor,
+        @list one_off_executors: ApiComputerExecutor,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiComputerResponse {
+        busy_executors: f64,
+        total_executors: f64,
+        @list computer: ApiComputer,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiChangeAuthor {
+        full_name: String,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiChangeItem {
+        @raw commit_id: serde_json::Value,
+        @raw id: serde_json::Value,
+        @raw revision: serde_json::Value,
+        author: ApiChangeAuthor,
+        timestamp: f64,
+        msg: String,
+        comment: String,
+        @list affected_paths: String,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiChangeSet {
+        kind: String,
+        @raw items: Vec<ApiChangeItem>,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiBuildChangesResponse {
+        number: i64,
+        @list actions: ApiBuildAction,
+        @raw change_set: ApiChangeSet,
+        @raw change_sets: Vec<ApiChangeSet>,
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiJobsResponse {
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub jobs: Option<Vec<ApiJob>>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiBuildParameter {
-    #[serde(rename = "_class", default, deserialize_with = "lenient")]
-    pub class: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub name: Option<String>,
-    /// Any JSON: password parameters report an object, booleans a bool.
-    #[serde(default)]
-    pub value: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiGitBranch {
-    #[serde(default, deserialize_with = "lenient")]
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiGitRevision {
-    #[serde(rename = "SHA1", default, deserialize_with = "lenient")]
-    pub sha1: Option<String>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub branch: Option<Vec<ApiGitBranch>>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiBuildCause {
-    #[serde(rename = "_class", default, deserialize_with = "lenient")]
-    pub class: Option<String>,
-    #[serde(rename = "shortDescription", default, deserialize_with = "lenient")]
-    pub short_description: Option<String>,
-    #[serde(rename = "userId", default, deserialize_with = "lenient")]
-    pub user_id: Option<String>,
-    #[serde(rename = "userName", default, deserialize_with = "lenient")]
-    pub user_name: Option<String>,
-    #[serde(rename = "upstreamProject", default, deserialize_with = "lenient")]
-    pub upstream_project: Option<String>,
-    #[serde(rename = "upstreamBuild", default, deserialize_with = "lenient")]
-    pub upstream_build: Option<i64>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiBuildAction {
-    #[serde(rename = "_class", default, deserialize_with = "lenient")]
-    pub class: Option<String>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub parameters: Option<Vec<ApiBuildParameter>>,
-    #[serde(rename = "lastBuiltRevision", default, deserialize_with = "lenient")]
-    pub last_built_revision: Option<ApiGitRevision>,
-    /// Kept raw: entries that are not strings are skipped one by one.
-    #[serde(rename = "remoteUrls", default, deserialize_with = "lenient")]
-    pub remote_urls: Option<Vec<serde_json::Value>>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub causes: Option<Vec<ApiBuildCause>>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiBuild {
-    #[serde(default, deserialize_with = "lenient")]
-    pub number: Option<i64>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub url: Option<String>,
-    #[serde(default, deserialize_with = "lenient_nullable")]
-    pub result: Option<Option<String>>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub building: Option<bool>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub timestamp: Option<i64>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub duration: Option<i64>,
-    #[serde(rename = "estimatedDuration", default, deserialize_with = "lenient")]
-    pub estimated_duration: Option<i64>,
-    #[serde(rename = "queueId", default, deserialize_with = "lenient")]
-    pub queue_id: Option<i64>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub actions: Option<Vec<ApiBuildAction>>,
-    /// Requested only by `history --json`; malformed change data drops the
-    /// commits, not the build.
-    #[serde(rename = "changeSet", default, deserialize_with = "lenient")]
-    pub change_set: Option<ApiChangeSet>,
-    #[serde(rename = "changeSets", default, deserialize_with = "lenient")]
-    pub change_sets: Option<Vec<ApiChangeSet>>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiBuildNumber {
-    #[serde(default, deserialize_with = "lenient")]
-    pub number: Option<i64>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiBuildsResponse {
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub builds: Option<Vec<ApiBuild>>,
-    #[serde(rename = "lastBuild", default, deserialize_with = "lenient")]
-    pub last_build: Option<ApiBuildNumber>,
-    /// The oldest build the controller still keeps.
-    #[serde(rename = "firstBuild", default, deserialize_with = "lenient")]
-    pub first_build: Option<ApiBuildNumber>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiJobStatusResponse {
-    #[serde(default, deserialize_with = "lenient")]
-    pub disabled: Option<bool>,
-    /// `null` for a job never built; absent when the URL names a folder.
-    #[serde(rename = "lastBuild", default, deserialize_with = "lenient_nullable")]
-    pub last_build: Option<Option<ApiBuild>>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiArtifact {
-    #[serde(rename = "fileName", default, deserialize_with = "lenient")]
-    pub file_name: Option<String>,
-    #[serde(rename = "relativePath", default, deserialize_with = "lenient")]
-    pub relative_path: Option<String>,
-    #[serde(rename = "displayPath", default, deserialize_with = "lenient")]
-    pub display_path: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiArtifactsResponse {
-    #[serde(default, deserialize_with = "lenient")]
-    pub number: Option<i64>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub artifacts: Option<Vec<ApiArtifact>>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiQueueTask {
-    #[serde(default, deserialize_with = "lenient")]
-    pub name: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub url: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiQueueItem {
-    #[serde(default, deserialize_with = "lenient")]
-    pub id: Option<i64>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub url: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub why: Option<String>,
-    #[serde(rename = "inQueueSince", default, deserialize_with = "lenient")]
-    pub in_queue_since: Option<i64>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub blocked: Option<bool>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub buildable: Option<bool>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub stuck: Option<bool>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub cancelled: Option<bool>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub task: Option<ApiQueueTask>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub executable: Option<ApiBuildNumber>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub actions: Option<Vec<ApiBuildAction>>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiQueueItemsResponse {
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub items: Option<Vec<ApiQueueItem>>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiComputerExecutor {
-    /// `null` on an idle executor.
-    #[serde(rename = "currentExecutable", default, deserialize_with = "lenient")]
-    pub current_executable: Option<ApiBuild>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiLabel {
-    #[serde(default, deserialize_with = "lenient")]
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiComputer {
-    #[serde(rename = "displayName", default, deserialize_with = "lenient")]
-    pub display_name: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub offline: Option<bool>,
-    #[serde(rename = "temporarilyOffline", default, deserialize_with = "lenient")]
-    pub temporarily_offline: Option<bool>,
-    #[serde(rename = "offlineCauseReason", default, deserialize_with = "lenient")]
-    pub offline_cause_reason: Option<String>,
-    #[serde(rename = "numExecutors", default, deserialize_with = "lenient")]
-    pub num_executors: Option<f64>,
-    #[serde(rename = "assignedLabels", default, deserialize_with = "lenient_list")]
-    pub assigned_labels: Option<Vec<ApiLabel>>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub executors: Option<Vec<ApiComputerExecutor>>,
-    #[serde(rename = "oneOffExecutors", default, deserialize_with = "lenient_list")]
-    pub one_off_executors: Option<Vec<ApiComputerExecutor>>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiComputerResponse {
-    #[serde(rename = "busyExecutors", default, deserialize_with = "lenient")]
-    pub busy_executors: Option<f64>,
-    #[serde(rename = "totalExecutors", default, deserialize_with = "lenient")]
-    pub total_executors: Option<f64>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub computer: Option<Vec<ApiComputer>>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiChangeAuthor {
-    #[serde(rename = "fullName", default, deserialize_with = "lenient")]
-    pub full_name: Option<String>,
-}
-
-/// Change data is validated strictly (a malformed set fails with
-/// `CHANGES_MALFORMED`), so only scalar fields are lenient.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiChangeItem {
-    #[serde(rename = "commitId", default)]
-    pub commit_id: Option<serde_json::Value>,
-    #[serde(default)]
-    pub id: Option<serde_json::Value>,
-    #[serde(default)]
-    pub revision: Option<serde_json::Value>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub author: Option<ApiChangeAuthor>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub timestamp: Option<f64>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub msg: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub comment: Option<String>,
-    #[serde(rename = "affectedPaths", default, deserialize_with = "lenient")]
-    pub affected_paths: Option<Vec<serde_json::Value>>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiChangeSet {
-    #[serde(default, deserialize_with = "lenient")]
-    pub kind: Option<String>,
-    pub items: Option<Vec<ApiChangeItem>>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiBuildChangesResponse {
-    #[serde(default, deserialize_with = "lenient")]
-    pub number: Option<i64>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub actions: Option<Vec<ApiBuildAction>>,
-    #[serde(rename = "changeSet", default)]
-    pub change_set: Option<ApiChangeSet>,
-    #[serde(rename = "changeSets", default)]
-    pub change_sets: Option<Vec<ApiChangeSet>>,
-}
-
-/// Test reports are validated strictly: any type mismatch is reported as a
-/// malformed report.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiTestCase {
-    #[serde(rename = "className")]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ApiTestCase {
     pub class_name: Option<String>,
     pub name: Option<String>,
     pub status: Option<String>,
     pub duration: Option<f64>,
-    #[serde(rename = "errorDetails")]
     pub error_details: Option<String>,
-    #[serde(rename = "errorStackTrace")]
     pub error_stack_trace: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiTestSuite {
+pub(crate) struct ApiTestSuite {
     pub name: Option<String>,
     pub cases: Option<Vec<ApiTestCase>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiChildTestResult {
+pub(crate) struct ApiChildTestResult {
     pub suites: Option<Vec<ApiTestSuite>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiChildTestReport {
+pub(crate) struct ApiChildTestReport {
     pub result: Option<ApiChildTestResult>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiTestReport {
-    #[serde(rename = "failCount", default, deserialize_with = "lenient")]
-    pub fail_count: Option<f64>,
-    #[serde(rename = "passCount", default, deserialize_with = "lenient")]
-    pub pass_count: Option<f64>,
-    #[serde(rename = "skipCount", default, deserialize_with = "lenient")]
-    pub skip_count: Option<f64>,
-    #[serde(rename = "totalCount", default, deserialize_with = "lenient")]
-    pub total_count: Option<f64>,
-    /// Kept raw: a present duration of the wrong type is a malformed report.
-    #[serde(default)]
-    pub duration: Option<serde_json::Value>,
-    pub suites: Option<Vec<ApiTestSuite>>,
-    #[serde(rename = "childReports")]
-    pub child_reports: Option<Vec<ApiChildTestReport>>,
+api_struct! {
+    pub(crate) struct ApiTestReport {
+        fail_count: f64,
+        pass_count: f64,
+        skip_count: f64,
+        total_count: f64,
+        @raw duration: serde_json::Value,
+        @raw suites: Vec<ApiTestSuite>,
+        @raw child_reports: Vec<ApiChildTestReport>,
+    }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiParameterDefault {
-    #[serde(default)]
-    pub value: Option<serde_json::Value>,
+api_struct! {
+    pub(crate) struct ApiParameterDefault {
+        @raw value: serde_json::Value,
+    }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiParameterDefinition {
-    #[serde(rename = "_class", default, deserialize_with = "lenient")]
-    pub class: Option<String>,
-    #[serde(rename = "type", default, deserialize_with = "lenient")]
-    pub kind: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub name: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub description: Option<String>,
-    #[serde(
-        rename = "defaultParameterValue",
-        default,
-        deserialize_with = "lenient"
-    )]
-    pub default_parameter_value: Option<ApiParameterDefault>,
-    #[serde(rename = "defaultValue", default)]
-    pub default_value: Option<serde_json::Value>,
-    #[serde(default)]
-    pub choices: Option<serde_json::Value>,
+api_struct! {
+    pub(crate) struct ApiParameterDefinition {
+        @rename("_class") class: String,
+        @rename("type") kind: String,
+        name: String,
+        description: String,
+        default_parameter_value: ApiParameterDefault,
+        @raw default_value: serde_json::Value,
+        @raw choices: serde_json::Value,
+    }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiJobProperty {
-    #[serde(
-        rename = "parameterDefinitions",
-        default,
-        deserialize_with = "lenient_list"
-    )]
-    pub parameter_definitions: Option<Vec<ApiParameterDefinition>>,
+api_struct! {
+    pub(crate) struct ApiJobProperty {
+        @list parameter_definitions: ApiParameterDefinition,
+    }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiJobParametersResponse {
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub property: Option<Vec<ApiJobProperty>>,
+api_struct! {
+    pub(crate) struct ApiJobParametersResponse {
+        @list property: ApiJobProperty,
+    }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PipelineLink {
-    #[serde(
-        default,
-        deserialize_with = "lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub href: Option<String>,
+api_struct! {
+    #[derive(PartialEq, Eq)]
+    pub struct PipelineLink {
+        href: String,
+    }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PipelineLinks {
-    #[serde(
-        rename = "self",
-        default,
-        deserialize_with = "lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub self_link: Option<PipelineLink>,
-    #[serde(
-        default,
-        deserialize_with = "lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub log: Option<PipelineLink>,
-    #[serde(
-        default,
-        deserialize_with = "lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub changesets: Option<PipelineLink>,
+api_struct! {
+    #[derive(PartialEq, Eq)]
+    pub struct PipelineLinks {
+        @rename("self") self_link: PipelineLink,
+        log: PipelineLink,
+    }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub struct ApiPipelineNodeError {
-    #[serde(default, deserialize_with = "lenient")]
-    pub message: Option<String>,
+api_struct! {
+    #[derive(PartialEq, Eq)]
+    pub struct ApiPipelineNodeError {
+        message: String,
+    }
 }
 
-/// One node of `wfapi/describe` (a stage) or of a stage's `describe`
-/// (its steps, in `stageFlowNodes`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub struct ApiPipelineNode {
-    #[serde(rename = "_links", default, deserialize_with = "lenient")]
-    pub links: Option<PipelineLinks>,
-    #[serde(default, deserialize_with = "lenient_id")]
-    pub id: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub name: Option<String>,
-    #[serde(rename = "execNode", default, deserialize_with = "lenient")]
-    pub exec_node: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub status: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub error: Option<ApiPipelineNodeError>,
-    #[serde(rename = "startTimeMillis", default, deserialize_with = "lenient")]
-    pub start_time_millis: Option<i64>,
-    #[serde(rename = "durationMillis", default, deserialize_with = "lenient")]
-    pub duration_millis: Option<i64>,
-    #[serde(rename = "pauseDurationMillis", default, deserialize_with = "lenient")]
-    pub pause_duration_millis: Option<i64>,
-    #[serde(rename = "parentNodes", default, deserialize_with = "lenient_ids")]
-    pub parent_nodes: Option<Vec<String>>,
-    #[serde(rename = "stageFlowNodes", default, deserialize_with = "lenient_list")]
-    pub stage_flow_nodes: Option<Vec<ApiPipelineNode>>,
+api_struct! {
+    #[derive(PartialEq, Eq)]
+    pub struct ApiPipelineNode {
+        @rename("_links") links: PipelineLinks,
+        @id id,
+        name: String,
+        status: String,
+        error: ApiPipelineNodeError,
+        start_time_millis: i64,
+        duration_millis: i64,
+        @ids parent_nodes,
+        @list stage_flow_nodes: ApiPipelineNode,
+    }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiPipelineDescribe {
-    #[serde(rename = "_links", default, deserialize_with = "lenient")]
-    pub links: Option<PipelineLinks>,
-    #[serde(default, deserialize_with = "lenient_id")]
-    pub id: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub name: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub status: Option<String>,
-    #[serde(rename = "startTimeMillis", default, deserialize_with = "lenient")]
-    pub start_time_millis: Option<i64>,
-    #[serde(rename = "endTimeMillis", default, deserialize_with = "lenient")]
-    pub end_time_millis: Option<i64>,
-    #[serde(rename = "durationMillis", default, deserialize_with = "lenient")]
-    pub duration_millis: Option<i64>,
-    #[serde(rename = "queueDurationMillis", default, deserialize_with = "lenient")]
-    pub queue_duration_millis: Option<i64>,
-    #[serde(rename = "pauseDurationMillis", default, deserialize_with = "lenient")]
-    pub pause_duration_millis: Option<i64>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    pub stages: Option<Vec<ApiPipelineNode>>,
+api_struct! {
+    #[derive(PartialEq, Eq)]
+    pub struct PipelineInfo {
+        queue_duration_millis: i64,
+        @list stages: ApiPipelineNode,
+        @skip failure: Option<BuildFailure>,
+    }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiPipelineNodeLog {
-    #[serde(default, deserialize_with = "lenient")]
-    pub text: Option<String>,
-    #[serde(rename = "hasMore", default, deserialize_with = "lenient")]
-    pub has_more: Option<bool>,
-    #[serde(rename = "consoleUrl", default, deserialize_with = "lenient")]
-    pub console_url: Option<String>,
+api_struct! {
+    pub struct ApiPipelineNodeLog {
+        text: String,
+        has_more: bool,
+        console_url: String,
+    }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiPendingInputParameter {
-    #[serde(rename = "type", default, deserialize_with = "lenient")]
-    pub kind: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub name: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub description: Option<String>,
+api_struct! {
+    pub(crate) struct ApiPendingInputParameter {
+        @rename("type") kind: String,
+        name: String,
+        description: String,
+    }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApiPendingInputAction {
-    #[serde(default, deserialize_with = "lenient")]
-    pub id: Option<String>,
-    #[serde(rename = "proceedText", default, deserialize_with = "lenient")]
-    pub proceed_text: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub message: Option<String>,
-    /// `None` when absent or not a list: Jenkins gave no parameter metadata.
-    /// Entries that are not objects become unnamed parameters.
-    #[serde(default, deserialize_with = "lenient")]
-    pub inputs: Option<Vec<serde_json::Value>>,
-    #[serde(rename = "proceedUrl", default, deserialize_with = "lenient")]
-    pub proceed_url: Option<String>,
-    #[serde(rename = "abortUrl", default, deserialize_with = "lenient")]
-    pub abort_url: Option<String>,
-    #[serde(rename = "redirectApprovalUrl", default, deserialize_with = "lenient")]
-    pub redirect_approval_url: Option<String>,
+api_struct! {
+    pub(crate) struct ApiPendingInputAction {
+        id: String,
+        proceed_text: String,
+        message: String,
+        inputs: Vec<serde_json::Value>,
+        proceed_url: String,
+        abort_url: String,
+        redirect_approval_url: String,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -611,50 +467,31 @@ pub struct ApiPendingInputAction {
 pub struct BuildParameter {
     pub name: String,
     pub value: String,
-    /// Jenkins does not report the value (a password parameter), so `value`
-    /// is a placeholder, not what the build ran with.
     #[serde(skip)]
     pub hidden: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Revision {
-    /// Basename of `remote_url`; a convenience label that can collide.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub repo: Option<String>,
-    /// First remote URL Jenkins reported.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub remote_url: Option<String>,
-    pub remote_urls: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    pub sha: String,
-    /// History only: this repo's SHA in the next older build on the page.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub previous_sha: Option<String>,
-    /// History only: whether the build's commit list covers
-    /// `previous_sha..sha`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub changes_since_previous: Option<ChangesSincePrevious>,
+model_struct! {
+    #[derive(Deserialize)]
+    pub struct Revision {
+        @opt repo: String,
+        @opt remote_url: String,
+        remote_urls: Vec<String>,
+        @opt branch: String,
+        sha: String,
+        @opt_default previous_sha: String,
+        @opt_default changes_since_previous: ChangesSincePrevious,
+    }
 }
 
-/// How a build's commit list relates to the previous build's checkout of
-/// the same repo. The git plugin lists commits since the last build of the
-/// same branch, so after a branch switch its list (if any) has another base.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChangesSincePrevious {
-    /// Same commit as the previous build.
     Unchanged,
-    /// The build's change set for this repo is exactly what is new.
     Listed,
-    /// The commit moved but Jenkins listed nothing for that range: compare
-    /// `previous_sha..sha` on the git host.
     Unlisted,
 }
 
-/// The branch a build ran, and where the CLI read it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResolvedBranch {
     pub name: String,
@@ -664,9 +501,7 @@ pub struct ResolvedBranch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BranchSource {
-    /// A build parameter, as `branch` reports it.
     Parameter,
-    /// The git checkout recorded by the git plugin.
     Revision,
 }
 
@@ -684,12 +519,12 @@ pub enum ParameterType {
 impl ParameterType {
     pub fn as_str(self) -> &'static str {
         match self {
-            ParameterType::String => "string",
-            ParameterType::Text => "text",
-            ParameterType::Boolean => "boolean",
-            ParameterType::Choice => "choice",
-            ParameterType::Password => "password",
-            ParameterType::Unknown => "unknown",
+            Self::String => "string",
+            Self::Text => "text",
+            Self::Boolean => "boolean",
+            Self::Choice => "choice",
+            Self::Password => "password",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -704,44 +539,35 @@ pub enum ParameterDefault {
 impl ParameterDefault {
     pub fn text(&self) -> String {
         match self {
-            ParameterDefault::Text(text) => text.clone(),
-            ParameterDefault::Flag(flag) => flag.to_string(),
+            Self::Text(text) => text.clone(),
+            Self::Flag(flag) => flag.to_string(),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JobParameterDefinition {
-    pub name: String,
-    #[serde(rename = "type")]
-    pub kind: ParameterType,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_value: Option<ParameterDefault>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub choices: Option<Vec<String>>,
-    pub sensitive: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub jenkins_class: Option<String>,
+model_struct! {
+    pub struct JobParameterDefinition {
+        name: String,
+        @rename("type") kind: ParameterType,
+        @opt description: String,
+        @opt default_value: ParameterDefault,
+        @opt choices: Vec<String>,
+        sensitive: bool,
+        @opt jenkins_class: String,
+    }
 }
 
-/// A Pipeline stage as `wfapi/describe` reports it.
 pub type PipelineStage = ApiPipelineNode;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BuildFailure {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stage_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub step_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+model_struct! {
+    #[derive(Default)]
+    pub struct BuildFailure {
+        @opt stage_name: String,
+        @opt step_name: String,
+        @opt reason: String,
+    }
 }
 
-/// A job's last build as bulk discovery reports it. Stored in the job cache.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobLastBuild {
@@ -763,9 +589,6 @@ pub struct JobLastBuild {
     pub estimated_duration_ms: Option<i64>,
 }
 
-/// Job metadata. `disabled` and `last_build` are absent when the activity
-/// state is unknown (a cache written before they were collected);
-/// `last_build: Some(None)` means Jenkins reported the job was never built.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JenkinsJob {
@@ -785,21 +608,18 @@ pub struct JenkinsJob {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_build: Option<Option<JobLastBuild>>,
-    /// Normalized git remote URLs seen in the job's builds (job cache only).
     #[serde(
         default,
         deserialize_with = "lenient_list",
         skip_serializing_if = "Option::is_none"
     )]
     pub remotes: Option<Vec<String>>,
-    /// Short branch name from the job's last build (job cache only).
     #[serde(
         default,
         deserialize_with = "lenient",
         skip_serializing_if = "Option::is_none"
     )]
     pub last_built_branch: Option<String>,
-    /// True when the job is a direct branch leaf of a multibranch project (job cache only).
     #[serde(
         default,
         deserialize_with = "lenient",
@@ -816,13 +636,10 @@ pub struct RunningBuild {
     pub build_url: String,
 }
 
-/// One build, the shape shared by build status, job status (its last build)
-/// and history entries.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BuildStatus {
     pub build_number: Option<i64>,
     pub build_url: Option<String>,
-    /// `None` while building or when Jenkins reported no result.
     pub result: Option<String>,
     pub building: bool,
     pub timestamp_ms: Option<i64>,
@@ -831,29 +648,22 @@ pub struct BuildStatus {
     pub queue_time_ms: Option<i64>,
     pub parameters: Option<Vec<BuildParameter>>,
     pub branch: Option<String>,
-    /// `Some(vec![])` means no git checkout; `None` means unknown.
     pub revisions: Option<Vec<Revision>>,
     pub stages: Option<Vec<PipelineStage>>,
     pub triggered_by: Option<String>,
-    /// Job status only.
     pub disabled: Option<bool>,
-    /// History only: where the build failed, when Pipeline data says.
     pub failure: Option<BuildFailure>,
-    /// History only: the commits Jenkins listed, uncapped by the CLI;
-    /// `None` when not requested.
     pub change_sets: Option<Vec<BuildChangeSet>>,
 }
 
 impl BuildStatus {
-    /// Jenkins' result, or `UNKNOWN` when it reported none.
     pub fn result_or_unknown(&self) -> String {
         self.result
             .clone()
-            .filter(|result| !result.is_empty())
+            .filter(|r| !r.is_empty())
             .unwrap_or_else(|| "UNKNOWN".to_string())
     }
 
-    /// `RUNNING` while building, else [`Self::result_or_unknown`].
     pub fn result_label(&self) -> String {
         if self.building {
             "RUNNING".to_string()
@@ -877,20 +687,15 @@ pub struct BuildArtifacts {
     pub artifacts: Vec<ArtifactEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TestFailure {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub suite: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub class_name: Option<String>,
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub duration_ms: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stack_trace: Option<String>,
+model_struct! {
+    pub struct TestFailure {
+        @opt suite: String,
+        @opt class_name: String,
+        name: String,
+        @opt duration_ms: i64,
+        @opt message: String,
+        @opt stack_trace: String,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -921,52 +726,35 @@ pub enum BuildCauseType {
     Other,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BuildCause {
-    #[serde(rename = "type")]
-    pub kind: BuildCauseType,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub user_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub upstream_job: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub upstream_build: Option<i64>,
+model_struct! {
+    pub struct BuildCause {
+        @rename("type") kind: BuildCauseType,
+        @opt summary: String,
+        @opt user_id: String,
+        @opt user_name: String,
+        @opt upstream_job: String,
+        @opt upstream_build: i64,
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BuildChange {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub author: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub timestamp_ms: Option<i64>,
-    /// Full commit message; multiline text is preserved.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub paths: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub paths_truncated: Option<bool>,
+model_struct! {
+    pub struct BuildChange {
+        @opt id: String,
+        @opt author: String,
+        @opt timestamp_ms: i64,
+        @opt message: String,
+        @opt paths: Vec<String>,
+        @opt paths_truncated: bool,
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BuildChangeSet {
-    pub source_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub revision: Option<Revision>,
-    /// `revision` was matched by its head commit in Jenkins' list, so the
-    /// list reaches it; a set matched by elimination may stop short.
-    #[serde(skip)]
-    pub head_listed: bool,
-    pub changes: Vec<BuildChange>,
+model_struct! {
+    pub struct BuildChangeSet {
+        source_type: String,
+        @opt revision: Revision,
+        @skip head_listed: bool,
+        changes: Vec<BuildChange>,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -974,14 +762,12 @@ pub struct BuildChangesReport {
     pub build_number: Option<i64>,
     pub build_url: String,
     pub causes: Vec<BuildCause>,
-    /// As Jenkins returned them: at most limit + 1 commits per set.
     pub change_sets: Vec<BuildChangeSet>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildHistoryPage {
     pub builds: Vec<BuildStatus>,
-    /// The oldest build the controller keeps; older ones were discarded.
     pub oldest_retained_build: Option<i64>,
     pub offset: u64,
     pub limit: u64,
@@ -1006,7 +792,6 @@ pub struct QueueItemSummary {
 pub struct QueueBuildReference {
     pub build_url: Option<String>,
     pub build_number: Option<i64>,
-    /// Jenkins keeps a cancelled item, without an executable, for a while.
     pub cancelled: bool,
 }
 
@@ -1050,10 +835,10 @@ pub enum BuildPermalink {
 impl BuildPermalink {
     pub fn as_str(self) -> &'static str {
         match self {
-            BuildPermalink::LastCompletedBuild => "lastCompletedBuild",
-            BuildPermalink::LastFailedBuild => "lastFailedBuild",
-            BuildPermalink::LastStableBuild => "lastStableBuild",
-            BuildPermalink::LastSuccessfulBuild => "lastSuccessfulBuild",
+            Self::LastCompletedBuild => "lastCompletedBuild",
+            Self::LastFailedBuild => "lastFailedBuild",
+            Self::LastStableBuild => "lastStableBuild",
+            Self::LastSuccessfulBuild => "lastSuccessfulBuild",
         }
     }
 }
@@ -1080,22 +865,6 @@ pub struct TriggerBuildResult {
     pub build_number: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PipelineInfo {
-    pub links: Option<PipelineLinks>,
-    pub id: Option<String>,
-    pub name: Option<String>,
-    pub status: Option<String>,
-    pub start_time_millis: Option<i64>,
-    pub end_time_millis: Option<i64>,
-    pub duration_millis: Option<i64>,
-    pub queue_duration_millis: Option<i64>,
-    pub pause_duration_millis: Option<i64>,
-    /// `None` when Jenkins reported no stages.
-    pub stages: Option<Vec<PipelineStage>>,
-    pub failure: Option<BuildFailure>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PendingInputParameter {
     pub name: String,
@@ -1105,28 +874,20 @@ pub struct PendingInputParameter {
     pub description: Option<String>,
 }
 
-/// A Pipeline `input` step waiting for a decision. URLs are absolute,
-/// validated to sit under the owning build, and absent when Jenkins gave no
-/// usable link for that operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingInputAction {
     pub id: String,
     pub message: String,
     pub proceed_text: Option<String>,
-    /// `None` when Jenkins omitted parameter metadata, so approval cannot be
-    /// proven parameterless.
     pub parameters: Option<Vec<PendingInputParameter>>,
     pub proceed_url: Option<String>,
     pub abort_url: Option<String>,
     pub approval_url: Option<String>,
 }
 
-/// The scripts a Pipeline build ran, as its Replay page shows them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayScripts {
     pub main_script: String,
-    /// Scripts loaded with `load`, keyed by their Replay form field
-    /// (`Script1`), in page order.
     pub loaded_scripts: IndexMap<String, String>,
 }
 

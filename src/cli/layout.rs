@@ -1,8 +1,4 @@
-//! A port of the `--help` text layout of 1.x's libraries: cliui 9 (columns,
-//! padding, right-aligned hints drawn inline) and wrap-ansi 9 in hard-wrap
-//! mode. `help --json` embeds this text, and scripts and agents compare it to
-//! 1.x's, so the algorithm is copied rather than approximated.
-//! Help text carries no ANSI codes, so the escape handling is left out.
+//! Help text layout matching 1.x's cliui 9 + wrap-ansi 9 (hard-wrap, trim).
 
 use console::measure_text_width;
 
@@ -10,33 +6,24 @@ fn width_of(text: &str) -> i64 {
     measure_text_width(text) as i64
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Align {
-    Left,
-    Right,
+fn spaces(count: i64) -> String {
+    " ".repeat(count.max(0) as usize)
 }
 
-/// One cell: text plus `[top, right, bottom, left]` padding.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Col {
-    pub text: String,
-    pub padding: [i64; 4],
-    pub width: Option<i64>,
-    pub align: Align,
+    text: String,
+    padding: [i64; 4], // [top, right, bottom, left]
+    width: Option<i64>,
+    right_align: bool,
 }
-
-const TOP: usize = 0;
-const RIGHT: usize = 1;
-const BOTTOM: usize = 2;
-const LEFT: usize = 3;
 
 impl Col {
     pub fn new(text: &str) -> Col {
         Col {
             text: text.to_string(),
-            padding: [0, 0, 0, 0],
+            padding: [0; 4],
             width: None,
-            align: Align::Left,
+            right_align: false,
         }
     }
 
@@ -51,246 +38,144 @@ impl Col {
     }
 
     pub fn align_right(mut self) -> Col {
-        self.align = Align::Right;
+        self.right_align = true;
         self
     }
 
-    /// Leading and trailing whitespace become padding, but the text keeps it
-    /// too, as 1.x laid it out.
-    fn from_string(text: &str) -> Col {
-        Col::new(text).padding(measure_padding(text))
+    fn padded_text(text: &str, trim: bool) -> Col {
+        let leading = (text.len() - text.trim_start().len()) as i64;
+        let trailing = (text.len() - text.trim_end().len()) as i64;
+        Col::new(if trim { text.trim() } else { text }).padding([0, trailing, 0, leading])
     }
-}
-
-fn measure_padding(text: &str) -> [i64; 4] {
-    let leading = text.len() - text.trim_start().len();
-    let trailing = text.len() - text.trim_end().len();
-    [0, trailing as i64, 0, leading as i64]
-}
-
-struct Row {
-    cols: Vec<Col>,
-    span: bool,
-}
-
-struct Line {
-    text: String,
-    span: bool,
-    hidden: bool,
 }
 
 pub struct Ui {
     width: i64,
-    rows: Vec<Row>,
+    lines: Vec<(String, bool, bool)>, // (text, span, hidden)
 }
 
 impl Ui {
     pub fn new(width: i64) -> Ui {
         Ui {
             width,
-            rows: Vec::new(),
+            lines: Vec::new(),
         }
     }
 
     pub fn div(&mut self, cols: Vec<Col>) {
-        self.rows.push(Row { cols, span: false });
+        self.push_row(cols, false);
     }
 
-    /// A row whose next row may be drawn on the same line when it fits
-    /// (1.x put the `[string]` hints there).
     pub fn span(&mut self, cols: Vec<Col>) {
-        self.rows.push(Row { cols, span: true });
+        self.push_row(cols, true);
     }
 
-    /// Text with a tab or newline goes through the layout DSL of 1.x's cliui,
-    /// other text becomes one padded column.
     pub fn div_text(&mut self, text: &str) {
-        if text.contains(['\t', '\n']) {
-            self.apply_layout_dsl(text);
+        if text.contains('\n') {
+            for line in text.split('\n') {
+                self.div(vec![Col::padded_text(line, true)]);
+            }
         } else {
-            self.div(vec![Col::from_string(text)]);
+            self.div(vec![Col::padded_text(text, false)]);
         }
     }
 
-    /// `ui.div()`: an empty row.
     pub fn blank(&mut self) {
-        self.div(vec![Col::from_string("")]);
+        self.div(vec![Col::new("")]);
     }
 
-    fn apply_layout_dsl(&mut self, text: &str) {
-        let rows: Vec<Vec<&str>> = text
-            .split('\n')
-            .map(|row| row.split('\t').collect())
-            .collect();
-        let mut left_column_width = 0;
-        for columns in &rows {
-            if columns.len() > 1 && width_of(columns[0]) > left_column_width {
-                left_column_width = (self.width / 2).min(width_of(columns[0]));
+    fn push_row(&mut self, mut cols: Vec<Col>, span: bool) {
+        let mut unset = cols.len() as i64;
+        let mut remaining = self.width;
+        for col in &cols {
+            if let Some(w) = col.width {
+                unset -= 1;
+                remaining -= w;
             }
         }
-        for columns in rows {
-            let count = columns.len();
-            let cols = columns
-                .iter()
-                .enumerate()
-                .map(|(index, column)| Col {
-                    text: column.trim().to_string(),
-                    padding: measure_padding(column),
-                    width: if index == 0 && count > 1 {
-                        Some(left_column_width)
-                    } else {
-                        None
-                    },
-                    align: Align::Left,
-                })
+        let unset_w = if unset > 0 {
+            remaining.div_euclid(unset)
+        } else {
+            0
+        };
+        let mut rrows: Vec<Vec<String>> = Vec::new();
+        for (c, col) in cols.iter_mut().enumerate() {
+            let w = col
+                .width
+                .unwrap_or_else(|| unset_w.max(1 + col.padding[3] + col.padding[1]));
+            col.width = Some(w);
+            let mut wrapped: Vec<String> = wrap(&col.text, w - col.padding[3] - col.padding[1])
+                .split('\n')
+                .map(str::to_string)
                 .collect();
-            self.div(cols);
+            for _ in 0..col.padding[0] {
+                wrapped.insert(0, String::new());
+            }
+            for _ in 0..col.padding[2] {
+                wrapped.push(String::new());
+            }
+            for (r, text) in wrapped.into_iter().enumerate() {
+                if rrows.len() <= r {
+                    rrows.push(Vec::new());
+                }
+                while rrows[r].len() < c {
+                    rrows[r].push(String::new());
+                }
+                rrows[r].push(text);
+            }
+        }
+        for (r, rrow) in rrows.into_iter().enumerate() {
+            let mut line = String::new();
+            for (c, mut ts) in rrow.into_iter().enumerate() {
+                let col = &cols[c];
+                let wrap_w = col.width.unwrap_or(0) - col.padding[3] - col.padding[1];
+                let cell_w = width_of(&ts);
+                if wrap_w > cell_w {
+                    ts.push_str(&spaces(wrap_w - cell_w));
+                }
+                if col.right_align {
+                    let t = ts.trim();
+                    let tw = width_of(t);
+                    ts = if tw < wrap_w {
+                        format!("{}{t}", spaces(wrap_w - tw))
+                    } else {
+                        t.to_string()
+                    };
+                }
+                line.push_str(&spaces(col.padding[3]));
+                line.push_str(&ts);
+                line.push_str(&spaces(col.padding[1]));
+                if r == 0
+                    && let Some(prev) = self.lines.last_mut().filter(|p| p.1)
+                {
+                    let leading = (line.len() - line.trim_start_matches(' ').len()) as i64;
+                    let target = prev.0.trim_end();
+                    let target_w = width_of(target);
+                    if leading >= target_w {
+                        prev.2 = true;
+                        line = format!(
+                            "{target}{}{}",
+                            spaces(leading - target_w),
+                            line.trim_start()
+                        );
+                    }
+                }
+            }
+            self.lines
+                .push((line.trim_end_matches(' ').to_string(), span, false));
         }
     }
 
-    pub fn render(mut self) -> String {
-        let mut lines: Vec<Line> = Vec::new();
-        let width = self.width;
-        for row in &mut self.rows {
-            row_to_string(width, row, &mut lines);
-        }
-        lines
+    pub fn render(self) -> String {
+        self.lines
             .into_iter()
-            .filter(|line| !line.hidden)
-            .map(|line| line.text)
+            .filter(|(_, _, hidden)| !hidden)
+            .map(|(text, _, _)| text)
             .collect::<Vec<_>>()
             .join("\n")
     }
 }
 
-fn negate_padding(col: &Col) -> i64 {
-    col.width.unwrap_or(0) - col.padding[LEFT] - col.padding[RIGHT]
-}
-
-fn column_widths(total: i64, row: &[Col]) -> Vec<i64> {
-    let mut unset = row.len() as i64;
-    let mut remaining = total;
-    for col in row {
-        if let Some(width) = col.width {
-            unset -= 1;
-            remaining -= width;
-        }
-    }
-    let unset_width = if unset > 0 {
-        remaining.div_euclid(unset)
-    } else {
-        0
-    };
-    row.iter()
-        .map(|col| match col.width {
-            Some(width) => width,
-            None => unset_width.max(1 + col.padding[LEFT] + col.padding[RIGHT]),
-        })
-        .collect()
-}
-
-/// Each column's wrapped lines, laid out as rows of cells.
-fn rasterize(total: i64, row: &mut [Col]) -> Vec<Vec<String>> {
-    let widths = column_widths(total, row);
-    let mut rrows: Vec<Vec<String>> = Vec::new();
-    for (c, col) in row.iter_mut().enumerate() {
-        col.width = Some(widths[c]);
-        let mut wrapped: Vec<String> = wrap(&col.text, negate_padding(col))
-            .split('\n')
-            .map(str::to_string)
-            .collect();
-        for _ in 0..col.padding[TOP] {
-            wrapped.insert(0, String::new());
-        }
-        for _ in 0..col.padding[BOTTOM] {
-            wrapped.push(String::new());
-        }
-        for (r, text) in wrapped.into_iter().enumerate() {
-            if rrows.len() <= r {
-                rrows.push(Vec::new());
-            }
-            let rrow = &mut rrows[r];
-            while rrow.len() < c {
-                rrow.push(String::new());
-            }
-            rrow.push(text);
-        }
-    }
-    rrows
-}
-
-fn row_to_string(total: i64, row: &mut Row, lines: &mut Vec<Line>) {
-    let rrows = rasterize(total, &mut row.cols);
-    for (r, rrow) in rrows.into_iter().enumerate() {
-        let mut line = String::new();
-        for (c, cell) in rrow.into_iter().enumerate() {
-            let col = &row.cols[c];
-            let wrap_width = negate_padding(col);
-            let mut ts = cell;
-            let cell_width = width_of(&ts);
-            if wrap_width > cell_width {
-                ts.push_str(&spaces(wrap_width - cell_width));
-            }
-            if col.align == Align::Right {
-                ts = align_right(&ts, wrap_width);
-                let ts_width = width_of(&ts);
-                if ts_width < wrap_width {
-                    ts.push_str(&spaces(col.width.unwrap_or(0) - ts_width - 1));
-                }
-            }
-            line.push_str(&spaces(col.padding[LEFT]));
-            line.push_str(&ts);
-            line.push_str(&spaces(col.padding[RIGHT]));
-            if r == 0 && !lines.is_empty() {
-                line = render_inline(line, lines);
-            }
-        }
-        lines.push(Line {
-            text: line.trim_end_matches(' ').to_string(),
-            span: row.span,
-            hidden: false,
-        });
-    }
-}
-
-/// Draws `source` onto the previous (span) line when its leading spaces
-/// leave room for the previous line's text.
-fn render_inline(source: String, lines: &mut [Line]) -> String {
-    let Some(previous) = lines.last_mut() else {
-        return source;
-    };
-    if !previous.span {
-        return source;
-    }
-    let leading = (source.len() - source.trim_start_matches(' ').len()) as i64;
-    let target = previous.text.trim_end().to_string();
-    let target_width = width_of(&target);
-    if leading < target_width {
-        return source;
-    }
-    previous.hidden = true;
-    format!(
-        "{target}{}{}",
-        spaces(leading - target_width),
-        source.trim_start()
-    )
-}
-
-fn align_right(text: &str, width: i64) -> String {
-    let trimmed = text.trim();
-    let text_width = width_of(trimmed);
-    if text_width < width {
-        format!("{}{trimmed}", spaces(width - text_width))
-    } else {
-        trimmed.to_string()
-    }
-}
-
-fn spaces(count: i64) -> String {
-    " ".repeat(count.max(0) as usize)
-}
-
-/// 1.x's wrap-ansi 9 with `{ hard: true }` (and its default `trim: true`), per line.
 pub fn wrap(text: &str, columns: i64) -> String {
     text.replace("\r\n", "\n")
         .split('\n')
@@ -303,85 +188,59 @@ fn wrap_line(text: &str, columns: i64) -> String {
     if text.trim().is_empty() {
         return String::new();
     }
-    let words: Vec<&str> = text.split(' ').collect();
-    let mut rows: Vec<String> = vec![String::new()];
-    for (index, word) in words.iter().enumerate() {
-        let last = rows.len() - 1;
-        rows[last] = rows[last].trim_start().to_string();
-        let mut row_length = width_of(&rows[last]);
-        if index != 0 && row_length > 0 {
-            rows[last].push(' ');
-            row_length += 1;
+    let mut rows = vec![String::new()];
+    for (index, word) in text.split(' ').enumerate() {
+        let last = rows.last_mut().unwrap();
+        *last = last.trim_start().to_string();
+        let mut row_len = width_of(last);
+        if index != 0 && row_len > 0 {
+            last.push(' ');
+            row_len += 1;
         }
-        let length = width_of(word);
-        if length > columns {
-            let remaining = columns - row_length;
-            // Float division, as 1.x did it: a narrow column (width 0 on an
-            // 8-column terminal) gives Infinity or NaN here instead of a
-            // panic.
-            let breaks_this_line = 1.0 + js_floor_div(length - remaining - 1, columns);
-            let breaks_next_line = js_floor_div(length - 1, columns);
-            if breaks_next_line < breaks_this_line {
+        let len = width_of(word);
+        if len > columns {
+            let breaks_here =
+                1.0 + ((len - (columns - row_len) - 1) as f64 / columns as f64).floor();
+            let breaks_next = ((len - 1) as f64 / columns as f64).floor();
+            if breaks_next < breaks_here {
                 rows.push(String::new());
             }
             wrap_word(&mut rows, word, columns);
-            continue;
+        } else {
+            if row_len + len > columns && row_len > 0 && len > 0 {
+                rows.push(String::new());
+            }
+            rows.last_mut().unwrap().push_str(word);
         }
-        if row_length + length > columns && row_length > 0 && length > 0 {
-            rows.push(String::new());
-        }
-        let last = rows.len() - 1;
-        rows[last].push_str(word);
     }
     rows.iter()
-        .map(|row| trim_spaces_right(row))
+        .map(|r| r.trim_end_matches(' '))
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn js_floor_div(dividend: i64, divisor: i64) -> f64 {
-    (dividend as f64 / divisor as f64).floor()
-}
-
-/// Splits a word longer than a row across rows, filling the current row first.
 fn wrap_word(rows: &mut Vec<String>, word: &str, columns: i64) {
-    let characters: Vec<char> = word.chars().collect();
+    let chars: Vec<char> = word.chars().collect();
     let mut visible = width_of(rows.last().map(String::as_str).unwrap_or(""));
-    for (index, character) in characters.iter().enumerate() {
-        let character_width = width_of(&character.to_string());
-        if visible + character_width <= columns {
-            if let Some(last) = rows.last_mut() {
-                last.push(*character);
-            }
+    let mut buf = [0u8; 4];
+    for (i, &ch) in chars.iter().enumerate() {
+        let cw = width_of(ch.encode_utf8(&mut buf));
+        if visible + cw <= columns {
+            rows.last_mut().unwrap().push(ch);
         } else {
-            rows.push(character.to_string());
+            rows.push(ch.to_string());
             visible = 0;
         }
-        visible += character_width;
-        if visible == columns && index < characters.len() - 1 {
+        visible += cw;
+        if visible == columns && i + 1 < chars.len() {
             rows.push(String::new());
             visible = 0;
         }
     }
-    if visible == 0 && rows.len() > 1 && rows.last().is_some_and(|last| !last.is_empty()) {
-        let last = rows.pop().unwrap_or_default();
-        if let Some(previous) = rows.last_mut() {
-            previous.push_str(&last);
-        }
+    if visible == 0 && rows.len() > 1 && rows.last().is_some_and(|l| !l.is_empty()) {
+        let tail = rows.pop().unwrap_or_default();
+        rows.last_mut().unwrap().push_str(&tail);
     }
-}
-
-/// Drops trailing space-separated words that have no visible width.
-fn trim_spaces_right(text: &str) -> String {
-    let words: Vec<&str> = text.split(' ').collect();
-    let mut last = words.len();
-    while last > 0 && width_of(words[last - 1]) == 0 {
-        last -= 1;
-    }
-    if last == words.len() {
-        return text.to_string();
-    }
-    format!("{}{}", words[..last].join(" "), words[last..].join(""))
 }
 
 #[cfg(test)]

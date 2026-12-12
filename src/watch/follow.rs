@@ -100,13 +100,7 @@ pub struct BuildFollower<'a> {
     build_url: Option<String>,
     build_number: Option<i64>,
     queue_url: Option<String>,
-    /// The job's last build number before the followed build could start,
-    /// 0 for none; `None` until known. Only a newer build is the followed
-    /// one.
     baseline: Option<i64>,
-    /// `FollowTarget::Job`: with neither a build nor a queue item known,
-    /// take the job's queued or last build rather than wait for one above
-    /// the baseline.
     any_job_build: bool,
     controls: Option<WatchControls>,
     interval_ms: Option<u64>,
@@ -114,25 +108,11 @@ pub struct BuildFollower<'a> {
     outage: JenkinsOutage,
     started_at: Instant,
     completed_polls: u64,
-    /// Set after a poll that left nothing new: wait before the next one.
     delay_ms: Option<u64>,
     events: VecDeque<FollowEvent>,
 }
 
-/// What a cancel key did.
-enum Cancelled {
-    /// Jenkins was asked to stop this build.
-    Build {
-        build_url: String,
-        build_number: Option<i64>,
-    },
-    /// The queue item was cancelled.
-    Queue(String),
-}
-
 impl<'a> BuildFollower<'a> {
-    /// `interval_ms` is `--interval`, `None` to ramp up; `controls` are the
-    /// watch keys, when the caller listens for them.
     pub fn new(
         session: &'a Session,
         target: FollowTarget,
@@ -184,7 +164,6 @@ impl<'a> BuildFollower<'a> {
         }
     }
 
-    /// Whether Esc and `c` are read.
     pub fn has_controls(&self) -> bool {
         self.controls.is_some()
     }
@@ -197,23 +176,23 @@ impl<'a> BuildFollower<'a> {
         self.build_number
     }
 
-    /// The next event. Waits between polls; an error is one Jenkins
-    /// answered with, or an outage that outlasted its limit.
     pub async fn next(&mut self) -> Result<FollowEvent, CliError> {
         loop {
             if let Some(event) = self.events.pop_front() {
                 return Ok(event);
             }
             if let Some(delay_ms) = self.delay_ms.take() {
-                // The timeout holds whatever the interval or outage delay.
-                let left_ms = self.timeout_ms.map(|timeout| {
-                    timeout.saturating_sub(self.started_at.elapsed().as_millis() as u64)
-                });
-                let delay_ms = left_ms.map_or(delay_ms, |left_ms| delay_ms.min(left_ms));
-                wait_for_poll_interval(self.controls.as_ref(), delay_ms).await;
+                let left_ms = self
+                    .timeout_ms
+                    .map(|t| t.saturating_sub(self.started_at.elapsed().as_millis() as u64));
+                wait_for_poll_interval(
+                    self.controls.as_ref(),
+                    left_ms.map_or(delay_ms, |l| delay_ms.min(l)),
+                )
+                .await;
             }
             let elapsed_ms = self.started_at.elapsed().as_millis() as u64;
-            if self.timeout_ms.is_some_and(|timeout| elapsed_ms >= timeout) {
+            if self.timeout_ms.is_some_and(|t| elapsed_ms >= t) {
                 return Ok(FollowEvent::TimedOut { elapsed_ms });
             }
             if let Some(event) = self.read_keys().await {
@@ -221,15 +200,9 @@ impl<'a> BuildFollower<'a> {
             }
             match self.poll(elapsed_ms).await {
                 Ok(event) => {
-                    // Ahead of what this poll found, which may be the last
-                    // event a caller reads.
-                    let mut recovered = None;
-                    self.outage
-                        .recovered(&mut |message| recovered = Some(outage_event(message)));
-                    if let Some(recovered) = recovered {
-                        self.events.push_front(recovered);
+                    if let Some(msg) = self.outage.recovered() {
+                        self.events.push_front(FollowEvent::Outage(msg));
                     }
-                    // `None`: the queue item became a build; poll it at once.
                     if let Some(event) = event {
                         if matches!(
                             event,
@@ -245,18 +218,16 @@ impl<'a> BuildFollower<'a> {
                     }
                 }
                 Err(error) => {
-                    let events = &mut self.events;
-                    let delay_ms = self.outage.retry_delay_ms(error, &mut |message| {
-                        events.push_back(outage_event(message))
-                    })?;
+                    let (delay_ms, notice) = self.outage.retry_delay_ms(error)?;
+                    if let Some(msg) = notice {
+                        self.events.push_back(FollowEvent::Outage(msg));
+                    }
                     self.delay_ms = Some(delay_ms);
                 }
             }
         }
     }
 
-    /// One poll: the build's status once it is known, else its queue item,
-    /// else the job's builds. `None` when the build just became known.
     async fn poll(&mut self, elapsed_ms: u64) -> Result<Option<FollowEvent>, CliError> {
         let client = &self.session.client;
         if let Some(build_url) = self.build_url.clone() {
@@ -267,7 +238,7 @@ impl<'a> BuildFollower<'a> {
             let build_url = status
                 .build_url
                 .clone()
-                .filter(|url| !url.is_empty())
+                .filter(|u| !u.is_empty())
                 .unwrap_or(build_url);
             return Ok(Some(FollowEvent::Finished {
                 status: Box::new(status),
@@ -280,23 +251,22 @@ impl<'a> BuildFollower<'a> {
             {
                 self.baseline = Some(last_build_number(client, job_url).await?);
             }
-            let item = client.get_queue_build(&queue_url).await?;
-            match item {
-                Some(item) => {
-                    if let Some(build_url) = item.build_url {
-                        self.started(build_url, item.build_number);
-                        return Ok(None);
-                    }
-                    if item.cancelled {
-                        return Ok(Some(FollowEvent::QueueCancelled));
-                    }
+            match client.get_queue_build(&queue_url).await? {
+                Some(item) if item.build_url.is_some() => {
+                    self.started(item.build_url.unwrap(), item.build_number);
+                    return Ok(None);
                 }
-                // The job's build is only a fallback once the queue item is
-                // gone. Without the job nothing else names the build, so
-                // waiting would never end.
+                Some(item) if item.cancelled => return Ok(Some(FollowEvent::QueueCancelled)),
+                Some(_) => {}
                 None => {
                     let (Some(job_url), Some(baseline)) = (&self.job_url, self.baseline) else {
-                        return Err(queue_item_gone(&queue_url));
+                        return Err(CliError::new(
+                            ErrorCode::QueueItemNotFound,
+                            format!(
+                                "Queue item {queue_url} is not in the queue: its build already started, or it never existed."
+                            ),
+                            "Jenkins forgets a queue item 5 minutes after it leaves the queue. Find its build with `jenkins-cli history`.",
+                        ));
                     };
                     if let Some(build) = find_watched_build(client, job_url, Some(baseline)).await?
                     {
@@ -312,9 +282,6 @@ impl<'a> BuildFollower<'a> {
             .clone()
             .expect("a follow target names a build, a queue item or a job");
         if self.any_job_build {
-            // A queued build is the one to wait for: the job's last build
-            // ran before it. The baseline is read before the queue, so a
-            // build leaving the queue in between is newer than it.
             let baseline = last_build_number(client, &job_url).await?;
             let items = client.list_queue_items().await?;
             if let Some(item) = find_queue_item_for_job(&items, &job_url) {
@@ -322,8 +289,6 @@ impl<'a> BuildFollower<'a> {
                 self.baseline = Some(baseline);
                 return Ok(None);
             }
-            // Read again: a build that left the queue after the first read
-            // is the job's last build now.
             if let Some(last) = client.get_last_build(&job_url).await? {
                 self.started(last.build_url, Some(last.build_number));
                 return Ok(None);
@@ -342,112 +307,82 @@ impl<'a> BuildFollower<'a> {
         self.events.push_back(FollowEvent::Started { build_url });
     }
 
-    /// Esc stops following; `c` cancels the build or its queue item.
     async fn read_keys(&mut self) -> Option<FollowEvent> {
-        let controls = self.controls.as_ref()?;
-        match controls.action()? {
+        let action = self.controls.as_ref()?.action()?;
+        match action {
             WatchAction::Stop => Some(FollowEvent::Stopped),
             WatchAction::Cancel => {
-                controls.clear();
-                Some(match self.cancel().await {
-                    Ok(Cancelled::Build {
-                        build_url,
-                        build_number,
-                    }) => {
-                        let message = format!("Cancellation requested for build: {build_url}");
-                        self.queue_url = None;
-                        self.build_url = Some(build_url);
-                        self.build_number = build_number.or(self.build_number);
-                        FollowEvent::StopRequested { message }
-                    }
-                    Ok(Cancelled::Queue(queue_url)) => FollowEvent::QueueItemCancelled {
-                        message: format!("Cancelled queue item: {queue_url}"),
-                    },
-                    Err(error) => FollowEvent::CancelFailed(error),
-                })
+                self.controls.as_ref()?.clear();
+                Some(
+                    self.cancel()
+                        .await
+                        .unwrap_or_else(FollowEvent::CancelFailed),
+                )
             }
         }
     }
 
-    /// Cancels what is followed: its build, else its queue item. Before
-    /// either is known, a triggered build is only one above the baseline;
-    /// a job's is its running build or newest queue item.
-    async fn cancel(&self) -> Result<Cancelled, CliError> {
-        // Following itself reads only, but the cancel key writes to Jenkins.
+    async fn stop_and_track(
+        &mut self,
+        build_url: String,
+        build_number: Option<i64>,
+    ) -> Result<FollowEvent, CliError> {
+        self.session.client.stop_build(&build_url).await?;
+        let message = format!("Cancellation requested for build: {build_url}");
+        self.queue_url = None;
+        self.build_url = Some(build_url);
+        self.build_number = build_number.or(self.build_number);
+        Ok(FollowEvent::StopRequested { message })
+    }
+
+    async fn cancel(&mut self) -> Result<FollowEvent, CliError> {
         assert_protected_mutation_allowed(&self.session.env)?;
         let client = &self.session.client;
-        if let Some(build_url) = self.build_url.as_deref() {
-            client.stop_build(build_url).await?;
-            return Ok(Cancelled::Build {
-                build_url: build_url.to_string(),
-                build_number: None,
-            });
+        if let Some(build_url) = self.build_url.clone() {
+            return self.stop_and_track(build_url, None).await;
         }
-        if let Some(queue_url) = self.queue_url.as_deref() {
-            if client.cancel_queue_item(queue_url).await? {
-                return Ok(Cancelled::Queue(queue_url.to_string()));
+        if let Some(queue_url) = self.queue_url.clone() {
+            if client.cancel_queue_item(&queue_url).await? {
+                return Ok(FollowEvent::QueueItemCancelled {
+                    message: format!("Cancelled queue item: {queue_url}"),
+                });
             }
-            // The job's running build may be someone else's, so it is no
-            // stand-in for the followed queue item.
             return Err(CliError::new(
                 ErrorCode::NoActiveBuild,
                 format!("Queue item {queue_url} is no longer in the queue; nothing was cancelled."),
-                vec!["The watch continues. Press c again once the build has started.".to_string()],
+                "The watch continues. Press c again once the build has started.",
             ));
         }
-        if let Some(job_url) = self.job_url.as_deref() {
+        if let Some(job_url) = self.job_url.clone() {
             if !self.any_job_build {
                 let started =
-                    started_triggered_build(client, job_url, self.baseline.unwrap_or(0)).await?;
-                client.stop_build(&started.build_url).await?;
-                return Ok(Cancelled::Build {
-                    build_url: started.build_url,
-                    build_number: None,
-                });
+                    started_triggered_build(client, &job_url, self.baseline.unwrap_or(0)).await?;
+                return self.stop_and_track(started.build_url, None).await;
             }
-            if let Some(last) = client.get_last_build(job_url).await?
+            if let Some(last) = client.get_last_build(&job_url).await?
                 && last.building
             {
-                client.stop_build(&last.build_url).await?;
-                return Ok(Cancelled::Build {
-                    build_url: last.build_url,
-                    build_number: Some(last.build_number),
-                });
+                return self
+                    .stop_and_track(last.build_url, Some(last.build_number))
+                    .await;
             }
             let items = client.list_queue_items().await?;
-            if let Some(item) = find_queue_item_for_job(&items, job_url)
+            if let Some(item) = find_queue_item_for_job(&items, &job_url)
                 && client.cancel_queue_item(&item.queue_url).await?
             {
-                return Ok(Cancelled::Queue(item.queue_url.clone()));
+                return Ok(FollowEvent::QueueItemCancelled {
+                    message: format!("Cancelled queue item: {}", item.queue_url),
+                });
             }
         }
         Err(CliError::new(
             ErrorCode::NoActiveBuild,
             "No running or queued build found for the current watch.",
-            vec!["The build may have already completed.".to_string()],
+            "The build may have already completed.",
         ))
     }
 }
 
-/// A queue item Jenkins no longer has (404), followed without its job.
-fn queue_item_gone(queue_url: &str) -> CliError {
-    CliError::new(
-        ErrorCode::QueueItemNotFound,
-        format!(
-            "Queue item {queue_url} is not in the queue: its build already started, or it never existed."
-        ),
-        vec![
-            "Jenkins forgets a queue item 5 minutes after it leaves the queue. Find its build with `jenkins-cli history`."
-                .to_string(),
-        ],
-    )
-}
-
-fn outage_event(message: &str) -> FollowEvent {
-    FollowEvent::Outage(message.to_string())
-}
-
-/// The job's last build number, 0 when it has none.
 async fn last_build_number(client: &JenkinsClient, job_url: &str) -> Result<i64, CliError> {
     Ok(client
         .get_last_build(job_url)

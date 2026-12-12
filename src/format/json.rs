@@ -4,13 +4,14 @@
 use serde::{Serialize, Serializer};
 
 use crate::jenkins::changes::{ChangeFilter, resolve_branch};
+#[cfg(test)]
+use crate::jenkins::models::PipelineStage;
 use crate::jenkins::models::{
     BuildChangeSet, BuildFailure, BuildParameter, BuildStatus, NodeSummary, NodesSummary,
-    PipelineStage, QueueItemSummary, ResolvedBranch, Revision, RunningBuild, TriggerBuildResult,
+    QueueItemSummary, ResolvedBranch, Revision, RunningBuild, TriggerBuildResult,
 };
 use crate::jenkins::urls::canonical_job_url;
 
-/// A number as `JSON.stringify` writes it: `3`, not `3.0`.
 pub fn js_number<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
     if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
         serializer.serialize_i64(*value as i64)
@@ -19,50 +20,73 @@ pub fn js_number<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JsonStage {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub duration_ms: Option<i64>,
+/// Emits a `#[derive(Serialize)]` `camelCase` struct where `@opt` fields skip `None`
+/// and `@js` fields serialize via `js_number`.
+macro_rules! json_struct {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident $(<$lt:lifetime>)? {
+            $($body:tt)*
+        }
+    ) => {
+        json_struct!(@fields [$(#[$meta])* $vis struct $name $(<$lt>)?] [] $($body)*);
+    };
+    (@fields [$($hdr:tt)*] [$($acc:tt)*]) => {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        $($hdr)* { $($acc)* }
+    };
+    (@fields $hdr:tt [$($acc:tt)*] $(#[$m:meta])* $v:vis $f:ident : @opt $ty:ty, $($rest:tt)*) => {
+        json_struct!(@fields $hdr [
+            $($acc)* $(#[$m])* #[serde(skip_serializing_if = "Option::is_none")] $v $f: Option<$ty>,
+        ] $($rest)*);
+    };
+    (@fields $hdr:tt [$($acc:tt)*] $(#[$m:meta])* $v:vis $f:ident : @js $ty:ty, $($rest:tt)*) => {
+        json_struct!(@fields $hdr [
+            $($acc)* $(#[$m])* #[serde(serialize_with = "js_number")] $v $f: $ty,
+        ] $($rest)*);
+    };
+    (@fields $hdr:tt [$($acc:tt)*] $(#[$m:meta])* $v:vis $f:ident : $ty:ty, $($rest:tt)*) => {
+        json_struct!(@fields $hdr [$($acc)* $(#[$m])* $v $f: $ty,] $($rest)*);
+    };
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JsonRunningBuild {
-    pub job_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub full_job_name: Option<String>,
-    pub number: i64,
-    pub url: String,
-}
-
-pub fn json_running_build(build: &RunningBuild) -> JsonRunningBuild {
-    JsonRunningBuild {
-        job_name: build.job_name.clone(),
-        full_job_name: build.full_job_name.clone(),
-        number: build.build_number,
-        url: build.build_url.clone(),
+json_struct! {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct JsonStage {
+        pub name: @opt String,
+        pub status: @opt String,
+        pub duration_ms: @opt i64,
     }
 }
 
-/// What a write started: the `rerun` and `replay` target.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JsonMutationTarget {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub queue_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub queue_id: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub build_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub build_number: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub job_url: Option<String>,
+json_struct! {
+    pub struct JsonRunningBuild<'a> {
+        pub job_name: &'a str,
+        pub full_job_name: @opt &'a str,
+        pub number: i64,
+        pub url: &'a str,
+    }
+}
+
+pub fn json_running_build(build: &RunningBuild) -> JsonRunningBuild<'_> {
+    JsonRunningBuild {
+        job_name: &build.job_name,
+        full_job_name: build.full_job_name.as_deref(),
+        number: build.build_number,
+        url: &build.build_url,
+    }
+}
+
+json_struct! {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct JsonMutationTarget {
+        pub queue_url: @opt String,
+        pub queue_id: @opt i64,
+        pub build_url: @opt String,
+        pub build_number: @opt i64,
+        pub job_url: @opt String,
+    }
 }
 
 pub fn json_trigger_target(result: &TriggerBuildResult) -> JsonMutationTarget {
@@ -77,88 +101,50 @@ pub fn json_trigger_target(result: &TriggerBuildResult) -> JsonMutationTarget {
     }
 }
 
-/// `.../queue/item/<id>/`, the id as a safe integer.
 fn queue_id_from_url(url: &str) -> Option<i64> {
-    let digits = url
-        .strip_suffix('/')
-        .unwrap_or(url)
-        .rsplit_once("/queue/item/")?
-        .1;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+    let digits = url.trim_end_matches('/').rsplit_once("/queue/item/")?.1;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| digits.parse::<i64>().ok())
+        .flatten()
+        .filter(|&id| id <= 9_007_199_254_740_991)
+}
+
+json_struct! {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct JsonBuild {
+        pub number: @opt i64,
+        pub url: @opt String,
+        pub result: Option<String>,
+        pub building: bool,
+        pub duration_ms: @opt i64,
+        pub overhead_ms: @opt i64,
+        pub timestamp_ms: @opt i64,
+        pub estimated_duration_ms: @opt i64,
+        pub queue_time_ms: @opt i64,
+        pub branch: @opt String,
+        pub resolved_branch: @opt ResolvedBranch,
+        pub revisions: @opt Vec<Revision>,
+        pub change_sets: @opt Vec<BuildChangeSet>,
+        pub changes_truncated: @opt bool,
+        pub parameters: @opt Vec<BuildParameter>,
+        pub stages: @opt Vec<JsonStage>,
+        pub failure: @opt BuildFailure,
+        pub triggered_by: @opt String,
     }
-    digits
-        .parse::<i64>()
-        .ok()
-        .filter(|id| *id <= 9_007_199_254_740_991)
-}
-
-/// One build, the same in `status`, `history` and `wait`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JsonBuild {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub number: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    pub result: Option<String>,
-    pub building: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub duration_ms: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub overhead_ms: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub timestamp_ms: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub estimated_duration_ms: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub queue_time_ms: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    /// `branch`, else the branch the checkouts agree on.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resolved_branch: Option<ResolvedBranch>,
-    /// `[]` means no git checkout; absent means the metadata was unavailable.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub revisions: Option<Vec<Revision>>,
-    /// History only, unless `--no-changes`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub change_sets: Option<Vec<BuildChangeSet>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub changes_truncated: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parameters: Option<Vec<BuildParameter>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stages: Option<Vec<JsonStage>>,
-    /// History only: the worst stage and the step that failed in it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub failure: Option<BuildFailure>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub triggered_by: Option<String>,
-}
-
-fn json_stages(stages: Option<&[PipelineStage]>) -> Option<Vec<JsonStage>> {
-    let stages = stages.filter(|stages| !stages.is_empty())?;
-    Some(
-        stages
-            .iter()
-            .map(|stage| JsonStage {
-                name: stage.name.clone(),
-                status: stage.status.clone(),
-                duration_ms: stage.duration_millis,
-            })
-            .collect(),
-    )
 }
 
 pub fn json_build(build: &BuildStatus) -> JsonBuild {
-    let stages = json_stages(build.stages.as_deref());
-    // Time outside any stage: checkout, agent allocation, post steps.
-    let overhead_ms = stages.as_ref().map(|stages| {
-        let in_stages: i64 = stages
-            .iter()
-            .map(|stage| stage.duration_ms.unwrap_or(0))
-            .sum();
+    let stages = build.stages.as_deref().filter(|s| !s.is_empty()).map(|s| {
+        s.iter()
+            .map(|st| JsonStage {
+                name: st.name.clone(),
+                status: st.status.clone(),
+                duration_ms: st.duration_millis,
+            })
+            .collect::<Vec<_>>()
+    });
+    let overhead_ms = stages.as_ref().map(|s| {
+        let in_stages: i64 = s.iter().map(|st| st.duration_ms.unwrap_or(0)).sum();
         (build.duration_ms.unwrap_or(0) - in_stages).max(0)
     });
     JsonBuild {
@@ -183,31 +169,26 @@ pub fn json_build(build: &BuildStatus) -> JsonBuild {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JsonQueueItem {
-    pub id: i64,
-    pub url: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub job_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub job_url: Option<String>,
-    /// `stuck`, `blocked`, `buildable` or `waiting`, most urgent first.
-    pub state: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub in_queue_since_ms: Option<i64>,
+json_struct! {
+    pub struct JsonQueueItem<'a> {
+        pub id: i64,
+        pub url: &'a str,
+        pub job_name: @opt &'a str,
+        pub job_url: @opt String,
+        pub state: &'static str,
+        pub reason: @opt &'a str,
+        pub in_queue_since_ms: @opt i64,
+    }
 }
 
-pub fn json_queue_item(item: &QueueItemSummary) -> JsonQueueItem {
+pub fn json_queue_item(item: &QueueItemSummary) -> JsonQueueItem<'_> {
     JsonQueueItem {
         id: item.id,
-        url: item.queue_url.clone(),
-        job_name: item.job_name.clone(),
+        url: &item.queue_url,
+        job_name: item.job_name.as_deref(),
         job_url: item.job_url.as_deref().map(canonical_job_url),
         state: queue_state(item),
-        reason: item.reason.clone(),
+        reason: item.reason.as_deref(),
         in_queue_since_ms: item.in_queue_since,
     }
 }
@@ -224,41 +205,37 @@ pub fn queue_state(item: &QueueItemSummary) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct JsonExecutors {
-    #[serde(serialize_with = "js_number")]
-    pub busy: f64,
-    #[serde(serialize_with = "js_number")]
-    pub total: f64,
+json_struct! {
+    pub struct JsonExecutors {
+        pub busy: @js f64,
+        pub total: @js f64,
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JsonNode {
-    pub name: String,
-    /// `online`, `offline` or `temporarily-offline`.
-    pub status: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub offline_reason: Option<String>,
-    pub labels: Vec<String>,
-    pub executors: JsonExecutors,
+json_struct! {
+    pub struct JsonNode<'a> {
+        pub name: &'a str,
+        pub status: &'static str,
+        pub offline_reason: @opt &'a str,
+        pub labels: &'a [String],
+        pub executors: JsonExecutors,
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JsonNodesSummary {
-    pub total_nodes: usize,
-    pub offline_nodes: usize,
-    #[serde(serialize_with = "js_number")]
-    pub busy_executors: f64,
-    #[serde(serialize_with = "js_number")]
-    pub total_executors: f64,
+json_struct! {
+    pub struct JsonNodesSummary {
+        pub total_nodes: usize,
+        pub offline_nodes: usize,
+        pub busy_executors: @js f64,
+        pub total_executors: @js f64,
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct JsonNodes {
-    pub nodes: Vec<JsonNode>,
-    pub summary: JsonNodesSummary,
+json_struct! {
+    pub struct JsonNodes<'a> {
+        pub nodes: Vec<JsonNode<'a>>,
+        pub summary: JsonNodesSummary,
+    }
 }
 
 pub fn node_status(node: &NodeSummary) -> &'static str {
@@ -271,18 +248,18 @@ pub fn node_status(node: &NodeSummary) -> &'static str {
     }
 }
 
-pub fn json_nodes(summary: &NodesSummary, nodes: &[NodeSummary]) -> JsonNodes {
+pub fn json_nodes<'a>(summary: &NodesSummary, nodes: &'a [NodeSummary]) -> JsonNodes<'a> {
     JsonNodes {
         nodes: nodes
             .iter()
-            .map(|node| JsonNode {
-                name: node.display_name.clone(),
-                status: node_status(node),
-                offline_reason: node.offline_cause_reason.clone(),
-                labels: node.labels.clone(),
+            .map(|n| JsonNode {
+                name: &n.display_name,
+                status: node_status(n),
+                offline_reason: n.offline_cause_reason.as_deref(),
+                labels: &n.labels,
                 executors: JsonExecutors {
-                    busy: node.busy_executors,
-                    total: node.total_executors,
+                    busy: n.busy_executors,
+                    total: n.total_executors,
                 },
             })
             .collect(),

@@ -25,178 +25,65 @@ pub const EXIT_NOT_BUILT: u8 = 9;
 pub const EXIT_TIMEOUT: u8 = 124;
 pub const EXIT_INTERRUPTED: u8 = 130;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(serde::Deserialize))]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ErrorCode {
-    InvalidUsage,
-    InvalidBuildNumber,
-    InvalidBuildSelector,
-    InvalidLimit,
-    InvalidLogSelector,
-    AmbiguousStageSelector,
-    CrossControllerUrl,
-    JobAmbiguous,
-    InputActionAmbiguous,
-    InputConfirmationRequired,
-    ConfigInvalid,
-    /// The file is not a Declarative Pipeline, the only kind Jenkins validates.
-    JenkinsfileNotDeclarative,
-    /// HTTP 400: Jenkins refused the request as sent, e.g. an invalid parameter value.
-    JenkinsBadRequest,
+macro_rules! error_codes {
+    ($($exit:expr => [$($variant:ident),+ $(,)?]),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+        #[cfg_attr(test, derive(serde::Deserialize))]
+        #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+        pub enum ErrorCode {
+            $($($variant,)+)+
+        }
 
-    CredentialsMissing,
-    JenkinsAuthError,
-    JenkinsLoginRedirect,
-    JenkinsCrumbRejected,
-    InputPermissionDenied,
-    TestReportPermissionDenied,
-    ReplayPermissionDenied,
+        impl ErrorCode {
+            pub fn exit_code(self) -> u8 {
+                match self {
+                    $($(Self::$variant)|+ => $exit,)+
+                }
+            }
 
-    JenkinsNotFound,
-    JobNotFound,
-    JobCacheEmpty,
-    BuildNotFound,
-    NoBuilds,
-    NoCompletedBuild,
-    NoActiveBuild,
-    QueueItemNotFound,
-    PipelineStageNotFound,
-    FailedStageUnavailable,
-    InputNotPending,
-    InputActionNotFound,
-    InputActionStale,
-    TestReportNotFound,
-    ArtifactNotFound,
-    ProfileNotFound,
-    ReplayUnavailable,
-    ReplayScriptNotFound,
-    /// The controller lacks the Declarative Pipeline plugin's validator.
-    LintUnavailable,
-
-    ProfileProtected,
-
-    JenkinsUnreachable,
-    JenkinsTimeout,
-    JenkinsHttpError,
-    JenkinsInvalidResponse,
-    PipelineInputInvalidResponse,
-    PipelineInputUnsupported,
-    PipelineStageLogUnavailable,
-    InputActionUrlInvalid,
-    InputSubmissionRejected,
-    InputOutcomeUnknown,
-    ReplayRejected,
-    ReplayOutcomeUnknown,
-    InputParametersUnknown,
-    TestReportTransportError,
-    TestReportMalformed,
-    TestReportUnavailable,
-    ChangesMalformed,
-    TimestampMetadataUnavailable,
-
-    InputParametersUnsupported,
-    CancelIncomplete,
-    ConfigWriteFailed,
-    SecureStoreError,
-    ArtifactPathUnsafe,
-    BrowserFailed,
-    UpdateFailed,
-    VersionUnsupported,
-    UnexpectedError,
-
-    OperationCancelled,
+            /// The wire name, e.g. `INVALID_USAGE`.
+            pub fn as_str(self) -> String {
+                match serde_json::to_value(self) {
+                    Ok(serde_json::Value::String(name)) => name,
+                    _ => format!("{self:?}"),
+                }
+            }
+        }
+    };
 }
 
-impl ErrorCode {
-    /// Exhaustive on purpose: a new code does not compile until it has an exit code.
-    pub fn exit_code(self) -> u8 {
-        use ErrorCode::*;
-        match self {
-            InvalidUsage
-            | InvalidBuildNumber
-            | InvalidBuildSelector
-            | InvalidLimit
-            | InvalidLogSelector
-            | AmbiguousStageSelector
-            | CrossControllerUrl
-            | JobAmbiguous
-            | InputActionAmbiguous
-            | InputConfirmationRequired
-            | ConfigInvalid
-            | JenkinsfileNotDeclarative
-            | JenkinsBadRequest => EXIT_USAGE,
-
-            CredentialsMissing
-            | JenkinsAuthError
-            | JenkinsLoginRedirect
-            | JenkinsCrumbRejected
-            | InputPermissionDenied
-            | TestReportPermissionDenied
-            | ReplayPermissionDenied => EXIT_AUTH,
-
-            JenkinsNotFound
-            | JobNotFound
-            | JobCacheEmpty
-            | BuildNotFound
-            | NoBuilds
-            | NoCompletedBuild
-            | NoActiveBuild
-            | QueueItemNotFound
-            | PipelineStageNotFound
-            | FailedStageUnavailable
-            | InputNotPending
-            | InputActionNotFound
-            | InputActionStale
-            | TestReportNotFound
-            | ArtifactNotFound
-            | ProfileNotFound
-            | ReplayUnavailable
-            | ReplayScriptNotFound
-            | LintUnavailable => EXIT_NOT_FOUND,
-
-            ProfileProtected => EXIT_PROTECTED_PROFILE,
-
-            JenkinsUnreachable
-            | JenkinsTimeout
-            | JenkinsHttpError
-            | JenkinsInvalidResponse
-            | PipelineInputInvalidResponse
-            | PipelineInputUnsupported
-            | PipelineStageLogUnavailable
-            | InputActionUrlInvalid
-            | InputSubmissionRejected
-            | InputOutcomeUnknown
-            | ReplayRejected
-            | ReplayOutcomeUnknown
-            | InputParametersUnknown
-            | TestReportTransportError
-            | TestReportMalformed
-            | TestReportUnavailable
-            | ChangesMalformed
-            | TimestampMetadataUnavailable => EXIT_JENKINS,
-
-            InputParametersUnsupported
-            | CancelIncomplete
-            | ConfigWriteFailed
-            | SecureStoreError
-            | ArtifactPathUnsafe
-            | BrowserFailed
-            | UpdateFailed
-            | VersionUnsupported
-            | UnexpectedError => EXIT_FAILURE,
-
-            OperationCancelled => EXIT_INTERRUPTED,
-        }
-    }
-
-    /// The wire name, e.g. `INVALID_USAGE`.
-    pub fn as_str(self) -> String {
-        match serde_json::to_value(self) {
-            Ok(serde_json::Value::String(name)) => name,
-            _ => format!("{self:?}"),
-        }
-    }
+error_codes! {
+    EXIT_USAGE => [
+        InvalidUsage, InvalidBuildNumber, InvalidBuildSelector, InvalidLimit,
+        InvalidLogSelector, AmbiguousStageSelector, CrossControllerUrl, JobAmbiguous,
+        InputActionAmbiguous, InputConfirmationRequired, ConfigInvalid,
+        JenkinsfileNotDeclarative, JenkinsBadRequest,
+    ],
+    EXIT_AUTH => [
+        CredentialsMissing, JenkinsAuthError, JenkinsLoginRedirect, JenkinsCrumbRejected,
+        InputPermissionDenied, TestReportPermissionDenied, ReplayPermissionDenied,
+    ],
+    EXIT_NOT_FOUND => [
+        JenkinsNotFound, JobNotFound, JobCacheEmpty, BuildNotFound, NoBuilds,
+        NoCompletedBuild, NoActiveBuild, QueueItemNotFound, PipelineStageNotFound,
+        FailedStageUnavailable, InputNotPending, InputActionNotFound, InputActionStale,
+        TestReportNotFound, ArtifactNotFound, ProfileNotFound, ReplayUnavailable,
+        ReplayScriptNotFound, LintUnavailable,
+    ],
+    EXIT_PROTECTED_PROFILE => [ProfileProtected],
+    EXIT_JENKINS => [
+        JenkinsUnreachable, JenkinsTimeout, JenkinsHttpError, JenkinsInvalidResponse,
+        PipelineInputInvalidResponse, PipelineInputUnsupported, PipelineStageLogUnavailable,
+        InputActionUrlInvalid, InputSubmissionRejected, InputOutcomeUnknown,
+        ReplayRejected, ReplayOutcomeUnknown, InputParametersUnknown,
+        TestReportTransportError, TestReportMalformed, TestReportUnavailable,
+        ChangesMalformed, TimestampMetadataUnavailable,
+    ],
+    EXIT_FAILURE => [
+        InputParametersUnsupported, CancelIncomplete, ConfigWriteFailed, SecureStoreError,
+        ArtifactPathUnsafe, BrowserFailed, UpdateFailed, VersionUnsupported, UnexpectedError,
+    ],
+    EXIT_INTERRUPTED => [OperationCancelled],
 }
 
 pub fn exit_code_for_build_result(result: &str) -> u8 {
@@ -221,13 +108,13 @@ pub struct JobCandidate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum ErrorDetails {
-    /// Carried by `JENKINS_HTTP_ERROR`.
     HttpStatus {
         #[serde(rename = "httpStatus")]
         http_status: u16,
     },
-    /// Carried by `JOB_AMBIGUOUS` and `JOB_NOT_FOUND`.
-    Candidates { candidates: Vec<JobCandidate> },
+    Candidates {
+        candidates: Vec<JobCandidate>,
+    },
 }
 
 /// Structured error with hints for user guidance. `code` sets the exit code.
@@ -238,30 +125,65 @@ pub struct CliError {
     pub message: String,
     pub hints: Vec<String>,
     pub details: Option<ErrorDetails>,
-    /// What failed underneath. Only the error log shows it.
     pub cause: Option<Box<ErrorCause>>,
-    /// Where the error was created. The error log prints it in place of a
-    /// stack trace, so a report points at the code that failed.
     pub location: &'static Location<'static>,
 }
 
-/// The `cause` of a `CliError`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorCause {
-    /// A wrapped CLI error, such as a timeout behind a test-report error.
     Cli(CliError),
-    /// A library error that has no `CliError` of its own (a reset
-    /// connection, a JSON syntax error), as its display text.
     Detail(String),
+}
+
+/// Lets `CliError::new`/`usage` accept `()`, `&str`, `String`, `[&str; N]`, `[String; N]`,
+/// `Option<String>`, or `Vec<String>` without `vec!["...".to_string()]` noise.
+pub trait IntoHints {
+    fn into_hints(self) -> Vec<String>;
+}
+
+impl IntoHints for () {
+    fn into_hints(self) -> Vec<String> {
+        Vec::new()
+    }
+}
+impl IntoHints for Vec<String> {
+    fn into_hints(self) -> Vec<String> {
+        self
+    }
+}
+impl IntoHints for &str {
+    fn into_hints(self) -> Vec<String> {
+        vec![self.to_string()]
+    }
+}
+impl IntoHints for String {
+    fn into_hints(self) -> Vec<String> {
+        vec![self]
+    }
+}
+impl IntoHints for Option<String> {
+    fn into_hints(self) -> Vec<String> {
+        self.into_iter().collect()
+    }
+}
+impl<const N: usize> IntoHints for [&str; N] {
+    fn into_hints(self) -> Vec<String> {
+        self.into_iter().map(str::to_string).collect()
+    }
+}
+impl<const N: usize> IntoHints for [String; N] {
+    fn into_hints(self) -> Vec<String> {
+        self.into_iter().collect()
+    }
 }
 
 impl CliError {
     #[track_caller]
-    pub fn new(code: ErrorCode, message: impl Into<String>, hints: Vec<String>) -> CliError {
+    pub fn new(code: ErrorCode, message: impl Into<String>, hints: impl IntoHints) -> CliError {
         CliError {
             code,
             message: message.into(),
-            hints,
+            hints: hints.into_hints(),
             details: None,
             cause: None,
             location: Location::caller(),
@@ -284,7 +206,7 @@ impl CliError {
     }
 
     #[track_caller]
-    pub fn usage(message: impl Into<String>, hints: Vec<String>) -> CliError {
+    pub fn usage(message: impl Into<String>, hints: impl IntoHints) -> CliError {
         CliError::new(ErrorCode::InvalidUsage, message, hints)
     }
 

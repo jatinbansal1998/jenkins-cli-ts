@@ -3,16 +3,16 @@
 
 use serde::Serialize;
 
-use super::{job_query, open_session};
-use crate::cli::args::{GlobalArgs, flag};
+use super::{build_selector, open_session, resolve_completed_build};
+use crate::cli::args::GlobalArgs;
 use crate::cli::commands::TestsArgs;
 use crate::context::Context;
-use crate::error::{CliError, ErrorCode};
+use crate::error::CliError;
 use crate::format::format_duration;
-use crate::jenkins::models::{BuildPermalink, BuildTestReport, TestFailure};
+use crate::jenkins::models::{BuildTestReport, TestFailure};
 use crate::output::{emit_json_success, write_stdout};
-use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
+use crate::session::OutputMode;
+use crate::targets::resolve_build_selector;
 
 #[derive(Debug, Serialize)]
 struct JsonTestsBuild {
@@ -46,65 +46,31 @@ struct JsonTests {
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "tests")?;
-    let selector = SelectorArgs {
-        job: job_query(&args.job)?,
-        job_url: args.job.job_url.clone(),
-        build: parse_build_selection(args.build.build.as_deref())?,
-        build_url: args.build_url.build_url.clone(),
-        ..SelectorArgs::default()
-    };
+    let selector = build_selector(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        None,
+    )?;
     let target = resolve_build_selector(&session, &selector, !session.interactive()).await?;
-    let (build_url, build_number) = completed_build(&session, target).await?;
+    let (build_url, _, build_number) =
+        resolve_completed_build(&session, target, "Tests require a build or job target.").await?;
     let status = session.client.get_build_status(&build_url).await?;
     let report = session
         .client
         .get_test_report(
             &build_url,
-            flag(args.failed, args.no_failed) == Some(true),
+            args.failed,
             status.build_number.or(build_number),
             status.result.clone(),
         )
         .await?;
     if session.mode == OutputMode::Json {
         emit_json_success("tests", &json_tests(report));
-        return Ok(());
+    } else {
+        write_stdout(&render_test_report(&report));
     }
-    write_stdout(&render_test_report(&report));
     Ok(())
-}
-
-async fn completed_build(
-    session: &Session,
-    target: ResolvedTarget,
-) -> Result<(String, Option<i64>), CliError> {
-    match target {
-        ResolvedTarget::Build {
-            build_url,
-            build_number,
-            ..
-        } => Ok((build_url, Some(build_number as i64).filter(|n| *n > 0))),
-        ResolvedTarget::Job(target) => {
-            match session
-                .client
-                .get_permalink_build(&target.job_url, BuildPermalink::LastCompletedBuild)
-                .await?
-            {
-                Some(completed) => Ok((completed.build_url, Some(completed.build_number))),
-                None => Err(CliError::new(
-                    ErrorCode::NoCompletedBuild,
-                    format!("No completed builds found for {}.", target.job_label),
-                    vec![
-                        "Trigger a build first, or pass --build <number> or --build-url <url>."
-                            .to_string(),
-                    ],
-                )),
-            }
-        }
-        ResolvedTarget::Queue { .. } => Err(CliError::usage(
-            "Tests require a build or job target.",
-            vec![],
-        )),
-    }
 }
 
 fn json_tests(report: BuildTestReport) -> JsonTests {
@@ -127,14 +93,15 @@ fn json_tests(report: BuildTestReport) -> JsonTests {
 }
 
 fn render_test_report(report: &BuildTestReport) -> String {
-    let build = match report.build_number.filter(|number| *number != 0) {
-        Some(number) => format!("#{number}"),
-        None => report.build_url.clone(),
-    };
-    let result = match report.build_result.as_deref().filter(|r| !r.is_empty()) {
-        Some(result) => format!(" ({result})"),
-        None => String::new(),
-    };
+    let build = report
+        .build_number
+        .filter(|&n| n != 0)
+        .map_or_else(|| report.build_url.clone(), |n| format!("#{n}"));
+    let result = report
+        .build_result
+        .as_deref()
+        .filter(|r| !r.is_empty())
+        .map_or_else(String::new, |r| format!(" ({r})"));
     let mut lines = vec![
         format!("Build: {build}{result}"),
         format!(
@@ -161,25 +128,24 @@ fn render_test_report(report: &BuildTestReport) -> String {
 
 fn render_failure(failure: &TestFailure, index: usize) -> Vec<String> {
     let identity = [
-        failure.suite.clone(),
-        failure.class_name.clone(),
-        Some(failure.name.clone()),
+        failure.suite.as_deref(),
+        failure.class_name.as_deref(),
+        Some(failure.name.as_str()),
     ]
     .into_iter()
     .flatten()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<String>>()
+    .filter(|p| !p.is_empty())
+    .collect::<Vec<_>>()
     .join(" > ");
-    let duration = match failure.duration_ms {
-        Some(duration) => format!(" ({})", format_duration(duration)),
-        None => String::new(),
-    };
+    let duration = failure
+        .duration_ms
+        .map_or_else(String::new, |d| format!(" ({})", format_duration(d)));
     let mut lines = vec![format!("FAIL {}: {identity}{duration}", index + 1)];
-    if let Some(message) = failure.message.clone().filter(|m| !m.is_empty()) {
-        lines.push(message);
+    if let Some(msg) = failure.message.as_deref().filter(|m| !m.is_empty()) {
+        lines.push(msg.to_string());
     }
-    if let Some(stack) = failure.stack_trace.clone().filter(|s| !s.is_empty()) {
-        lines.push(stack);
+    if let Some(stack) = failure.stack_trace.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(stack.to_string());
     }
     lines.push(String::new());
     lines

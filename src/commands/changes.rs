@@ -1,21 +1,20 @@
 //! `changes`: why a build ran and which commits it contains.
 
-use chrono::{Local, TimeZone};
 use serde::Serialize;
 
-use super::{job_query, open_session};
-use crate::cli::args::{GlobalArgs, flag};
+use super::{build_selector, open_session};
+use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ChangesArgs;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
-use crate::format::{format_table, truncate_cell};
+use crate::format::{format_local_timestamp_or, format_table, table_header, truncate_cell};
 use crate::jenkins::changes::{SelectedChanges, select_changes};
 use crate::jenkins::models::{
     BuildCause, BuildCauseType, BuildChange, BuildChangeSet, BuildChangesReport,
 };
 use crate::output::{emit_json_success, write_stdout};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
+use crate::targets::{ResolvedTarget, resolve_build_selector};
 
 const MAX_CHANGES_LIMIT: f64 = 1_000.0;
 const SUBJECT_WIDTH: usize = 72;
@@ -47,26 +46,22 @@ struct JsonChanges {
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ChangesArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "changes")?;
-    let job = job_query(&args.job)?;
-    let build = parse_build_selection(args.build.build.as_deref())?;
+    let selector = build_selector(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        None,
+    )?;
     let limit = parse_limit(args.limit)?;
-    let selector = SelectorArgs {
-        job,
-        job_url: args.job.job_url.clone(),
-        build,
-        build_url: args.build_url.build_url.clone(),
-        ..SelectorArgs::default()
-    };
     let target = resolve_build_selector(&session, &selector, !session.interactive()).await?;
     let build_url = match target {
         ResolvedTarget::Build { build_url, .. } => build_url,
         other => last_build_url(&session, other).await?,
     };
-    let include_paths = flag(args.paths, args.no_paths) == Some(true);
     let filter = args.filter.filter();
     let report = session
         .client
-        .get_build_changes(&build_url, filter.fetch_limit(limit), include_paths)
+        .get_build_changes(&build_url, filter.fetch_limit(limit), args.paths)
         .await?;
     let selected = select_changes(&report.change_sets, &filter, limit);
     if session.mode == OutputMode::Json {
@@ -100,16 +95,21 @@ async fn last_build_url(session: &Session, target: ResolvedTarget) -> Result<Str
             vec![],
         ));
     };
-    match session.client.get_last_build(&target.job_url).await? {
-        Some(last) => Ok(last.build_url),
-        None => Err(CliError::new(
-            ErrorCode::NoBuilds,
-            format!("No builds found for {}.", target.job_label),
-            vec![
-                "Trigger a build first, or pass --build <number> or --build-url <url>.".to_string(),
-            ],
-        )),
-    }
+    session
+        .client
+        .get_last_build(&target.job_url)
+        .await?
+        .map(|last| last.build_url)
+        .ok_or_else(|| {
+            CliError::new(
+                ErrorCode::NoBuilds,
+                format!("No builds found for {}.", target.job_label),
+                vec![
+                    "Trigger a build first, or pass --build <number> or --build-url <url>."
+                        .to_string(),
+                ],
+            )
+        })
 }
 
 fn parse_limit(value: f64) -> Result<u64, CliError> {
@@ -124,10 +124,10 @@ fn parse_limit(value: f64) -> Result<u64, CliError> {
 }
 
 fn render_changes(report: &BuildChangesReport, selected: &SelectedChanges, limit: u64) -> String {
-    let build = match report.build_number.filter(|number| *number != 0) {
-        Some(number) => format!("#{number}"),
-        None => report.build_url.clone(),
-    };
+    let build = report
+        .build_number
+        .filter(|&n| n != 0)
+        .map_or_else(|| report.build_url.clone(), |n| format!("#{n}"));
     let mut lines = vec![format!("Build: {build} ({})", report.build_url)];
     if report.causes.is_empty() {
         lines.push("Caused by: unknown".to_string());
@@ -137,17 +137,20 @@ fn render_changes(report: &BuildChangesReport, selected: &SelectedChanges, limit
             report
                 .causes
                 .iter()
-                .map(|cause| format!("  {}", render_cause(cause))),
+                .map(|c| format!("  {}", render_cause(c))),
         );
     }
     lines.push(String::new());
     if selected.change_sets.is_empty() {
-        let listed = report.change_sets.iter().any(|set| !set.changes.is_empty());
-        lines.push(if listed {
-            "No changes match the filters.".to_string()
-        } else {
-            "No changes in this build.".to_string()
-        });
+        let listed = report.change_sets.iter().any(|s| !s.changes.is_empty());
+        lines.push(
+            if listed {
+                "No changes match the filters."
+            } else {
+                "No changes in this build."
+            }
+            .to_string(),
+        );
     } else {
         let count = if selected.truncated {
             format!("first {}", selected.returned)
@@ -160,12 +163,7 @@ fn render_changes(report: &BuildChangesReport, selected: &SelectedChanges, limit
                 lines.push(String::new());
             }
             lines.push(scm_heading(change_set, index));
-            let mut rows = vec![
-                ["ID", "AUTHOR", "DATE", "SUBJECT"]
-                    .iter()
-                    .map(|cell| cell.to_string())
-                    .collect::<Vec<String>>(),
-            ];
+            let mut rows = vec![table_header(&["ID", "AUTHOR", "DATE", "SUBJECT"])];
             rows.extend(change_set.changes.iter().map(change_row));
             lines.push(format_table(&rows));
             render_affected_paths(&mut lines, &change_set.changes);
@@ -186,8 +184,8 @@ fn scm_heading(change_set: &BuildChangeSet, index: usize) -> String {
     let scm = match change_set
         .revision
         .as_ref()
-        .and_then(|revision| revision.repo.as_deref())
-        .filter(|repo| !repo.is_empty())
+        .and_then(|r| r.repo.as_deref())
+        .filter(|r| !r.is_empty())
     {
         Some(repo) => format!("SCM: {repo}"),
         None => format!("SCM {}", index + 1),
@@ -195,18 +193,18 @@ fn scm_heading(change_set: &BuildChangeSet, index: usize) -> String {
     format!("{scm} ({})", change_set.source_type)
 }
 
-/// A short-SHA style prefix: cut without an ellipsis so it stays usable.
 fn short_id(change: &BuildChange) -> String {
-    match change.id.as_deref().filter(|id| !id.is_empty()) {
-        Some(id) => id.chars().take(12).collect(),
-        None => "-".to_string(),
-    }
+    change
+        .id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map_or_else(|| "-".to_string(), |id| id.chars().take(12).collect())
 }
 
 fn render_affected_paths(lines: &mut Vec<String>, changes: &[BuildChange]) {
     let with_paths: Vec<&BuildChange> = changes
         .iter()
-        .filter(|change| change.paths.as_ref().is_some_and(|paths| !paths.is_empty()))
+        .filter(|c| c.paths.as_ref().is_some_and(|p| !p.is_empty()))
         .collect();
     if with_paths.is_empty() {
         return;
@@ -214,9 +212,9 @@ fn render_affected_paths(lines: &mut Vec<String>, changes: &[BuildChange]) {
     lines.push(String::new());
     lines.push("Affected paths:".to_string());
     for change in with_paths {
-        let paths = change.paths.clone().unwrap_or_default();
+        let paths = change.paths.as_deref().unwrap_or_default();
         lines.push(format!("  {}:", short_id(change)));
-        lines.extend(paths.iter().map(|path| format!("    {path}")));
+        lines.extend(paths.iter().map(|p| format!("    {p}")));
         if change.paths_truncated == Some(true) {
             lines.push(format!(
                 "    (more paths exist; showing the first {}; see the build's changes in Jenkins)",
@@ -242,17 +240,13 @@ fn cause_type(kind: BuildCauseType) -> &'static str {
 
 fn render_cause(cause: &BuildCause) -> String {
     let summary = cause.summary.clone().or_else(|| {
-        if cause.kind != BuildCauseType::Upstream {
-            return None;
-        }
-        let job = cause
-            .upstream_job
-            .as_deref()
-            .filter(|job| !job.is_empty())?;
-        let build = cause
-            .upstream_build
-            .map_or("?".to_string(), |build| build.to_string());
-        Some(format!("Upstream {job} #{build}"))
+        (cause.kind == BuildCauseType::Upstream).then(|| {
+            let job = cause.upstream_job.as_deref().filter(|j| !j.is_empty())?;
+            let build = cause
+                .upstream_build
+                .map_or("?".to_string(), |b| b.to_string());
+            Some(format!("Upstream {job} #{build}"))
+        })?
     });
     match summary {
         Some(summary) => format!("{}: {summary}", cause_type(cause.kind)),
@@ -261,32 +255,22 @@ fn render_cause(cause: &BuildCause) -> String {
 }
 
 fn change_row(change: &BuildChange) -> Vec<String> {
-    let subject = change
+    let first_line = change
         .message
         .as_deref()
         .unwrap_or_default()
         .split('\n')
         .next()
         .unwrap_or_default();
-    let subject = truncate_cell(subject, SUBJECT_WIDTH);
+    let subject = truncate_cell(first_line, SUBJECT_WIDTH);
     vec![
         short_id(change),
         change.author.clone().unwrap_or_else(|| "-".to_string()),
-        format_change_timestamp(change.timestamp_ms),
+        format_local_timestamp_or(change.timestamp_ms, "-"),
         if subject.is_empty() {
             "-".to_string()
         } else {
             subject
         },
     ]
-}
-
-fn format_change_timestamp(timestamp_ms: Option<i64>) -> String {
-    let Some(timestamp) = timestamp_ms.filter(|timestamp| *timestamp > 0) else {
-        return "-".to_string();
-    };
-    match Local.timestamp_millis_opt(timestamp).single() {
-        Some(time) => time.format("%Y-%m-%d %H:%M").to_string(),
-        None => "-".to_string(),
-    }
 }

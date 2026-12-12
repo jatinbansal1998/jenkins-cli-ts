@@ -124,6 +124,27 @@ impl Keychain {
     pub fn delete_token(&self, account: &str) -> bool {
         self.enabled && os::delete(account)
     }
+
+    /// Writes `token` and reads it back. `Ok(true)` when the stored value
+    /// matches, `Ok(false)` when verification failed, `Err` on store failure.
+    pub fn set_verified(&self, account: &str, token: &str) -> Result<bool, KeychainError> {
+        self.set_token(account, token)?;
+        Ok(self.get_token(account)?.as_deref() == Some(token))
+    }
+
+    /// Deletes an entry and confirms it is gone.
+    pub fn delete_verified(&self, account: &str) -> bool {
+        self.delete_token(account);
+        matches!(self.get_token(account), Ok(None))
+    }
+
+    /// Restores a prior entry (`None` means delete); false if rollback failed.
+    pub fn restore(&self, account: &str, prior: Option<&str>) -> bool {
+        match prior {
+            Some(token) => self.set_token(account, token).is_ok(),
+            None => self.delete_token(account),
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -421,95 +442,74 @@ mod store {
     }
 }
 
-#[cfg(target_os = "linux")]
-mod os {
-    use keyring::{Entry, Error};
-
-    use super::SERVICE;
-    use super::store::{delete_all, read_first};
-
-    fn entries(account: &str) -> Result<Vec<Entry>, String> {
-        Entry::new(SERVICE, account)
-            .map(|entry| vec![entry])
-            .map_err(|error| error.to_string())
-    }
-
-    /// Probes with a lookup for an entry that never exists: it reaches the
-    /// daemon without unlocking anything.
-    pub fn is_available(session_bus_known: bool) -> bool {
-        if !session_bus_known {
-            return false;
-        }
-        match Entry::new(SERVICE, "availability-probe").and_then(|entry| entry.get_password()) {
-            Ok(_) | Err(Error::NoEntry) => true,
-            Err(_) => false,
-        }
-    }
-
-    /// 1.x builds without the native keyring module stored through
-    /// `secret-tool`, which keeps the trailing newline of its stdin; 1.x
-    /// stripped it on read, so this does too.
-    pub fn get(account: &str) -> Result<Option<String>, String> {
-        let token = read_first(&entries(account)?)?;
-        Ok(token.map(|token| {
-            token
-                .strip_suffix("\r\n")
-                .or_else(|| token.strip_suffix('\n'))
-                .unwrap_or(&token)
-                .to_string()
-        }))
-    }
-
-    pub fn set(account: &str, token: &str) -> Result<(), String> {
-        Entry::new(SERVICE, account)
-            .and_then(|entry| entry.set_password(token))
-            .map_err(|error| error.to_string())
-    }
-
-    pub fn delete(account: &str) -> bool {
-        entries(account).is_ok_and(|entries| delete_all(&entries))
-    }
-}
-
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod os {
     use keyring::Entry;
+    #[cfg(target_os = "linux")]
+    use keyring::Error;
 
     use super::SERVICE;
     use super::store::{delete_all, read_first};
 
-    /// What 1.x's PowerShell backend wrote, and what this CLI writes.
-    fn current_target(account: &str) -> String {
-        format!("{SERVICE}:{account}")
+    fn entries(account: &str) -> Result<Vec<Entry>, String> {
+        #[cfg(target_os = "windows")]
+        {
+            // 1.x PowerShell target first, then keyring's default (`<account>.jenkins-cli`).
+            let current = Entry::new_with_target(&format!("{SERVICE}:{account}"), SERVICE, account);
+            let older = Entry::new(SERVICE, account);
+            return Ok(vec![
+                current.map_err(|e| e.to_string())?,
+                older.map_err(|e| e.to_string())?,
+            ]);
+        }
+        #[cfg(target_os = "linux")]
+        Entry::new(SERVICE, account)
+            .map(|e| vec![e])
+            .map_err(|e| e.to_string())
     }
 
-    /// The 1.x target first, then keyring's default (`<account>.jenkins-cli`),
-    /// which local builds with the native Windows backend wrote.
-    fn entries(account: &str) -> Result<Vec<Entry>, String> {
-        let current = Entry::new_with_target(&current_target(account), SERVICE, account);
-        let older = Entry::new(SERVICE, account);
-        match (current, older) {
-            (Ok(current), Ok(older)) => Ok(vec![current, older]),
-            (Err(error), _) | (_, Err(error)) => Err(error.to_string()),
+    pub fn is_available(session_bus_known: bool) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = session_bus_known;
+            true
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // Lookup for a nonexistent entry reaches the daemon without unlocking.
+            session_bus_known
+                && matches!(
+                    Entry::new(SERVICE, "availability-probe").and_then(|e| e.get_password()),
+                    Ok(_) | Err(Error::NoEntry)
+                )
         }
     }
 
-    pub fn is_available(_session_bus_known: bool) -> bool {
-        true
-    }
-
     pub fn get(account: &str) -> Result<Option<String>, String> {
-        read_first(&entries(account)?)
+        let token = read_first(&entries(account)?)?;
+        #[cfg(target_os = "linux")]
+        // 1.x `secret-tool` kept its trailing newline and stripped it on read.
+        let token = token.map(|t| {
+            t.strip_suffix("\r\n")
+                .or_else(|| t.strip_suffix('\n'))
+                .unwrap_or(&t)
+                .to_string()
+        });
+        Ok(token)
     }
 
     pub fn set(account: &str, token: &str) -> Result<(), String> {
-        Entry::new_with_target(&current_target(account), SERVICE, account)
-            .and_then(|entry| entry.set_password(token))
-            .map_err(|error| error.to_string())
+        #[cfg(target_os = "windows")]
+        let entry = Entry::new_with_target(&format!("{SERVICE}:{account}"), SERVICE, account);
+        #[cfg(target_os = "linux")]
+        let entry = Entry::new(SERVICE, account);
+        entry
+            .and_then(|e| e.set_password(token))
+            .map_err(|e| e.to_string())
     }
 
     pub fn delete(account: &str) -> bool {
-        entries(account).is_ok_and(|entries| delete_all(&entries))
+        entries(account).is_ok_and(|e| delete_all(&e))
     }
 }
 

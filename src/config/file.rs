@@ -2,7 +2,7 @@
 //! still read, and the flat-file migration.
 
 use std::fs;
-use std::io::Write;
+use std::ops::Not;
 use std::path::Path;
 
 use indexmap::IndexMap;
@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::error::{CliError, ErrorCode};
 use crate::secret::Secret;
-use crate::util::{js_trim, normalize_optional_string, parse_boolean_flag};
+use crate::util::{js_trim, normalize_optional_string, parse_boolean_flag, write_atomic};
 
 pub const DEFAULT_PROFILE_NAME: &str = "default";
 const CONFIG_VERSION: u8 = 2;
@@ -28,7 +28,7 @@ pub enum TokenStorage {
 }
 
 /// One credential profile. Field order is the order 1.x wrote.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileConfig {
     pub jenkins_url: String,
@@ -49,15 +49,11 @@ pub struct ProfileConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_storage: Option<TokenStorage>,
     /// The user chose plaintext storage or declined migration.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "Not::not")]
     pub secure_storage_opt_out: bool,
     /// Read-only profile: writes need `--confirm-protected`.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "Not::not")]
     pub protected: bool,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -84,12 +80,11 @@ impl JenkinsConfig {
 
     /// The configured default when it names a profile, else the first profile.
     pub fn default_profile_name(&self) -> Option<String> {
-        if let Some(name) = &self.default_profile
-            && self.profiles.contains_key(name)
-        {
-            return Some(name.clone());
-        }
-        self.profiles.keys().next().cloned()
+        self.default_profile
+            .as_ref()
+            .filter(|name| self.profiles.contains_key(*name))
+            .or_else(|| self.profiles.keys().next())
+            .cloned()
     }
 }
 
@@ -104,93 +99,37 @@ pub fn normalize_profile_name(name: &str) -> String {
     js_trim(name).to_string()
 }
 
+fn config_invalid(message: &str, hint: String) -> CliError {
+    CliError::new(ErrorCode::ConfigInvalid, message, hint)
+}
+
 /// `Ok(None)` when the file does not exist.
 pub fn read_config(config_file: &Path) -> Result<Option<LoadedConfig>, CliError> {
-    let contents = match fs::read_to_string(config_file) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => {
-            return Err(CliError::new(
-                ErrorCode::ConfigInvalid,
-                "Unable to read config file.",
-                vec![format!("Check permissions for {}.", config_file.display())],
-            ));
-        }
-    };
-    parse_config_contents(&contents, config_file).map(Some)
+    read_config_inner(config_file, false)
 }
 
 /// The config as `auth status` and `auth current` see it: also profiles
 /// with a controller and user but no usable token, so the report can say the
 /// token is missing instead of that the profile does not exist.
 pub fn read_auth_config(config_file: &Path) -> Result<Option<JenkinsConfig>, CliError> {
-    let Some(loaded) = read_config(config_file)? else {
-        return Ok(None);
-    };
-    let mut config = loaded.config;
-    let Ok(text) = fs::read_to_string(config_file) else {
-        return Ok(Some(config));
-    };
-    let Ok(Value::Object(record)) = serde_json::from_str::<Value>(&text) else {
-        return Ok(Some(config));
-    };
-    let Some(Value::Object(raw_profiles)) = record.get("profiles") else {
-        return Ok(Some(config));
-    };
-    let mut raw_entries: Vec<(&String, &Value)> = raw_profiles.iter().collect();
-    raw_entries.sort_by_key(|(name, _)| js_key_rank(name));
-    for (raw_name, raw_profile) in raw_entries {
-        let name = normalize_profile_name(raw_name);
-        if name.is_empty() || config.profiles.contains_key(&name) {
-            continue;
-        }
-        if let Some(profile) = parse_incomplete_auth_profile(raw_profile) {
-            config.profiles.insert(name, profile);
-        }
-    }
-    // In 1.x's key order (see `js_key_rank`), so a recovered "2" still lists
-    // before a complete "b" and becomes the fallback default.
-    config
-        .profiles
-        .sort_by_cached_key(|name, _| js_key_rank(name));
-    let requested_default =
-        normalize_optional_string(record.get("defaultProfile").and_then(Value::as_str));
-    if let Some(name) = requested_default
-        && config.profiles.contains_key(&name)
-    {
-        config.default_profile = Some(name);
-    }
-    Ok(Some(config))
+    Ok(read_config_inner(config_file, true)?.map(|loaded| loaded.config))
 }
 
-fn parse_incomplete_auth_profile(raw: &Value) -> Option<ProfileConfig> {
-    let Value::Object(record) = raw else {
-        return None;
+fn read_config_inner(
+    config_file: &Path,
+    allow_incomplete: bool,
+) -> Result<Option<LoadedConfig>, CliError> {
+    let contents = match fs::read_to_string(config_file) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            return Err(config_invalid(
+                "Unable to read config file.",
+                format!("Check permissions for {}.", config_file.display()),
+            ));
+        }
     };
-    let jenkins_url = pick_string(record, &["jenkinsUrl", "JENKINS_URL"])?;
-    let jenkins_user = pick_string(record, &["jenkinsUser", "accountName", "JENKINS_USER"])?;
-    // The first key holding a string wins even when blank, as 1.x read it.
-    let token = ["jenkinsApiToken", "apiToken", "JENKINS_API_TOKEN"]
-        .iter()
-        .find_map(|key| record.get(*key).and_then(Value::as_str))
-        .map(|token| js_trim(token).to_string())
-        .unwrap_or_default();
-    Some(ProfileConfig {
-        jenkins_url,
-        jenkins_user,
-        jenkins_api_token: Secret::from(token),
-        branch_param: None,
-        use_crumb: None,
-        folder_depth: None,
-        timeout_ms: None,
-        retries: None,
-        token_storage: match record.get("tokenStorage").and_then(Value::as_str) {
-            Some("keychain") => Some(TokenStorage::Keychain),
-            _ => None,
-        },
-        secure_storage_opt_out: false,
-        protected: false,
-    })
+    parse_config_contents(&contents, config_file, allow_incomplete).map(Some)
 }
 
 /// Rewrites a legacy flat file in the v2 format. Best effort: a failed write
@@ -200,75 +139,64 @@ pub fn migrate_legacy_config_if_needed(
     config_dir: &Path,
     config_file: &Path,
 ) -> Option<LoadedConfig> {
-    let loaded = loaded?;
-    if !loaded.legacy_detected {
-        return Some(loaded);
+    let mut loaded = loaded?;
+    if loaded.legacy_detected && write_config(&loaded.config, config_dir, config_file).is_ok() {
+        loaded.legacy_detected = false;
     }
-    match write_config(&loaded.config, config_dir, config_file) {
-        Ok(()) => Some(LoadedConfig {
-            config: loaded.config,
-            legacy_detected: false,
-        }),
-        Err(_) => Some(loaded),
-    }
+    Some(loaded)
 }
 
 /// The input is untyped on purpose: older versions wrote other key names and
-/// value types, and a wrong-typed value is skipped rather than rejected. The
-/// typed `JenkinsConfig` is the output.
-fn parse_config_contents(contents: &str, config_file: &Path) -> Result<LoadedConfig, CliError> {
+/// value types, and a wrong-typed value is skipped rather than rejected.
+fn parse_config_contents(
+    contents: &str,
+    config_file: &Path,
+    allow_incomplete: bool,
+) -> Result<LoadedConfig, CliError> {
     let parsed: Value = serde_json::from_str(contents).map_err(|_| {
-        CliError::new(
-            ErrorCode::ConfigInvalid,
+        config_invalid(
             "Invalid config file JSON.",
-            vec![format!("Fix the JSON in {}.", config_file.display())],
+            format!("Fix the JSON in {}.", config_file.display()),
         )
     })?;
     let Value::Object(record) = parsed else {
-        return Err(CliError::new(
-            ErrorCode::ConfigInvalid,
+        return Err(config_invalid(
             "Invalid config file format.",
-            vec![format!(
-                "Expected a JSON object in {}.",
-                config_file.display()
-            )],
+            format!("Expected a JSON object in {}.", config_file.display()),
         ));
     };
 
-    let parsed_profiles = parse_profiles(&record, config_file)?;
+    let parsed_profiles = parse_profiles(&record, config_file, allow_incomplete)?;
     let default_candidate =
         normalize_optional_string(record.get("defaultProfile").and_then(Value::as_str));
     let legacy_profile = if parsed_profiles.is_empty() {
-        parse_profile_record(&Value::Object(record.clone()))
+        parse_profile_record(&Value::Object(record.clone()), false)
     } else {
         None
     };
     let legacy_detected = legacy_profile.is_some();
     let profiles = match legacy_profile {
-        Some(profile) => {
-            let name = default_candidate
+        Some(profile) => IndexMap::from([(
+            default_candidate
                 .clone()
-                .unwrap_or_else(|| DEFAULT_PROFILE_NAME.to_string());
-            IndexMap::from([(name, profile)])
-        }
+                .unwrap_or_else(|| DEFAULT_PROFILE_NAME.to_string()),
+            profile,
+        )]),
         None => parsed_profiles,
     };
     let mut config = JenkinsConfig {
         version: CONFIG_VERSION,
         profiles,
-        default_profile: None,
+        default_profile: default_candidate,
         // A null `debug` falls through to the legacy key, as 1.x read it.
         debug: boolean_flag_value(
             record
                 .get("debug")
-                .filter(|value| !value.is_null())
+                .filter(|v| !v.is_null())
                 .or(record.get("JENKINS_DEBUG")),
         ),
     };
-    config.default_profile = match default_candidate {
-        Some(name) if config.profiles.contains_key(&name) => Some(name),
-        _ => config.profiles.keys().next().cloned(),
-    };
+    config.default_profile = config.default_profile_name();
     Ok(LoadedConfig {
         config,
         legacy_detected,
@@ -287,18 +215,18 @@ fn boolean_flag_value(value: Option<&Value>) -> Option<bool> {
 fn parse_profiles(
     record: &Map<String, Value>,
     config_file: &Path,
+    allow_incomplete: bool,
 ) -> Result<IndexMap<String, ProfileConfig>, CliError> {
     let Some(raw_profiles) = record.get("profiles") else {
         return Ok(IndexMap::new());
     };
     let Value::Object(raw_profiles) = raw_profiles else {
-        return Err(CliError::new(
-            ErrorCode::ConfigInvalid,
+        return Err(config_invalid(
             "Invalid config file format.",
-            vec![format!(
+            format!(
                 "Expected \"profiles\" to be an object in {}.",
                 config_file.display()
-            )],
+            ),
         ));
     };
     let mut raw_entries: Vec<(&String, &Value)> = raw_profiles.iter().collect();
@@ -309,7 +237,12 @@ fn parse_profiles(
         if name.is_empty() {
             continue;
         }
-        if let Some(profile) = parse_profile_record(raw_profile) {
+        if let Some(profile) = parse_profile_record(raw_profile, false) {
+            profiles.insert(name, profile);
+        } else if allow_incomplete
+            && !profiles.contains_key(&name)
+            && let Some(profile) = parse_profile_record(raw_profile, true)
+        {
             profiles.insert(name, profile);
         }
     }
@@ -319,10 +252,8 @@ fn parse_profiles(
 
 /// A JS object lists integer-like keys ("2", "10") first, ascending, then the
 /// rest in insertion order. 1.x kept the profiles in such objects, so this
-/// order decides which profile is first, and so the default. Both sorts
-/// that use it are stable, which keeps the insertion order of the rest.
+/// order decides which profile is first, and so the default.
 fn js_key_rank(key: &str) -> (bool, u32) {
-    // An array index: the canonical decimal form of a u32 below 2^32 - 1.
     match key.parse::<u32>() {
         Ok(index) if index != u32::MAX && index.to_string() == key => (false, index),
         _ => (true, 0),
@@ -339,31 +270,39 @@ fn first_boolean(record: &Map<String, Value>, keys: &[&str]) -> Option<bool> {
         .find_map(|key| record.get(*key).and_then(Value::as_bool))
 }
 
-/// A finite number at least `min`, floored.
 fn int_at_least(value: Option<&Value>, min: u64) -> Option<u64> {
-    let number = value?.as_f64()?;
-    if number.is_finite() && number >= min as f64 {
-        Some(number.floor() as u64)
-    } else {
-        None
-    }
+    let n = value?.as_f64()?;
+    (n.is_finite() && n >= min as f64).then(|| n.floor() as u64)
 }
 
-fn parse_profile_record(raw: &Value) -> Option<ProfileConfig> {
+fn parse_profile_record(raw: &Value, allow_incomplete: bool) -> Option<ProfileConfig> {
     let Value::Object(record) = raw else {
         return None;
     };
     let jenkins_url = pick_string(record, &["jenkinsUrl", "JENKINS_URL"])?;
     let jenkins_user = pick_string(record, &["jenkinsUser", "accountName", "JENKINS_USER"])?;
-    let jenkins_api_token = pick_string(
-        record,
-        &["jenkinsApiToken", "apiToken", "JENKINS_API_TOKEN"],
-    )?
-    .into();
+    let token_keys = &["jenkinsApiToken", "apiToken", "JENKINS_API_TOKEN"];
+    let token_storage = (record.get("tokenStorage").and_then(Value::as_str) == Some("keychain"))
+        .then_some(TokenStorage::Keychain);
+    if allow_incomplete {
+        // The first key holding a string wins even when blank, as 1.x read it.
+        let token = token_keys
+            .iter()
+            .find_map(|k| record.get(*k).and_then(Value::as_str))
+            .map(|t| js_trim(t).to_string())
+            .unwrap_or_default();
+        return Some(ProfileConfig {
+            jenkins_url,
+            jenkins_user,
+            jenkins_api_token: Secret::from(token),
+            token_storage,
+            ..ProfileConfig::default()
+        });
+    }
     Some(ProfileConfig {
         jenkins_url,
         jenkins_user,
-        jenkins_api_token,
+        jenkins_api_token: pick_string(record, token_keys)?.into(),
         branch_param: pick_string(
             record,
             &["branchParam", "jenkinsBranchParam", "JENKINS_BRANCH_PARAM"],
@@ -375,34 +314,33 @@ fn parse_profile_record(raw: &Value) -> Option<ProfileConfig> {
         folder_depth: int_at_least(record.get("folderDepth"), 1),
         timeout_ms: int_at_least(record.get("timeoutMs"), 1),
         retries: int_at_least(record.get("retries"), 0),
-        token_storage: match record.get("tokenStorage").and_then(Value::as_str) {
-            Some("keychain") => Some(TokenStorage::Keychain),
-            _ => None,
-        },
+        token_storage,
         secure_storage_opt_out: first_boolean(record, &["secureStorageOptOut"]) == Some(true),
         protected: first_boolean(record, &["protected"]) == Some(true),
     })
 }
 
 fn normalize_config_for_write(config: &JenkinsConfig) -> JenkinsConfig {
-    let mut profiles = IndexMap::new();
-    for (name, profile) in &config.profiles {
-        let name = normalize_profile_name(name);
-        if name.is_empty() {
-            continue;
-        }
-        profiles.insert(
-            name,
-            ProfileConfig {
-                jenkins_url: js_trim(&profile.jenkins_url).to_string(),
-                jenkins_user: js_trim(&profile.jenkins_user).to_string(),
-                jenkins_api_token: js_trim(profile.jenkins_api_token.expose()).into(),
-                branch_param: normalize_optional_string(profile.branch_param.as_deref()),
-                folder_depth: profile.folder_depth.filter(|depth| *depth >= 1),
-                ..profile.clone()
-            },
-        );
-    }
+    let profiles: IndexMap<_, _> = config
+        .profiles
+        .iter()
+        .filter_map(|(name, profile)| {
+            let name = normalize_profile_name(name);
+            (!name.is_empty()).then(|| {
+                (
+                    name,
+                    ProfileConfig {
+                        jenkins_url: js_trim(&profile.jenkins_url).to_string(),
+                        jenkins_user: js_trim(&profile.jenkins_user).to_string(),
+                        jenkins_api_token: js_trim(profile.jenkins_api_token.expose()).into(),
+                        branch_param: normalize_optional_string(profile.branch_param.as_deref()),
+                        folder_depth: profile.folder_depth.filter(|&d| d >= 1),
+                        ..profile.clone()
+                    },
+                )
+            })
+        })
+        .collect();
     let mut normalized = JenkinsConfig {
         version: CONFIG_VERSION,
         profiles,
@@ -429,55 +367,20 @@ pub fn write_config(
     config_dir: &Path,
     config_file: &Path,
 ) -> Result<(), CliError> {
-    let failed = |error: std::io::Error| {
+    write_atomic(
+        config_dir,
+        config_file,
+        &format!("{}.", super::paths::CONFIG_FILE_NAME),
+        render_config(config).as_bytes(),
+        true,
+    )
+    .map_err(|error| {
         CliError::new(
             ErrorCode::ConfigWriteFailed,
             "Unable to write config file.",
-            vec![format!(
-                "Check permissions for {}: {error}.",
-                config_file.display()
-            )],
+            format!("Check permissions for {}: {error}.", config_file.display()),
         )
-    };
-    create_private_dir(config_dir).map_err(failed)?;
-    let mut temp = tempfile::Builder::new()
-        .prefix(&format!("{}.", super::paths::CONFIG_FILE_NAME))
-        .suffix(".tmp")
-        .tempfile_in(config_dir)
-        .map_err(failed)?;
-    temp.write_all(render_config(config).as_bytes())
-        .map_err(failed)?;
-    // tempfile already creates the file 0600 on Unix; this keeps that
-    // explicit, since a world-readable token file is the failure that matters.
-    set_private_file_mode(temp.path()).map_err(failed)?;
-    temp.persist(config_file)
-        .map_err(|error| failed(error.error))?;
-    Ok(())
-}
-
-#[cfg(unix)]
-pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-}
-
-#[cfg(not(unix))]
-pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dir)
-}
-
-#[cfg(unix)]
-pub(crate) fn set_private_file_mode(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-pub(crate) fn set_private_file_mode(_path: &Path) -> std::io::Result<()> {
-    Ok(())
+    })
 }
 
 #[cfg(test)]

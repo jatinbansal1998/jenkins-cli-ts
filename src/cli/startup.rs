@@ -1,9 +1,5 @@
-//! The flags read before the full parse, as 1.x read them: they pick the error format (`--json`/`--jsonl`) and the help
-//! shortcuts even when the full parse later rejects the arguments.
+//! Pre-parse flag scan: decides `--json`/`--jsonl` error format and help/version shortcuts.
 
-/// The flags read as booleans, as in 1.x; every other `--flag` takes the
-/// next token as its value, which keeps a value like `--profile help` from
-/// being read as the `help` command.
 const BOOLEANS: &[&str] = &[
     "non-interactive",
     "nonInteractive",
@@ -31,82 +27,75 @@ pub struct StartupFlags {
     pub full: bool,
     pub help: bool,
     pub version: bool,
-    /// The last positional before any `--` is `help` (`status help`).
     pub trailing_help: bool,
-    /// `--no-color` (or `--color=false`) was the last word on color.
     pub no_color: bool,
 }
 
 impl StartupFlags {
     pub fn scan(args: &[String]) -> StartupFlags {
         let mut flags = StartupFlags::default();
-        let mut index = 0;
-        let mut rest = false;
-        while index < args.len() {
-            let token = args[index].as_str();
-            index += 1;
+        let (mut i, mut rest) = (0, false);
+        while i < args.len() {
+            let token = args[i].as_str();
+            i += 1;
             if rest || !is_flag(token) {
                 flags.positionals.push(token.to_string());
                 continue;
             }
             if token == "--" {
-                flags.trailing_help = flags.positionals.last().is_some_and(|last| last == "help");
+                flags.trailing_help = flags.positionals.last().is_some_and(|p| p == "help");
                 rest = true;
                 continue;
             }
             if let Some(long) = token.strip_prefix("--") {
-                if let Some((name, value)) = long.split_once('=') {
-                    flags.set(name, value == "true", value == "false");
+                if let Some((name, val)) = long.split_once('=') {
+                    flags.set(name, val == "true", val == "false");
                 } else if let Some(name) = long.strip_prefix("no-") {
                     flags.set(name, false, true);
                 } else if BOOLEANS.contains(&long) {
-                    let next = args.get(index).map(String::as_str);
-                    if next == Some("true") || next == Some("false") {
-                        index += 1;
-                    }
-                    flags.set(long, next != Some("false"), next == Some("false"));
-                } else if args.get(index).is_some_and(|next| !is_flag(next)) {
-                    index += 1;
+                    let val = args
+                        .get(i)
+                        .map(String::as_str)
+                        .filter(|&v| v == "true" || v == "false");
+                    i += usize::from(val.is_some());
+                    flags.set(long, val != Some("false"), val == Some("false"));
+                } else if args.get(i).is_some_and(|n| !is_flag(n)) {
+                    i += 1;
                 }
                 continue;
             }
-            // `-v=false`: the value belongs to the last letter.
-            let (letters, inline) = match token[1..].split_once('=') {
-                Some((letters, value)) => (letters, Some(value)),
-                None => (&token[1..], None),
-            };
+            let (letters, inline) = token[1..]
+                .split_once('=')
+                .map_or((&token[1..], None), |(l, v)| (l, Some(v)));
             let shorts: Vec<char> = letters.chars().collect();
-            for (position, short) in shorts.iter().enumerate() {
-                let name = short.to_string();
-                let last = position == shorts.len() - 1;
+            for (pos, &ch) in shorts.iter().enumerate() {
+                let name = ch.to_string();
+                let last = pos + 1 == shorts.len();
                 if BOOLEANS.contains(&name.as_str()) {
-                    let value = match inline {
-                        Some(value) if last => Some(value),
-                        None if last => {
-                            let next = args.get(index).map(String::as_str);
-                            let value = next.filter(|next| *next == "true" || *next == "false");
-                            index += usize::from(value.is_some());
-                            value
-                        }
-                        _ => None,
+                    let val = if !last {
+                        None
+                    } else if inline.is_some() {
+                        inline
+                    } else {
+                        let v = args
+                            .get(i)
+                            .map(String::as_str)
+                            .filter(|&v| v == "true" || v == "false");
+                        i += usize::from(v.is_some());
+                        v
                     };
-                    flags.set(&name, value != Some("false"), value == Some("false"));
-                } else if last
-                    && inline.is_none()
-                    && args.get(index).is_some_and(|next| !is_flag(next))
-                {
-                    index += 1;
+                    flags.set(&name, val != Some("false"), val == Some("false"));
+                } else if last && inline.is_none() && args.get(i).is_some_and(|n| !is_flag(n)) {
+                    i += 1;
                 }
             }
         }
         if !rest {
-            flags.trailing_help = flags.positionals.last().is_some_and(|last| last == "help");
+            flags.trailing_help = flags.positionals.last().is_some_and(|p| p == "help");
         }
         flags
     }
 
-    /// Records the last value seen; `off` is an explicit false (`--no-x`,
-    /// `--x=false`), which only `--color` distinguishes from absent.
     fn set(&mut self, name: &str, on: bool, off: bool) {
         match name {
             "json" => self.json = on,
@@ -121,7 +110,6 @@ impl StartupFlags {
     }
 }
 
-/// A negative number is a value, not a flag, as 1.x read it.
 pub fn is_flag(token: &str) -> bool {
     token.len() > 1 && token.starts_with('-') && token.parse::<f64>().is_err()
 }

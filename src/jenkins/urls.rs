@@ -1,25 +1,16 @@
 //! Job URL helpers, plus the JS URI component codecs 1.x encoded and decoded
 //! job names with.
 
-/// Trimmed, without trailing slashes: the form job URLs are compared in.
 pub fn normalize_job_url(value: &str) -> String {
     value.trim().trim_end_matches('/').to_string()
 }
 
-/// Jenkins's own form of a job URL, with the trailing slash its API returns.
-/// Every job URL in `--json` output goes through this, so the same job reads
-/// identically from the cache, a fresh fetch, or a flag.
 pub fn canonical_job_url(value: &str) -> String {
     format!("{}/", normalize_job_url(value))
 }
 
 pub fn normalize_optional_job_url(value: Option<&str>) -> Option<String> {
-    let normalized = normalize_job_url(value?);
-    if normalized.is_empty() {
-        None
-    } else {
-        Some(normalized)
-    }
+    Some(normalize_job_url(value?)).filter(|s| !s.is_empty())
 }
 
 pub fn job_url_key(value: Option<&str>) -> Option<String> {
@@ -27,89 +18,68 @@ pub fn job_url_key(value: Option<&str>) -> Option<String> {
 }
 
 pub fn are_same_job_urls(left: Option<&str>, right: Option<&str>) -> bool {
-    let left = job_url_key(left);
-    left.is_some() && left == job_url_key(right)
+    job_url_key(left).is_some_and(|l| Some(l) == job_url_key(right))
 }
 
-/// An item's full name (`folder/job`) from the segment after each `/job/`,
-/// so controllers served under a path prefix still resolve.
+/// Item full name (`folder/job`) from segments after each `/job/`.
 pub fn job_url_to_full_name(job_url: &str) -> Option<String> {
     let parsed = url::Url::parse(job_url).ok()?;
-    let segments: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
+    let segs: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
     let mut names = Vec::new();
-    let mut index = 0;
-    while index + 1 < segments.len() {
-        if segments[index] == "job" {
-            names.push(decode_uri_component(segments[index + 1])?);
-            index += 1;
+    let mut i = 0;
+    while i + 1 < segs.len() {
+        if segs[i] == "job" {
+            names.push(decode_uri_component(segs[i + 1])?);
+            i += 1;
         }
-        index += 1;
+        i += 1;
     }
-    if names.is_empty() {
-        None
-    } else {
-        Some(names.join("/"))
-    }
+    (!names.is_empty()).then(|| names.join("/"))
 }
 
-/// The job a build URL belongs to: the URL minus its last path segment.
+/// Build URL minus its last path segment.
 pub fn job_url_from_build_url(build_url: Option<&str>) -> Option<String> {
-    let normalized = normalize_optional_job_url(build_url)?;
-    let parsed = url::Url::parse(&normalized).ok()?;
-    let path = parsed.path().trim_end_matches('/');
-    let job_path = match path.rfind('/') {
-        Some(index) => &path[..index],
-        None => "",
-    };
-    if job_path.is_empty() {
-        return None;
-    }
-    normalize_optional_job_url(Some(&format!("{}{job_path}", origin(&parsed))))
+    let parsed = url::Url::parse(&normalize_optional_job_url(build_url)?).ok()?;
+    let job_path = parsed.path().trim_end_matches('/').rsplit_once('/')?.0;
+    (!job_path.is_empty()).then(|| normalize_job_url(&format!("{}{job_path}", origin(&parsed))))
 }
 
-/// `URL.origin`: scheme, host and a non-default port.
-pub fn origin(url: &url::Url) -> String {
-    let host = url.host_str().unwrap_or_default();
-    match url.port() {
-        Some(port) => format!("{}://{host}:{port}", url.scheme()),
-        None => format!("{}://{host}", url.scheme()),
-    }
+pub(crate) fn origin(url: &url::Url) -> String {
+    url.origin().ascii_serialization()
 }
 
-/// JS `encodeURIComponent`: everything but `A-Z a-z 0-9 - _ . ! ~ * ' ( )`
-/// is percent-encoded as UTF-8.
+/// JS `encodeURIComponent`: leaves `A-Za-z0-9-_.!~*'()` unencoded.
 pub fn encode_uri_component(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
-            encoded.push(byte as char);
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+            out.push(b as char);
         } else {
-            encoded.push_str(&format!("%{byte:02X}"));
+            out.push_str(&format!("%{b:02X}"));
         }
     }
-    encoded
+    out
 }
 
-/// JS `decodeURIComponent`; `None` where JS throws (bad escape, bad UTF-8).
+/// JS `decodeURIComponent`; `None` on malformed escapes or invalid UTF-8.
 pub fn decode_uri_component(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let hex = value.get(index + 1..index + 3)?;
-            // `from_str_radix` also takes a leading `+`, which JS rejects.
-            if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = value.get(i + 1..i + 3)?;
+            if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return None;
             }
-            decoded.push(u8::from_str_radix(hex, 16).ok()?);
-            index += 3;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
         } else {
-            decoded.push(bytes[index]);
-            index += 1;
+            out.push(bytes[i]);
+            i += 1;
         }
     }
-    String::from_utf8(decoded).ok()
+    String::from_utf8(out).ok()
 }
 
 #[cfg(test)]

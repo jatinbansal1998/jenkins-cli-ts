@@ -7,9 +7,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use futures_util::stream::{self, StreamExt};
 
 use crate::error::{CliError, ErrorCode};
+use crate::format::status::is_settled_stage_status;
 use crate::jenkins::client::{JENKINS_READ_LIMIT, JenkinsClient};
 use crate::jenkins::models::{ApiPipelineNode, PipelineStage};
-use crate::jenkins::normalize::{failure_rank, is_failure_status};
+use crate::jenkins::normalize::failure_rank;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipelineLogIdentity {
@@ -24,10 +25,7 @@ pub struct PipelineLogIdentity {
 pub struct PipelineLogSource {
     pub identity: PipelineLogIdentity,
     pub status: Option<String>,
-    pub start_time_millis: Option<i64>,
-    /// Set for a log that can be read progressively.
     pub console_url: Option<String>,
-    /// Set instead when Jenkins returned the finished node's whole log.
     pub complete_text: Option<String>,
 }
 
@@ -62,9 +60,6 @@ pub struct PipelineLogSelector {
     pub failed: bool,
 }
 
-/// One resolver serves a whole `logs` run. A follow loop calls `resolve` on
-/// every poll, so it remembers what cannot change: the detail of a stage that
-/// has finished and each node's console URL.
 pub struct PipelineLogResolver {
     build_url: String,
     selector: PipelineLogSelector,
@@ -89,46 +84,47 @@ impl PipelineLogResolver {
     ) -> Result<PipelineLogSelection, CliError> {
         let stages = stages.unwrap_or_default();
         if stages.is_empty() {
-            return Err(self.capability_error(
-                "Pipeline stage metadata is unavailable for this build.".to_string(),
-            ));
+            return Err(
+                self.capability_error("Pipeline stage metadata is unavailable for this build.")
+            );
         }
-        let mut graph: Vec<GraphNode> = stages.iter().map(to_stage_node).collect();
+        let mut graph: Vec<GraphNode> = stages
+            .iter()
+            .map(|s| graph_node_from_api(s, None))
+            .collect();
         let stage_indexes: Vec<usize> = (0..graph.len()).collect();
         let selected_stage = select_stage(&graph, &stage_indexes, &self.selector)?;
-        // Only a --stage-id naming a step inside some stage needs every stage.
-        let detail_indexes = match selected_stage {
-            Some(index) => vec![index],
-            None => stage_indexes,
-        };
-        self.add_stage_details(client, &mut graph, &detail_indexes)
+        let detail_indexes = selected_stage.map_or(stage_indexes, |i| vec![i]);
+        let by_id = self
+            .add_stage_details(client, &mut graph, &detail_indexes)
             .await?;
 
         let selected = match selected_stage {
-            Some(index) => select_in_stage(&graph, index, &self.selector),
+            Some(i) if self.selector.failed => worst_failed_node(&graph, &graph[i].id).unwrap_or(i),
+            Some(i) => i,
             None => find_node(
                 &graph,
                 self.selector.stage_id.as_deref().unwrap_or_default().trim(),
             )?,
         };
         let selected_node = graph[selected].clone();
-        let stage = graph
+        let stage_node = graph
             .iter()
-            .position(|node| node.is_stage && node.id == selected_node.stage_id)
-            .unwrap_or(selected);
-        let stage_node = graph[stage].clone();
+            .find(|n| n.is_stage && n.id == selected_node.stage_id)
+            .cloned()
+            .unwrap_or_else(|| selected_node.clone());
         let mut source_nodes: Vec<GraphNode> =
             if selected_node.log_url.is_some() && !self.selector.failed {
                 vec![selected_node.clone()]
             } else {
                 graph
                     .iter()
-                    .filter(|node| {
-                        node.stage_id == stage_node.id
-                            && node.log_url.is_some()
+                    .filter(|n| {
+                        n.stage_id == stage_node.id
+                            && n.log_url.is_some()
                             && (self.selector.failed
                                 || selected_node.is_stage
-                                || is_descendant_of(node, &selected_node, &graph))
+                                || is_descendant_of_indexed(n, &selected_node, &graph, &by_id))
                     })
                     .cloned()
                     .collect()
@@ -151,9 +147,8 @@ impl PipelineLogResolver {
             )));
         }
 
-        let failure_reason = worst_failed_node(&graph, &stage_node.id)
-            .and_then(|index| graph[index].error_message.clone());
-
+        let failure_reason =
+            worst_failed_node(&graph, &stage_node.id).and_then(|i| graph[i].error_message.clone());
         Ok(PipelineLogSelection {
             stage: stage_node,
             selected: selected_node,
@@ -162,14 +157,14 @@ impl PipelineLogResolver {
         })
     }
 
-    fn capability_error(&self, message: String) -> CliError {
+    fn capability_error(&self, message: impl Into<String>) -> CliError {
         CliError::new(
             ErrorCode::PipelineStageLogUnavailable,
             message,
-            vec![format!(
+            format!(
                 "Run logs --build-url {} without --stage or --failed.",
                 self.build_url
-            )],
+            ),
         )
     }
 
@@ -178,47 +173,53 @@ impl PipelineLogResolver {
         client: &JenkinsClient,
         graph: &mut Vec<GraphNode>,
         stage_indexes: &[usize],
-    ) -> Result<(), CliError> {
-        let requests: Vec<(GraphNode, Option<ApiPipelineNode>)> = stage_indexes
+    ) -> Result<HashMap<String, usize>, CliError> {
+        let requests: Vec<_> = stage_indexes
             .iter()
-            .map(|index| {
-                let stage = graph[*index].clone();
-                let cached = self.settled_stage_details.get(&stage.id).cloned();
-                (stage, cached)
+            .map(|&i| {
+                (
+                    graph[i].self_url.clone(),
+                    self.settled_stage_details.get(&graph[i].id).cloned(),
+                )
             })
             .collect();
         let details: Vec<Result<Option<ApiPipelineNode>, CliError>> = stream::iter(requests)
-            .map(|(stage, cached)| async move {
+            .map(|(self_url, cached)| async move {
                 if cached.is_some() {
                     return Ok(cached);
                 }
-                let Some(self_url) = stage.self_url.clone() else {
-                    return Ok(None);
-                };
-                let detail = client.get_pipeline_node_description(&self_url).await?;
-                Ok(detail)
+                match self_url {
+                    Some(url) => client.get_pipeline_node_description(&url).await,
+                    None => Ok(None),
+                }
             })
             .buffered(JENKINS_READ_LIMIT)
             .collect()
             .await;
 
-        // Merged in stage order: a node reported under two stages keeps the first.
-        for (index, detail) in stage_indexes.iter().zip(details) {
+        for (&i, detail) in stage_indexes.iter().zip(details) {
             let Some(detail) = detail? else {
                 continue;
             };
-            let stage_id = graph[*index].id.clone();
-            // A running stage keeps gaining steps, so only a finished one is
-            // kept. Its steps are checked too: a cached step still marked
-            // running would be re-read on every later poll.
-            if is_settled_pipeline_status(graph[*index].status.as_deref())
+            let stage_id = graph[i].id.clone();
+            if is_settled_stage_status(graph[i].status.as_deref())
                 && all_nodes_settled(detail.stage_flow_nodes.as_deref().unwrap_or_default())
             {
                 self.settled_stage_details
                     .insert(stage_id.clone(), detail.clone());
             }
-            merge_stage_detail(&mut graph[*index], &detail);
-            let stage_name = graph[*index].name.clone();
+            if let Some(u) = link_href(&detail, true) {
+                graph[i].log_url = Some(u);
+            }
+            if let Some(u) = link_href(&detail, false) {
+                graph[i].self_url = Some(u);
+            }
+            graph[i].error_message = detail.error.as_ref().and_then(|e| e.message.clone());
+            let parents = normalize_parent_ids(detail.parent_nodes.as_deref());
+            if !parents.is_empty() {
+                graph[i].parent_ids = parents;
+            }
+            let stage_name = graph[i].name.clone();
             for node in detail.stage_flow_nodes.as_deref().unwrap_or_default() {
                 add_node_recursively(graph, node, &stage_id, &stage_name);
             }
@@ -227,12 +228,12 @@ impl PipelineLogResolver {
         let by_id = index_by_id(graph);
         let paths: Vec<String> = graph
             .iter()
-            .map(|node| build_display_path(node, graph, &by_id))
+            .map(|n| build_display_path(n, graph, &by_id))
             .collect();
         for (node, path) in graph.iter_mut().zip(paths) {
             node.path = path;
         }
-        Ok(())
+        Ok(by_id)
     }
 
     async fn read_sources(
@@ -241,23 +242,21 @@ impl PipelineLogResolver {
         nodes: &[GraphNode],
         stage: &GraphNode,
     ) -> Result<Vec<PipelineLogSource>, CliError> {
-        let requests: Vec<(GraphNode, Option<String>)> = nodes
+        let requests: Vec<_> = nodes
             .iter()
-            .map(|node| (node.clone(), self.console_urls.get(&node.id).cloned()))
+            .map(|n| (n.clone(), self.console_urls.get(&n.id).cloned()))
             .collect();
         let results: Vec<Result<Option<PipelineLogSource>, CliError>> = stream::iter(requests)
-            .map(|(node, known_console_url)| async move {
-                read_source(client, &node, stage, known_console_url).await
-            })
+            .map(|(node, known)| async move { read_source(client, &node, stage, known).await })
             .buffered(JENKINS_READ_LIMIT)
             .collect()
             .await;
         let mut sources = Vec::new();
         for result in results {
             if let Some(source) = result? {
-                if let Some(console_url) = &source.console_url {
+                if let Some(url) = &source.console_url {
                     self.console_urls
-                        .insert(source.identity.node_id.clone(), console_url.clone());
+                        .insert(source.identity.node_id.clone(), url.clone());
                 }
                 sources.push(source);
             }
@@ -281,12 +280,10 @@ async fn read_source(
             path: node.path.clone(),
         },
         status: node.status.clone(),
-        start_time_millis: node.start_time_millis,
-        console_url: None,
+        console_url: known_console_url,
         complete_text: None,
     };
-    if known_console_url.is_some() {
-        source.console_url = known_console_url;
+    if source.console_url.is_some() {
         return Ok(Some(source));
     }
     let Some(log_url) = node.log_url.as_deref() else {
@@ -295,8 +292,8 @@ async fn read_source(
     let Some(log) = client.get_pipeline_node_log(log_url).await? else {
         return Ok(None);
     };
-    if let Some(console_url) = log.console_url.filter(|url| !url.is_empty()) {
-        source.console_url = Some(console_url);
+    if let Some(url) = log.console_url.filter(|u| !u.is_empty()) {
+        source.console_url = Some(url);
         return Ok(Some(source));
     }
     if let Some(text) = log.text
@@ -308,30 +305,23 @@ async fn read_source(
     Ok(None)
 }
 
-/// True once a wfapi node can no longer change its steps or log.
 pub fn is_settled_pipeline_status(status: Option<&str>) -> bool {
-    let normalized = status.map(|status| status.trim().to_uppercase());
-    matches!(
-        normalized.as_deref(),
-        Some("SUCCESS" | "UNSTABLE" | "ABORTED")
-    ) || is_failure_status(normalized.as_deref())
+    is_settled_stage_status(status)
 }
 
 fn all_nodes_settled(nodes: &[ApiPipelineNode]) -> bool {
-    nodes.iter().all(|node| {
-        is_settled_pipeline_status(node.status.as_deref())
-            && all_nodes_settled(node.stage_flow_nodes.as_deref().unwrap_or_default())
+    nodes.iter().all(|n| {
+        is_settled_stage_status(n.status.as_deref())
+            && all_nodes_settled(n.stage_flow_nodes.as_deref().unwrap_or_default())
     })
 }
 
 fn link_href(node: &ApiPipelineNode, log: bool) -> Option<String> {
     let links = node.links.as_ref()?;
-    let link = if log { &links.log } else { &links.self_link };
-    link.as_ref()?.href.clone()
-}
-
-fn normalize_id(value: Option<&str>) -> String {
-    value.unwrap_or_default().trim().to_string()
+    if log { &links.log } else { &links.self_link }
+        .as_ref()?
+        .href
+        .clone()
 }
 
 fn normalize_parent_ids(values: Option<&[String]>) -> Vec<String> {
@@ -343,45 +333,43 @@ fn normalize_parent_ids(values: Option<&[String]>) -> Vec<String> {
         .collect()
 }
 
-fn to_stage_node(stage: &PipelineStage) -> GraphNode {
-    let mut id = normalize_id(stage.id.as_deref());
-    if id.is_empty() {
-        id = "unknown".to_string();
+fn graph_node_from_api(node: &ApiPipelineNode, stage: Option<(&str, &str)>) -> GraphNode {
+    let raw_id = node.id.as_deref().unwrap_or_default().trim();
+    let is_stage = stage.is_none();
+    let id = if raw_id.is_empty() && is_stage {
+        "unknown"
+    } else {
+        raw_id
     }
-    let name = match stage.name.as_deref().map(str::trim) {
-        Some(name) if !name.is_empty() => name.to_string(),
-        _ => format!("Stage {id}"),
+    .to_string();
+    let name = node
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || format!("{} {id}", if is_stage { "Stage" } else { "Node" }),
+            str::to_string,
+        );
+    let (stage_id, stage_name, path) = match stage {
+        Some((sid, sname)) => (sid.to_string(), sname.to_string(), sname.to_string()),
+        None => (id.clone(), name.clone(), name.clone()),
     };
     GraphNode {
-        id: id.clone(),
-        name: name.clone(),
-        status: stage.status.clone(),
-        start_time_millis: stage.start_time_millis,
-        parent_ids: normalize_parent_ids(stage.parent_nodes.as_deref()),
-        stage_id: id,
-        stage_name: name.clone(),
-        is_stage: true,
-        self_url: link_href(stage, false),
-        log_url: link_href(stage, true),
-        error_message: None,
-        path: name,
-    }
-}
-
-fn merge_stage_detail(stage: &mut GraphNode, detail: &ApiPipelineNode) {
-    if let Some(log_url) = link_href(detail, true) {
-        stage.log_url = Some(log_url);
-    }
-    if let Some(self_url) = link_href(detail, false) {
-        stage.self_url = Some(self_url);
-    }
-    stage.error_message = detail
-        .error
-        .as_ref()
-        .and_then(|error| error.message.clone());
-    let parents = normalize_parent_ids(detail.parent_nodes.as_deref());
-    if !parents.is_empty() {
-        stage.parent_ids = parents;
+        id,
+        name,
+        status: node.status.clone(),
+        start_time_millis: node.start_time_millis,
+        parent_ids: normalize_parent_ids(node.parent_nodes.as_deref()),
+        stage_id,
+        stage_name,
+        is_stage,
+        self_url: link_href(node, false),
+        log_url: link_href(node, true),
+        error_message: (!is_stage)
+            .then(|| node.error.as_ref().and_then(|e| e.message.clone()))
+            .flatten(),
+        path,
     }
 }
 
@@ -391,108 +379,82 @@ fn add_node_recursively(
     stage_id: &str,
     stage_name: &str,
 ) {
-    let id = normalize_id(node.id.as_deref());
+    let id = node.id.as_deref().unwrap_or_default().trim();
     if id.is_empty() {
         return;
     }
     if !graph.iter().any(|entry| entry.id == id) {
-        let name = match node.name.as_deref().map(str::trim) {
-            Some(name) if !name.is_empty() => name.to_string(),
-            _ => format!("Node {id}"),
-        };
-        graph.push(GraphNode {
-            id,
-            name,
-            status: node.status.clone(),
-            start_time_millis: node.start_time_millis,
-            parent_ids: normalize_parent_ids(node.parent_nodes.as_deref()),
-            stage_id: stage_id.to_string(),
-            stage_name: stage_name.to_string(),
-            is_stage: false,
-            self_url: link_href(node, false),
-            log_url: link_href(node, true),
-            error_message: node.error.as_ref().and_then(|error| error.message.clone()),
-            path: stage_name.to_string(),
-        });
+        graph.push(graph_node_from_api(node, Some((stage_id, stage_name))));
     }
     for child in node.stage_flow_nodes.as_deref().unwrap_or_default() {
         add_node_recursively(graph, child, stage_id, stage_name);
     }
 }
 
-/// Node id to graph index; a later duplicate wins, as it did in 1.x.
 fn index_by_id(graph: &[GraphNode]) -> HashMap<String, usize> {
     graph
         .iter()
         .enumerate()
-        .map(|(index, node)| (node.id.clone(), index))
+        .map(|(i, n)| (n.id.clone(), i))
         .collect()
 }
 
-/// Picks the stage a selector names from the wfapi stage list alone. `None`
-/// when --stage-id names no stage: it may name a step inside one.
 fn select_stage(
     graph: &[GraphNode],
-    stage_indexes: &[usize],
+    stages: &[usize],
     selector: &PipelineLogSelector,
 ) -> Result<Option<usize>, CliError> {
-    let stages: Vec<usize> = stage_indexes.to_vec();
     if selector.failed {
-        let first_failed = stages
+        return stages
             .iter()
             .copied()
-            .filter_map(|index| Some((failure_rank(graph[index].status.as_deref())?, index)))
-            .min_by(|(rank_a, a), (rank_b, b)| {
-                rank_a
-                    .cmp(rank_b)
+            .filter_map(|i| Some((failure_rank(graph[i].status.as_deref())?, i)))
+            .min_by(|(ra, a), (rb, b)| {
+                ra.cmp(rb)
                     .then_with(|| compare_nodes(&graph[*a], &graph[*b]))
             })
-            .map(|(_, index)| index);
-        return match first_failed {
-            Some(index) => Ok(Some(index)),
-            None => Err(CliError::new(
-                ErrorCode::FailedStageUnavailable,
-                "Jenkins did not report a failed Pipeline stage for this build.",
-                vec!["Run the whole-build log to inspect non-Pipeline failures.".to_string()],
-            )),
-        };
+            .map(|(_, i)| Some(i))
+            .ok_or_else(|| {
+                CliError::new(
+                    ErrorCode::FailedStageUnavailable,
+                    "Jenkins did not report a failed Pipeline stage for this build.",
+                    "Run the whole-build log to inspect non-Pipeline failures.",
+                )
+            });
     }
-    if let Some(requested_id) = selector
+    if let Some(id) = selector
         .stage_id
         .as_deref()
         .map(str::trim)
-        .filter(|id| !id.is_empty())
+        .filter(|s| !s.is_empty())
     {
-        return Ok(stages
-            .into_iter()
-            .find(|index| graph[*index].id == requested_id));
+        return Ok(stages.iter().copied().find(|&i| graph[i].id == id));
     }
-    let requested_name = selector.stage.as_deref().unwrap_or_default().trim();
-    let named = |same: &dyn Fn(&str) -> bool| -> Vec<usize> {
-        stages
+    let requested = selector.stage.as_deref().unwrap_or_default().trim();
+    let mut matches: Vec<usize> = stages
+        .iter()
+        .copied()
+        .filter(|&i| graph[i].name == requested)
+        .collect();
+    if matches.is_empty() {
+        let lower = requested.to_lowercase();
+        matches = stages
             .iter()
             .copied()
-            .filter(|index| same(&graph[*index].name))
-            .collect()
-    };
-    // `--stage deploy` for a `Deploy` stage: an exact name wins, but a
-    // different case alone should not cost a retry.
-    let mut matches = named(&|name| name == requested_name);
-    if matches.is_empty() {
-        let requested = requested_name.to_lowercase();
-        matches = named(&|name| name.to_lowercase() == requested);
+            .filter(|&i| graph[i].name.to_lowercase() == lower)
+            .collect();
     }
-    match matches.len() {
-        1 => Ok(Some(matches[0])),
-        0 => Err(CliError::new(
+    match matches.as_slice() {
+        [only] => Ok(Some(*only)),
+        [] => Err(CliError::new(
             ErrorCode::PipelineStageNotFound,
-            format!("Pipeline stage \"{requested_name}\" was not found."),
-            vec![format_candidates(graph, &stages)],
+            format!("Pipeline stage \"{requested}\" was not found."),
+            format_candidates(graph, stages),
         )),
         _ => Err(CliError::new(
             ErrorCode::AmbiguousStageSelector,
-            format!("Pipeline stage name \"{requested_name}\" is ambiguous."),
-            vec![
+            format!("Pipeline stage name \"{requested}\" is ambiguous."),
+            [
                 format_candidates(graph, &matches),
                 "Use --stage-id <id> to select one.".to_string(),
             ],
@@ -500,22 +462,13 @@ fn select_stage(
     }
 }
 
-fn select_in_stage(graph: &[GraphNode], stage: usize, selector: &PipelineLogSelector) -> usize {
-    if !selector.failed {
-        return stage;
-    }
-    worst_failed_node(graph, &graph[stage].id).unwrap_or(stage)
-}
-
 fn find_node(graph: &[GraphNode], id: &str) -> Result<usize, CliError> {
-    graph.iter().position(|node| node.id == id).ok_or_else(|| {
-        let stages: Vec<usize> = (0..graph.len())
-            .filter(|index| graph[*index].is_stage)
-            .collect();
+    graph.iter().position(|n| n.id == id).ok_or_else(|| {
+        let stages: Vec<usize> = (0..graph.len()).filter(|&i| graph[i].is_stage).collect();
         CliError::new(
             ErrorCode::PipelineStageNotFound,
             format!("No Pipeline stage or node has id {id}."),
-            vec![format_candidates(graph, &stages)],
+            format_candidates(graph, &stages),
         )
     })
 }
@@ -525,56 +478,63 @@ fn build_display_path(
     graph: &[GraphNode],
     by_id: &HashMap<String, usize>,
 ) -> String {
-    let mut parts = VecDeque::from([node.name.clone()]);
-    let mut visited = HashSet::from([node.id.clone()]);
-    let mut parent = find_nearest_parent(node, graph, by_id);
-    while let Some(index) = parent {
-        let current = &graph[index];
-        if visited.contains(&current.id) {
+    let mut parts = VecDeque::from([node.name.as_str()]);
+    let mut visited = HashSet::from([node.id.as_str()]);
+    let mut current = node;
+    while let Some(i) = find_nearest_parent(current, graph, by_id) {
+        let parent = &graph[i];
+        if !visited.insert(&parent.id) {
             break;
         }
-        visited.insert(current.id.clone());
-        parts.push_front(current.name.clone());
-        if current.is_stage {
+        parts.push_front(&parent.name);
+        if parent.is_stage {
             break;
         }
-        parent = find_nearest_parent(current, graph, by_id);
+        current = parent;
     }
-    if parts.front() != Some(&node.stage_name) {
-        parts.push_front(node.stage_name.clone());
+    if parts.front() != Some(&node.stage_name.as_str()) {
+        parts.push_front(&node.stage_name);
     }
     Vec::from(parts).join(" / ")
 }
 
-/// The graph index of the parent in the same stage, else of the stage.
 fn find_nearest_parent(
     node: &GraphNode,
     graph: &[GraphNode],
     by_id: &HashMap<String, usize>,
 ) -> Option<usize> {
-    for id in &node.parent_ids {
-        if let Some(index) = by_id.get(id)
-            && graph[*index].stage_id == node.stage_id
-        {
-            return Some(*index);
-        }
-    }
-    by_id.get(&node.stage_id).copied()
+    node.parent_ids
+        .iter()
+        .find_map(|id| {
+            by_id
+                .get(id)
+                .copied()
+                .filter(|&i| graph[i].stage_id == node.stage_id)
+        })
+        .or_else(|| by_id.get(&node.stage_id).copied())
 }
 
+#[cfg(test)]
 fn is_descendant_of(node: &GraphNode, ancestor: &GraphNode, graph: &[GraphNode]) -> bool {
-    let by_id = index_by_id(graph);
-    let mut pending: VecDeque<String> = node.parent_ids.iter().cloned().collect();
+    is_descendant_of_indexed(node, ancestor, graph, &index_by_id(graph))
+}
+
+fn is_descendant_of_indexed(
+    node: &GraphNode,
+    ancestor: &GraphNode,
+    graph: &[GraphNode],
+    by_id: &HashMap<String, usize>,
+) -> bool {
+    let mut pending: VecDeque<&str> = node.parent_ids.iter().map(String::as_str).collect();
     let mut visited = HashSet::new();
     while let Some(id) = pending.pop_front() {
         if id == ancestor.id {
             return true;
         }
-        if !visited.insert(id.clone()) {
-            continue;
-        }
-        if let Some(index) = by_id.get(&id) {
-            pending.extend(graph[*index].parent_ids.iter().cloned());
+        if visited.insert(id)
+            && let Some(&i) = by_id.get(id)
+        {
+            pending.extend(graph[i].parent_ids.iter().map(String::as_str));
         }
     }
     ancestor.is_stage && node.stage_id == ancestor.id
@@ -587,68 +547,64 @@ fn compare_nodes(a: &GraphNode, b: &GraphNode) -> Ordering {
         .then_with(|| compare_numeric(&a.id, &b.id))
 }
 
-/// The stage's worst failed node, the deepest (the step that raised it)
-/// among equals.
 fn worst_failed_node(graph: &[GraphNode], stage_id: &str) -> Option<usize> {
     (0..graph.len())
-        .filter(|index| graph[*index].stage_id == stage_id)
-        .filter_map(|index| Some((failure_rank(graph[index].status.as_deref())?, index)))
-        .min_by(|(rank_a, a), (rank_b, b)| {
+        .filter(|&i| graph[i].stage_id == stage_id)
+        .filter_map(|i| Some((failure_rank(graph[i].status.as_deref())?, i)))
+        .min_by(|(ra, a), (rb, b)| {
             let (a, b) = (&graph[*a], &graph[*b]);
-            rank_a.cmp(rank_b).then_with(|| {
-                b.parent_ids
-                    .len()
-                    .cmp(&a.parent_ids.len())
-                    .then_with(|| compare_nodes(a, b))
-            })
+            ra.cmp(rb)
+                .then_with(|| b.parent_ids.len().cmp(&a.parent_ids.len()))
+                .then_with(|| compare_nodes(a, b))
         })
-        .map(|(_, index)| index)
+        .map(|(_, i)| i)
 }
 
-/// `localeCompare` with `numeric: true` for wfapi ids: digit runs compare
-/// as numbers, so node 9 sorts before node 10.
-fn compare_numeric(a: &str, b: &str) -> Ordering {
-    let chunks = |text: &str| -> Vec<String> {
-        let mut parts: Vec<String> = Vec::new();
-        for character in text.chars() {
-            match parts.last_mut() {
-                Some(last)
-                    if last.chars().next().is_some_and(|c| c.is_ascii_digit())
-                        == character.is_ascii_digit() =>
-                {
-                    last.push(character);
+/// Numeric-aware comparison (`"9" < "10"`), splitting digit and non-digit runs.
+fn compare_numeric(mut a: &str, mut b: &str) -> Ordering {
+    fn next_run<'a>(s: &mut &'a str) -> Option<(&'a str, bool)> {
+        let first = s.chars().next()?;
+        let digits = first.is_ascii_digit();
+        let end = s
+            .char_indices()
+            .find(|&(_, c)| c.is_ascii_digit() != digits)
+            .map_or(s.len(), |(i, _)| i);
+        let (head, rest) = s.split_at(end);
+        *s = rest;
+        Some((head, digits))
+    }
+    loop {
+        match (next_run(&mut a), next_run(&mut b)) {
+            (Some((x, true)), Some((y, true))) => {
+                let ord = x.parse::<u128>().ok().cmp(&y.parse::<u128>().ok());
+                if ord != Ordering::Equal {
+                    return ord;
                 }
-                _ => parts.push(character.to_string()),
             }
-        }
-        parts
-    };
-    let (left, right) = (chunks(a), chunks(b));
-    for (x, y) in left.iter().zip(right.iter()) {
-        let ordering = match (x.parse::<u128>(), y.parse::<u128>()) {
-            (Ok(x), Ok(y)) => x.cmp(&y),
-            _ => x.to_lowercase().cmp(&y.to_lowercase()),
-        };
-        if ordering != Ordering::Equal {
-            return ordering;
+            (Some((x, _)), Some((y, _))) => {
+                let ord = x.to_lowercase().cmp(&y.to_lowercase());
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => return Ordering::Equal,
         }
     }
-    left.len().cmp(&right.len())
 }
 
 fn format_candidates(graph: &[GraphNode], indexes: &[usize]) -> String {
-    let mut nodes: Vec<&GraphNode> = indexes.iter().map(|index| &graph[*index]).collect();
+    let mut nodes: Vec<&GraphNode> = indexes.iter().map(|&i| &graph[i]).collect();
     nodes.sort_by(|a, b| compare_nodes(a, b));
-    let candidates = nodes
-        .iter()
-        .map(|node| format!("{} (id {})", node.path, node.id))
-        .collect::<Vec<String>>()
-        .join(", ");
-    if candidates.is_empty() {
-        "No Pipeline stages were reported.".to_string()
-    } else {
-        format!("Available Pipeline stages: {candidates}.")
+    if nodes.is_empty() {
+        return "No Pipeline stages were reported.".to_string();
     }
+    let list: Vec<String> = nodes
+        .iter()
+        .map(|n| format!("{} (id {})", n.path, n.id))
+        .collect();
+    format!("Available Pipeline stages: {}.", list.join(", "))
 }
 
 #[cfg(test)]
