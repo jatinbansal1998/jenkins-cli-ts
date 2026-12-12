@@ -44,7 +44,7 @@ fn cli(home: &TempDir) -> Command {
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env("NO_COLOR", "1")
-        .env("TS_KEYRING_BACKEND", "null")
+        .env("JENKINS_CLI_KEYRING_BACKEND", "null")
         .env("JENKINS_CLI_CONFIG_DIR", home.path().join("config"))
         .env("XDG_CACHE_HOME", home.path().join("cache"));
     command
@@ -256,7 +256,7 @@ fn a_failed_write_exits_nonzero() {
     let output = std::process::Command::new(assert_cmd::cargo::cargo_bin("jenkins-cli"))
         .env_clear()
         .env("HOME", home.path())
-        .env("TS_KEYRING_BACKEND", "null")
+        .env("JENKINS_CLI_KEYRING_BACKEND", "null")
         .env("JENKINS_CLI_CONFIG_DIR", home.path().join("config"))
         .args(["help", "--json"])
         .stdout(full)

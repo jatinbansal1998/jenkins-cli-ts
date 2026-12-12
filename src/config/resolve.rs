@@ -600,7 +600,7 @@ mod tests {
         };
         let error = resolve_api_token(&env, &Keychain::disabled()).unwrap_err();
         assert_eq!(error.code, ErrorCode::JenkinsAuthError);
-        // jenkins-pipelines.test.ts asserts this text under TS_KEYRING_BACKEND=null.
+        // jenkins-pipelines.test.ts asserts this text under JENKINS_CLI_KEYRING_BACKEND=null.
         assert!(
             error.message.starts_with("No Jenkins API token found"),
             "{}",

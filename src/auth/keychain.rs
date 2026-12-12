@@ -45,7 +45,7 @@ pub fn account_for(profile_name: &str, jenkins_url: &str) -> Result<String, CliE
     Ok(format!("v1.{}", URL_SAFE_NO_PAD.encode(digest)))
 }
 
-/// The OS keychain, or nothing when `TS_KEYRING_BACKEND=null`.
+/// The OS keychain, or nothing when `JENKINS_CLI_KEYRING_BACKEND=null`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keychain {
     enabled: bool,
@@ -62,7 +62,7 @@ impl Keychain {
             .as_deref()
             .is_some_and(|dir| std::path::Path::new(dir).join("bus").exists());
         Keychain {
-            enabled: env.ts_keyring_backend.as_deref() != Some("null"),
+            enabled: env.jenkins_cli_keyring_backend.as_deref() != Some("null"),
             session_bus_known: env.dbus_session_bus_address.is_some() || runtime_bus,
         }
     }
@@ -113,7 +113,7 @@ impl Keychain {
     pub fn set_token(&self, account: &str, token: &str) -> Result<(), KeychainError> {
         if !self.enabled {
             return Err(KeychainError(
-                "The OS keychain is disabled (TS_KEYRING_BACKEND=null).".to_string(),
+                "The OS keychain is disabled (JENKINS_CLI_KEYRING_BACKEND=null).".to_string(),
             ));
         }
         os::set(account, token)
@@ -542,7 +542,7 @@ mod tests {
     #[test]
     fn null_backend_disables_the_keychain() {
         let env = EnvSnapshot {
-            ts_keyring_backend: Some("null".to_string()),
+            jenkins_cli_keyring_backend: Some("null".to_string()),
             dbus_session_bus_address: Some("unix:path=/x".to_string()),
             ..EnvSnapshot::default()
         };
