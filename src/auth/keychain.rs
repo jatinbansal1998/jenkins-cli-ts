@@ -457,10 +457,10 @@ mod os {
             // 1.x PowerShell target first, then keyring's default (`<account>.jenkins-cli`).
             let current = Entry::new_with_target(&format!("{SERVICE}:{account}"), SERVICE, account);
             let older = Entry::new(SERVICE, account);
-            return Ok(vec![
+            Ok(vec![
                 current.map_err(|e| e.to_string())?,
                 older.map_err(|e| e.to_string())?,
-            ]);
+            ])
         }
         #[cfg(target_os = "linux")]
         Entry::new(SERVICE, account)
