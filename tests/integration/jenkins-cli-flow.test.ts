@@ -20,6 +20,7 @@ import {
   jenkinsUrl,
   parseJson,
   runCli,
+  runCliExpectFailure,
   splitLogLines,
   withCliHome,
 } from "./jenkins/harness";
@@ -701,4 +702,81 @@ stage('Test') {
       await deleteItem(job);
     }
   }, 120_000);
+
+  test("auth login --token-stdin saves a working profile and updates --protected with other fields", async () => {
+    await withCliHome(async (home) => {
+      const profileOnly = {
+        JENKINS_URL: undefined,
+        JENKINS_USER: undefined,
+        JENKINS_API_TOKEN: undefined,
+        TS_KEYRING_BACKEND: "null",
+      };
+      const login = await runPiped(
+        home,
+        [
+          "auth",
+          "login",
+          "--profile",
+          "stdin-profile",
+          "--url",
+          jenkinsUrl!,
+          "--user",
+          process.env.JENKINS_INTEGRATION_USER!,
+          "--token-stdin",
+          "--no-keychain",
+        ],
+        {
+          env: profileOnly,
+          stdin: `${process.env.JENKINS_INTEGRATION_TOKEN!}\n`,
+        },
+      );
+      expect(login.exitCode, login.output).toBe(0);
+
+      const status = parseJson<{
+        data: { success: boolean; probe?: { jenkinsUser?: string } };
+      }>(
+        await runCli(
+          home,
+          ["auth", "status", "--profile", "stdin-profile", "--json"],
+          profileOnly,
+        ),
+      );
+      expect(status.data.success).toBe(true);
+      expect(status.data.probe?.jenkinsUser).toBe(
+        process.env.JENKINS_INTEGRATION_USER,
+      );
+
+      // Updating an existing profile with --token-stdin + --protected must
+      // apply both the rotated token/branch-param and the read-only flag.
+      const rotate = await runPiped(
+        home,
+        [
+          "auth",
+          "login",
+          "--profile",
+          "stdin-profile",
+          "--branch-param",
+          "GIT_REF",
+          "--token-stdin",
+          "--protected",
+          "--no-keychain",
+        ],
+        {
+          env: profileOnly,
+          stdin: `${process.env.JENKINS_INTEGRATION_TOKEN!}\n`,
+        },
+      );
+      expect(rotate.exitCode, rotate.output).toBe(0);
+
+      const blocked = await runCliExpectFailure(
+        home,
+        ["build", "cli-no-params", "--profile", "stdin-profile", "--json"],
+        profileOnly,
+      );
+      expect(blocked.exitCode).toBe(5);
+      expect(parseJson<{ error: { code: string } }>(blocked).error.code).toBe(
+        "PROFILE_PROTECTED",
+      );
+    });
+  }, 60_000);
 });

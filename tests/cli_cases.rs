@@ -355,3 +355,98 @@ fn create_refuses_a_copy_source_with_a_malformed_escape() {
     let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(error["error"]["code"], "JOB_NOT_FOUND", "{error}");
 }
+
+#[test]
+fn auth_login_reads_token_from_stdin_and_updates_existing_protected_profile() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args([
+            "auth",
+            "login",
+            "--profile",
+            "work",
+            "--no-keychain",
+            "--url",
+            "https://jenkins.example",
+            "--user",
+            "alice",
+            "--token-stdin",
+        ])
+        .write_stdin("first-token\r\n")
+        .assert()
+        .success();
+
+    let read_profile = || -> serde_json::Value {
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(home.path().join("config").join("jenkins-cli-config.json")).unwrap(),
+        )
+        .unwrap();
+        saved["profiles"]["work"].clone()
+    };
+    let initial = read_profile();
+    assert_eq!(initial["jenkinsUrl"], "https://jenkins.example");
+    assert_eq!(initial["jenkinsUser"], "alice");
+    assert_eq!(initial["jenkinsApiToken"], "first-token");
+    assert!(initial.get("protected").is_none());
+
+    // Combining --protected with other fields updates both the fields and protection.
+    cli(&home)
+        .args([
+            "auth",
+            "login",
+            "--profile",
+            "work",
+            "--no-keychain",
+            "--branch-param",
+            "GIT_REF",
+            "--token-stdin",
+            "--protected",
+        ])
+        .write_stdin("rotated-token\n")
+        .assert()
+        .success();
+
+    let updated = read_profile();
+    assert_eq!(updated["jenkinsApiToken"], "rotated-token");
+    assert_eq!(updated["branchParam"], "GIT_REF");
+    assert_eq!(updated["protected"], true);
+}
+
+#[test]
+fn auth_login_token_stdin_rejects_conflict_and_invalid_input() {
+    let home = TempDir::new().unwrap();
+    let base = [
+        "auth",
+        "login",
+        "--no-keychain",
+        "--url",
+        "https://jenkins.example",
+        "--user",
+        "alice",
+        "--token-stdin",
+    ];
+    let cases: &[(&[&str], &str, &str)] = &[
+        (
+            &["--token", "inline"],
+            "from-stdin\n",
+            "--token and --token-stdin are mutually exclusive.",
+        ),
+        (&[], "  \n", "Standard input for --token-stdin was empty."),
+        (
+            &[],
+            "line-one\nline-two\n",
+            "Invalid Jenkins API token from standard input.",
+        ),
+    ];
+    for (extra, stdin, expected) in cases {
+        let output = cli(&home)
+            .args(base)
+            .args(*extra)
+            .write_stdin(*stdin)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{expected}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+}

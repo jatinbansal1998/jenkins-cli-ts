@@ -173,6 +173,14 @@ jenkins-cli status --job api --profile prod
 `auth status` checks authentication with Jenkins. `auth logout --profile work`
 removes local credentials; it does not revoke the token in Jenkins.
 
+For scripted logins, pipe the token with `--token-stdin` so it never appears in
+command-line arguments:
+
+```bash
+printf '%s\n' "$JENKINS_API_TOKEN" | jenkins-cli auth login \
+  --profile work --url https://jenkins.example.com --user ci --token-stdin
+```
+
 Tokens use macOS Keychain, Linux Secret Service, or Windows Credential Manager
 when available. If the secure store is unavailable, login warns and stores the
 token in plaintext in `jenkins-cli-config.json` in the config directory.

@@ -228,7 +228,7 @@ pub struct Screen {
 impl Screen {
     pub fn open() -> io::Result<Screen> {
         let term = Term::stderr();
-        if !term.is_term() {
+        if !term.is_term() || !crate::output::stdin_is_terminal() {
             return Err(io::ErrorKind::NotConnected.into());
         }
         let raw = RawMode::enter();

@@ -12,6 +12,8 @@ lists everything since the previous stable release, including its prereleases.
 
 ### Added
 
+- `auth login --token-stdin` reads the Jenkins API token from standard input so
+  scripted logins keep secrets out of process arguments and shell history.
 - `lint [file]` validates a Declarative Jenkinsfile on the controller
   before you push it (default `./Jenkinsfile`, `-` for stdin). Errors print
   as `ERROR: file:line:column: message` and exit `1`; `--json` returns `valid` and

@@ -459,6 +459,13 @@ fn confirm_or_abort(non_interactive: bool, message: &str) -> Result<(), CliError
 // --- login --------------------------------------------------------------------
 
 fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), CliError> {
+    if args.token_stdin && args.token.is_some() {
+        return Err(CliError::usage(
+            "--token and --token-stdin are mutually exclusive.",
+            "Use --token-stdin to read the token from standard input without exposing it in process arguments.",
+        ));
+    }
+    let non_interactive = non_interactive || args.token_stdin;
     let config_file = ctx.paths.config_file();
     let existing_config = read_config(&config_file)?.map(|loaded| loaded.config);
     let profile_name = match normalize_optional_string(args.profile.as_deref()) {
@@ -487,8 +494,16 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
         .cloned();
     let keychain = Keychain::from_env(&ctx.env);
 
-    // Changing an existing profile's protection is config-only: no keychain access.
-    if let (Some(protected), Some(_)) = (args.protected, &existing_profile) {
+    // Changing only an existing profile's protection is config-only: no keychain access.
+    let updates_other_fields = args.url.is_some()
+        || args.user.is_some()
+        || args.token.is_some()
+        || args.token_stdin
+        || args.branch_param.is_some()
+        || !args.keychain;
+    if let (Some(protected), Some(_)) = (args.protected, &existing_profile)
+        && !updates_other_fields
+    {
         let store = ProfileStore {
             paths: ctx.paths.clone(),
             keychain,
@@ -561,21 +576,25 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
     let existing_token = existing_profile
         .as_ref()
         .and_then(|p| normalize_optional_string(Some(p.jenkins_api_token.expose())));
-    let api_token = resolve_login_field(
-        args.token.as_ref().map(Secret::expose),
-        existing_token.as_deref(),
-        "token",
-        non_interactive,
-        || {
-            let msg = if existing_token.is_some() {
-                "Jenkins API token (leave blank to keep current token)"
-            } else {
-                "Jenkins API token"
-            };
-            prompts::password(msg, Some(required(existing_token.clone())))?
-                .ok_or_else(operation_cancelled)
-        },
-    )?;
+    let api_token = if args.token_stdin {
+        read_token_from_stdin(ctx)?
+    } else {
+        resolve_login_field(
+            args.token.as_ref().map(Secret::expose),
+            existing_token.as_deref(),
+            "token",
+            non_interactive,
+            || {
+                let msg = if existing_token.is_some() {
+                    "Jenkins API token (leave blank to keep current token)"
+                } else {
+                    "Jenkins API token"
+                };
+                prompts::password(msg, Some(required(existing_token.clone())))?
+                    .ok_or_else(operation_cancelled)
+            },
+        )?
+    };
 
     let profile_branch_param = existing_profile
         .as_ref()
@@ -717,7 +736,7 @@ fn resolve_login_field(
         return existing.map(str::to_string).ok_or_else(|| {
             CliError::usage(
                 format!("Missing required --{flag_name}."),
-                "Run `jenkins-cli auth login --url <url> --user <user> --token <token>`.",
+                "Run `jenkins-cli auth login --url <url> --user <user> --token-stdin`.",
             )
         });
     }
@@ -725,6 +744,38 @@ fn resolve_login_field(
     Ok(normalize_optional_string(Some(&answer))
         .or_else(|| existing.map(str::to_string))
         .unwrap_or_default())
+}
+
+fn read_token_from_stdin(ctx: &Context) -> Result<String, CliError> {
+    if ctx.stdin_is_tty {
+        return Err(CliError::usage(
+            "Cannot read --token-stdin from an interactive terminal.",
+            "Pipe or redirect the token into stdin (for example: `jenkins-cli auth login --url <url> --user <user> --token-stdin < token.txt`), or omit --token-stdin to enter it interactively.",
+        ));
+    }
+    let raw = super::read_path_or_stdin("-").map_err(|error| {
+        CliError::usage(
+            "Cannot read Jenkins API token from standard input.",
+            vec![error.to_string()],
+        )
+    })?;
+    parse_stdin_token(&raw)
+}
+
+fn parse_stdin_token(raw: &str) -> Result<String, CliError> {
+    let token = normalize_optional_string(Some(raw)).ok_or_else(|| {
+        CliError::usage(
+            "Standard input for --token-stdin was empty.",
+            "Pipe a non-empty Jenkins API token to standard input.",
+        )
+    })?;
+    if token.contains(['\n', '\r']) {
+        return Err(CliError::usage(
+            "Invalid Jenkins API token from standard input.",
+            "Provide a single-line API token on standard input.",
+        ));
+    }
+    Ok(token)
 }
 
 fn prompt_text(options: Text<'_>) -> Result<String, CliError> {
@@ -843,7 +894,7 @@ fn plan_token_persistence(
                     CliError::new(
                         ErrorCode::SecureStoreError,
                         msg,
-                        format!("Re-run `jenkins-cli auth login --profile {profile_name}{flag} --token <token>` with the token."),
+                        format!("Re-run `jenkins-cli auth login --profile {profile_name}{flag} --token-stdin` with the token."),
                     )
                 });
         }
@@ -985,5 +1036,26 @@ mod tests {
     fn shell_escape_quotes_single_quotes() {
         assert_eq!(shell_escape("it's"), "'it'\\''s'");
         assert_eq!(shell_escape("plain"), "'plain'");
+    }
+
+    #[test]
+    fn stdin_token_trims_newlines_and_rejects_empty_or_multiline() {
+        assert_eq!(
+            parse_stdin_token("  secret-token\r\n").unwrap(),
+            "secret-token"
+        );
+        assert_eq!(parse_stdin_token("token\u{85}\n").unwrap(), "token\u{85}");
+        assert_eq!(
+            parse_stdin_token(" \n\t ").unwrap_err().message,
+            "Standard input for --token-stdin was empty."
+        );
+        assert_eq!(
+            parse_stdin_token("first\nsecond\n").unwrap_err().message,
+            "Invalid Jenkins API token from standard input."
+        );
+        assert_eq!(
+            parse_stdin_token("first\rsecond").unwrap_err().message,
+            "Invalid Jenkins API token from standard input."
+        );
     }
 }
