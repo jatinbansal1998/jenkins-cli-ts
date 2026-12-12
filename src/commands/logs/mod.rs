@@ -10,8 +10,8 @@ use chrono::Utc;
 use fancy_regex::Regex;
 use indexmap::IndexMap;
 
-use super::job_query;
-use crate::cli::args::{GlobalArgs, flag};
+use super::build_selector;
+use crate::cli::args::GlobalArgs;
 use crate::cli::commands::LogsArgs;
 use crate::context::Context;
 use crate::error::{CliError, EXIT_INTERRUPTED, ErrorCode};
@@ -23,13 +23,13 @@ use crate::output::{
 };
 use crate::prompts::{self, PromptOption, Text};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
+use crate::targets::{ResolvedTarget, SelectorArgs, resolve_build_selector};
 use crate::util::parse_duration_ms;
 use crate::watch::JenkinsOutage;
 use crate::watch::follow::{BuildFollower, FollowEvent, FollowTarget};
 use filters::{
     count_complete_lines, filter_timestamped_log, is_since_duration, parse_since_cutoff,
-    parse_tail, parse_timestamp_response, split_log_lines, strip_line_ending, tail_log_lines,
+    parse_tail, parse_timestamp_response, split_log_slices, strip_line_ending, tail_log_lines,
     timestamp_capability_error, transform_log_line,
 };
 use pipeline::{
@@ -38,24 +38,17 @@ use pipeline::{
 };
 
 pub const DEFAULT_LOG_POLL_MS: u64 = 1_000;
-/// Builds offered by the interactive build picker.
 const INTERACTIVE_HISTORY_LIMIT: u64 = 10;
-/// X-More-Data stays true for as long as a build writes, so without a floor
-/// a busy log is re-read back to back. One read returns everything written so
-/// far, so catch-up is still a single request.
 pub const MIN_CHUNK_INTERVAL_MS: u64 = 200;
 const TAIL_WINDOW_BYTES: u64 = 64 * 1024;
 
-/// The options after validation, with the follow default applied.
+#[derive(Default)]
 struct Effective {
     follow: bool,
     tail: Option<usize>,
     since: Option<String>,
-    stage: Option<String>,
-    stage_id: Option<String>,
-    failed: bool,
+    pipeline: Option<PipelineLogSelector>,
     plain: bool,
-    /// Off a terminal Jenkins' hidden console notes are only noise.
     strip_notes: bool,
     no_timestamps: bool,
     grep: Option<Regex>,
@@ -63,28 +56,25 @@ struct Effective {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &LogsArgs) -> Result<u8, CliError> {
-    let jsonl = flag(args.jsonl, args.no_jsonl) == Some(true);
-    let session = Session::open(ctx, global, "logs", jsonl)?;
+    let session = Session::open(ctx, global, "logs", args.jsonl)?;
     run_with(ctx, &session, args).await
 }
 
-/// `run` on an open session, as the interactive menus call it.
 pub async fn run_with(ctx: &Context, session: &Session, args: &LogsArgs) -> Result<u8, CliError> {
     let jsonl = session.mode == OutputMode::Json;
     let interactive = session.interactive();
     let mut effective = validate_options(ctx, args, jsonl)?;
-    let poll_ms = match args.poll.as_deref().filter(|poll| !poll.trim().is_empty()) {
+    let poll_ms = match args.poll.as_deref().filter(|p| !p.trim().is_empty()) {
         Some(poll) => parse_duration_ms(poll, "--poll")?,
         None => DEFAULT_LOG_POLL_MS,
     };
     if poll_ms == 0 {
         return Err(CliError::usage(
             "Invalid --poll value.",
-            vec!["Use an interval greater than 0ms (e.g. --poll 1s).".to_string()],
+            "Use an interval greater than 0ms (e.g. --poll 1s).",
         ));
     }
 
-    // A cancelled prompt ends the command quietly.
     let Some((build_url, job_label)) =
         resolve_log_target(session, args, interactive, poll_ms).await?
     else {
@@ -92,18 +82,16 @@ pub async fn run_with(ctx: &Context, session: &Session, args: &LogsArgs) -> Resu
     };
     let status = session.client.get_build_status(&build_url).await?;
     if interactive {
-        let has_explicit_mode = effective.tail.is_some()
+        let explicit = effective.tail.is_some()
             || effective.since.is_some()
-            || effective.stage.is_some()
-            || effective.stage_id.is_some()
-            || effective.failed
+            || effective.pipeline.is_some()
             || effective.plain
             || effective.no_timestamps
             || effective.grep.is_some();
-        if !has_explicit_mode && !choose_log_view(session, &build_url, &mut effective).await? {
+        if !explicit && !choose_log_view(session, &build_url, &mut effective).await? {
             return Ok(0);
         }
-        if status.building && flag(args.follow, args.no_follow).is_none() {
+        if status.building && args.follow.is_none() {
             match prompts::confirm(
                 "This build is running. Continue following new log output?",
                 true,
@@ -127,8 +115,6 @@ pub async fn run_with(ctx: &Context, session: &Session, args: &LogsArgs) -> Resu
     .await
 }
 
-/// Follows a build `replay` started, as `logs --build-url <url> --follow
-/// --non-interactive` would.
 pub async fn follow_build(
     ctx: &Context,
     session: &Session,
@@ -150,16 +136,8 @@ pub async fn follow_build(
     let status = session.client.get_build_status(&build_url).await?;
     let effective = Effective {
         follow: true,
-        tail: None,
-        since: None,
-        stage: None,
-        stage_id: None,
-        failed: false,
-        plain: false,
         strip_notes: !ctx.stdout_is_tty,
-        no_timestamps: false,
-        grep: None,
-        context: 0,
+        ..Default::default()
     };
     stream_build_logs(
         session,
@@ -190,35 +168,36 @@ async fn stream_build_logs(
         print_hint(&format!("Reading logs for {job_label}."));
     }
     let cancel = CancelSignal::listen();
-    let pipeline = effective.stage.is_some() || effective.stage_id.is_some() || effective.failed;
-    let streamed = if pipeline && effective.since.is_some() {
-        Err(timestamp_capability_error(
+    let streamed = match &effective.pipeline {
+        Some(_) if effective.since.is_some() => Err(timestamp_capability_error(
             "Jenkins Pipeline node logs do not expose per-line timestamps.",
-        ))
-    } else if pipeline {
-        stream_pipeline_logs(
-            &session.client,
-            build_url,
-            effective,
-            poll_ms,
-            &mut output,
-            &cancel,
-            status,
-        )
-        .await
-    } else {
-        stream_whole_build_logs(
-            &session.client,
-            build_url,
-            effective,
-            poll_ms,
-            &mut output,
-            &cancel,
-            status,
-        )
-        .await
+        )),
+        Some(selector) => {
+            stream_pipeline_logs(
+                &session.client,
+                build_url,
+                effective,
+                selector.clone(),
+                poll_ms,
+                &mut output,
+                &cancel,
+                status,
+            )
+            .await
+        }
+        None => {
+            stream_whole_build_logs(
+                &session.client,
+                build_url,
+                effective,
+                poll_ms,
+                &mut output,
+                &cancel,
+                status,
+            )
+            .await
+        }
     };
-    // Drains a buffered partial line on paths that never reach `complete`.
     output.flush();
     drop(cancel);
 
@@ -234,84 +213,77 @@ async fn stream_build_logs(
 }
 
 fn validate_options(ctx: &Context, args: &LogsArgs, jsonl: bool) -> Result<Effective, CliError> {
-    let present = |value: &Option<String>| value.clone().filter(|text| !text.is_empty());
-    let stage = present(&args.stage);
-    let stage_id = present(&args.stage_id);
-    let failed = flag(args.failed, args.no_failed) == Some(true);
-    let plain = flag(args.plain, args.no_plain) == Some(true);
-    // `timestamps` defaults to true, so `--no-timestamps` is read directly:
-    // `overrides_with` resets the positive flag to that default.
-    let no_timestamps = args.no_timestamps;
+    let present = |v: &Option<String>| v.clone().filter(|t| !t.is_empty());
+    let (stage, stage_id, failed) = (
+        present(&args.stage),
+        present(&args.stage_id),
+        args.failed == Some(true),
+    );
+    let (plain, no_timestamps) = (args.plain == Some(true), !args.timestamps);
     let selectors = [stage.is_some(), stage_id.is_some(), failed]
-        .iter()
-        .filter(|set| **set)
+        .into_iter()
+        .filter(|&s| s)
         .count();
     if selectors > 1 {
         return Err(CliError::new(
             ErrorCode::InvalidLogSelector,
             "--stage, --stage-id, and --failed are mutually exclusive.",
-            vec!["Choose exactly one Pipeline log selector.".to_string()],
+            "Choose exactly one Pipeline log selector.",
         ));
     }
     if jsonl && (plain || no_timestamps || args.grep.is_some()) {
         return Err(CliError::usage(
             "Cannot combine --jsonl with --plain, --no-timestamps, or --grep.",
-            vec![
-                "The JSONL stream reports raw console text with exact byte offsets.".to_string(),
-                "Filter it downstream (for example with jq), or drop --jsonl.".to_string(),
+            [
+                "The JSONL stream reports raw console text with exact byte offsets.",
+                "Filter it downstream (for example with jq), or drop --jsonl.",
             ],
         ));
     }
     let tail = args.tail.map(parse_tail).transpose()?;
-    if args
-        .since
-        .as_deref()
-        .is_some_and(|since| since.trim().is_empty())
-    {
+    if args.since.as_deref().is_some_and(|s| s.trim().is_empty()) {
         return Err(CliError::usage(
             "Invalid --since value.",
-            vec!["Use a duration like 30m or an ISO-8601 timestamp.".to_string()],
+            "Use a duration like 30m or an ISO-8601 timestamp.",
         ));
     }
-    // fancy-regex, not `regex`: patterns written for 1.x's JavaScript regexes
-    // may use look-around and back-references, which `regex` rejects.
-    let grep = match args.grep.as_deref() {
-        Some(pattern) => Some(Regex::new(pattern).map_err(|error| {
-            CliError::usage(
-                format!("Invalid --grep regular expression \"{pattern}\"."),
-                vec![error.to_string()],
-            )
-        })?),
-        None => None,
-    };
+    let grep = args
+        .grep
+        .as_deref()
+        .map(|p| {
+            Regex::new(p).map_err(|e| {
+                CliError::usage(
+                    format!("Invalid --grep regular expression \"{p}\"."),
+                    e.to_string(),
+                )
+            })
+        })
+        .transpose()?;
     let context = match args.context {
         None => 0,
-        Some(context) => {
-            if context.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&context) {
-                return Err(CliError::usage(
-                    "Invalid --context value.",
-                    vec![
-                        "Provide a non-negative integer number of lines, for example --context 2."
-                            .to_string(),
-                    ],
-                ));
-            }
-            if grep.is_none() {
-                return Err(CliError::usage(
-                    "--context requires --grep.",
-                    vec!["Provide a regular expression with --grep <regex>.".to_string()],
-                ));
-            }
-            context as usize
+        Some(c) if c.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&c) => {
+            return Err(CliError::usage(
+                "Invalid --context value.",
+                "Provide a non-negative integer number of lines, for example --context 2.",
+            ));
         }
+        Some(_) if grep.is_none() => {
+            return Err(CliError::usage(
+                "--context requires --grep.",
+                "Provide a regular expression with --grep <regex>.",
+            ));
+        }
+        Some(c) => c as usize,
     };
     Ok(Effective {
-        follow: flag(args.follow, args.no_follow).unwrap_or(ctx.stdout_is_tty),
+        follow: args.follow.unwrap_or(ctx.stdout_is_tty),
         tail,
         since: present(&args.since),
-        stage,
-        stage_id,
-        failed,
+        pipeline: (selectors == 1).then_some(PipelineLogSelector {
+            stage,
+            stage_id,
+            failed,
+        }),
         plain,
         strip_notes: !ctx.stdout_is_tty,
         no_timestamps,
@@ -320,15 +292,17 @@ fn validate_options(ctx: &Context, args: &LogsArgs, jsonl: bool) -> Result<Effec
     })
 }
 
-/// Full log, last lines, the failed section or one stage; `false` when the
-/// user backed out.
 async fn choose_log_view(
     session: &Session,
     build_url: &str,
     effective: &mut Effective,
 ) -> Result<bool, CliError> {
-    let pipeline = session.client.get_pipeline_info(build_url, false).await?;
-    let stages = pipeline.and_then(|info| info.stages).unwrap_or_default();
+    let stages = session
+        .client
+        .get_pipeline_info(build_url, false)
+        .await?
+        .and_then(|info| info.stages)
+        .unwrap_or_default();
     let mut options = vec![
         PromptOption::new("full", "Full logs"),
         PromptOption::new("tail", "Last N lines"),
@@ -352,20 +326,33 @@ async fn choose_log_view(
             };
             effective.tail = Some(parse_tail(value.trim().parse().unwrap_or(f64::NAN))?);
         }
-        "failed" => effective.failed = true,
+        "failed" => {
+            effective.pipeline = Some(PipelineLogSelector {
+                failed: true,
+                ..Default::default()
+            })
+        }
         "stage" => {
             let options: Vec<PromptOption> = stages
                 .iter()
-                .map(|stage| {
-                    let id = stage.id.clone().unwrap_or_default();
-                    let name = stage.name.clone().unwrap_or_else(|| format!("Stage {id}"));
-                    PromptOption::new(&id, format!("{name} (id {id})"))
+                .map(|s| {
+                    let id = s.id.as_deref().unwrap_or_default();
+                    let name = s.name.as_deref().unwrap_or_default();
+                    let label = if name.is_empty() {
+                        format!("Stage {id}")
+                    } else {
+                        name.to_string()
+                    };
+                    PromptOption::new(id, format!("{label} (id {id})"))
                 })
                 .collect();
             let Some(stage_id) = prompts::select("Select a Pipeline stage", &options, None)? else {
                 return Ok(false);
             };
-            effective.stage_id = Some(stage_id);
+            effective.pipeline = Some(PipelineLogSelector {
+                stage_id: Some(stage_id),
+                ..Default::default()
+            });
         }
         _ => {}
     }
@@ -380,15 +367,13 @@ async fn resolve_log_target(
     interactive: bool,
     poll_ms: u64,
 ) -> Result<Option<(String, String)>, CliError> {
-    let selector = SelectorArgs {
-        job: job_query(&args.job)?,
-        job_url: args.job.job_url.clone(),
-        build: parse_build_selection(args.build.build.as_deref())?,
-        build_url: args.build_url.build_url.clone(),
-        queue_url: args.queue_url.queue_url.clone(),
-        allow_queue: true,
-        ..SelectorArgs::default()
-    };
+    let mut selector = build_selector(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        args.queue_url.queue_url.as_deref(),
+    )?;
+    selector.allow_queue = true;
     match resolve_build_selector(session, &selector, !interactive).await? {
         ResolvedTarget::Build {
             build_url,
@@ -599,21 +584,18 @@ async fn stream_whole_build_logs(
     }
 
     let mut outage = JenkinsOutage::new(Some(poll_ms));
-    // Without a snapshot, the first pass reads the log written so far, so an
-    // outage during that catch-up is retried too.
     if effective.follow {
-        // Only a finished build or Ctrl-C ends the loop; both return.
         loop {
             if cancel.is_cancelled() {
                 return Ok(true);
             }
             let attempt: Result<Option<bool>, CliError> = async {
-                // A proxy that strips X-More-Data makes every read look final; the
-                // status check then keeps the loop going while the build runs.
                 if !log_open {
                     let status = client.get_build_status(build_url).await?;
                     if !status.building {
-                        outage.recovered(&mut print_warning);
+                        if let Some(msg) = outage.recovered() {
+                            print_warning(&msg);
+                        }
                         output.complete(
                             status.build_url.as_deref().unwrap_or(build_url),
                             offset,
@@ -632,7 +614,6 @@ async fn stream_whole_build_logs(
                             more: true,
                             identity: None,
                         });
-                        // A read that fails later resumes after the output emitted so far.
                         offset = chunk.next_start;
                     })
                     .await?;
@@ -646,18 +627,19 @@ async fn stream_whole_build_logs(
             .await;
             match attempt {
                 Ok(Some(cancelled)) => return Ok(cancelled),
-                Ok(None) => {}
-                Err(error) => {
-                    let delay = outage.retry_delay_ms(error, &mut print_warning)?;
-                    if wait_for_poll(delay, cancel).await {
+                Ok(None) => {
+                    if let Some(msg) = outage.recovered() {
+                        print_warning(&msg);
+                    }
+                    if wait_for_poll(poll_ms, cancel).await {
                         return Ok(true);
                     }
-                    continue;
                 }
-            }
-            outage.recovered(&mut print_warning);
-            if wait_for_poll(poll_ms, cancel).await {
-                return Ok(true);
+                Err(error) => {
+                    if handle_outage(&mut outage, error, cancel).await? {
+                        return Ok(true);
+                    }
+                }
             }
         }
     }
@@ -672,30 +654,40 @@ async fn stream_whole_build_logs(
     Ok(false)
 }
 
+async fn handle_outage(
+    outage: &mut JenkinsOutage,
+    error: CliError,
+    cancel: &CancelSignal,
+) -> Result<bool, CliError> {
+    let (delay, notice) = outage.retry_delay_ms(error)?;
+    if let Some(msg) = notice {
+        print_warning(&msg);
+    }
+    Ok(wait_for_poll(delay, cancel).await)
+}
+
 /// One node log being read, keyed by node id in insertion order.
 struct SourceState {
     source: PipelineLogSource,
     offset: u64,
     complete_emitted: bool,
-    /// Read to the end after the node finished; later polls skip it.
     drained: bool,
 }
 
 fn merge_sources(states: &mut IndexMap<String, SourceState>, sources: Vec<PipelineLogSource>) {
     for source in sources {
-        match states.get_mut(&source.identity.node_id) {
-            Some(existing) => existing.source = source,
-            None => {
-                states.insert(
-                    source.identity.node_id.clone(),
-                    SourceState {
-                        source,
-                        offset: 0,
-                        complete_emitted: false,
-                        drained: false,
-                    },
-                );
-            }
+        if let Some(existing) = states.get_mut(&source.identity.node_id) {
+            existing.source = source;
+        } else {
+            states.insert(
+                source.identity.node_id.clone(),
+                SourceState {
+                    source,
+                    offset: 0,
+                    complete_emitted: false,
+                    drained: false,
+                },
+            );
         }
     }
 }
@@ -710,24 +702,18 @@ fn selection_identity(selection: &PipelineLogSelection) -> PipelineLogIdentity {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn stream_pipeline_logs(
     client: &JenkinsClient,
     build_url: &str,
     effective: &Effective,
+    selector: PipelineLogSelector,
     poll_ms: u64,
     output: &mut LogOutput,
     cancel: &CancelSignal,
-    initial: BuildStatus,
+    mut status: BuildStatus,
 ) -> Result<bool, CliError> {
-    let mut resolver = PipelineLogResolver::new(
-        build_url,
-        PipelineLogSelector {
-            stage: effective.stage.clone(),
-            stage_id: effective.stage_id.clone(),
-            failed: effective.failed,
-        },
-    );
-    let mut status = initial;
+    let mut resolver = PipelineLogResolver::new(build_url, selector);
     let selection = resolver.resolve(client, status.stages.as_deref()).await?;
     let identity = selection_identity(&selection);
     output.start(
@@ -770,9 +756,15 @@ async fn stream_pipeline_logs(
         }
     } else if !effective.follow || !status.building {
         for state in states.values_mut() {
-            let more = effective.follow;
-            if stream_pipeline_source(client, state, cancel, more, &mut emitted_bytes, output)
-                .await?
+            if stream_pipeline_source(
+                client,
+                state,
+                cancel,
+                effective.follow,
+                &mut emitted_bytes,
+                output,
+            )
+            .await?
             {
                 return Ok(true);
             }
@@ -780,21 +772,14 @@ async fn stream_pipeline_logs(
     }
 
     let mut outage = JenkinsOutage::new(Some(poll_ms));
-    // Without a snapshot, the first pass reads the log written so far, so an
-    // outage during that catch-up is retried too. Each later poll reads status
-    // once; it carries the wfapi stage list too, so it doubles as the stage
-    // discovery input.
     let mut caught_up = effective.tail.is_some();
     while effective.follow && status.building {
         if caught_up {
-            if states
-                .values()
-                .any(|state| state.source.console_url.is_none())
-            {
+            if states.values().any(|s| s.source.console_url.is_none()) {
                 return Err(CliError::new(
                     ErrorCode::PipelineStageLogUnavailable,
                     "Jenkins exposes only a completed Pipeline node log for this running build.",
-                    vec!["Retry after the node completes, or omit --follow.".to_string()],
+                    "Retry after the node completes, or omit --follow.",
                 ));
             }
             if wait_for_poll(poll_ms, cancel).await {
@@ -807,8 +792,6 @@ async fn stream_pipeline_logs(
                 let selection = resolver.resolve(client, status.stages.as_deref()).await?;
                 merge_sources(&mut states, selection.sources);
             }
-            // Read after the status check, so the final pass also catches
-            // output written between the last poll and the build finishing.
             for state in states.values_mut() {
                 if stream_pipeline_source(client, state, cancel, true, &mut emitted_bytes, output)
                     .await?
@@ -821,17 +804,18 @@ async fn stream_pipeline_logs(
         .await;
         match attempt {
             Ok(true) => return Ok(true),
-            Ok(false) => {}
+            Ok(false) => {
+                caught_up = true;
+                if let Some(msg) = outage.recovered() {
+                    print_warning(&msg);
+                }
+            }
             Err(error) => {
-                let delay = outage.retry_delay_ms(error, &mut print_warning)?;
-                if wait_for_poll(delay, cancel).await {
+                if handle_outage(&mut outage, error, cancel).await? {
                     return Ok(true);
                 }
-                continue;
             }
         }
-        caught_up = true;
-        outage.recovered(&mut print_warning);
     }
 
     output.complete(
@@ -972,12 +956,21 @@ async fn read_tail_snapshot(
         if snapshot.cancelled {
             return Ok(snapshot);
         }
-        // A window opening mid-log may cut its first line, so only the lines
-        // after its first break count.
-        let cut = match split_log_lines(&snapshot.text).first() {
-            _ if start == 0 => 0,
-            Some(first) if first.ends_with(['\n', '\r']) => first.len(),
-            _ => snapshot.text.len(),
+        // A window opening mid-log may cut its first line, so only lines after its first break count.
+        let cut = if start == 0 {
+            0
+        } else {
+            let bytes = snapshot.text.as_bytes();
+            bytes
+                .iter()
+                .position(|&b| b == b'\n' || b == b'\r')
+                .map_or(bytes.len(), |i| {
+                    if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                        i + 2
+                    } else {
+                        i + 1
+                    }
+                })
         };
         let whole_lines = &snapshot.text[cut..];
         if start == 0 || output.kept_line_count(whole_lines) >= line_count {
@@ -991,8 +984,6 @@ async fn read_tail_snapshot(
     }
 }
 
-/// The controller's clock for a relative `--since`, so a skewed local clock
-/// does not shift the window; this machine's clock for an absolute time.
 async fn controller_now(
     client: &JenkinsClient,
     build_url: &str,
@@ -1015,23 +1006,18 @@ async fn read_since_snapshot(
     cancel: &CancelSignal,
 ) -> Result<Snapshot, CliError> {
     let (log, now, timestamps) = if building {
-        // A running log grows between requests. Only a snapshot ties the
-        // offset that --follow resumes from to the line count the timestamps
-        // cover.
         let log =
             read_snapshot(client, &LogSource::Build(build_url.to_string()), cancel, 0).await?;
         if log.cancelled {
             return Ok(log);
         }
-        let complete_lines = count_complete_lines(&split_log_lines(&log.text)) as i64;
+        let complete_lines = count_complete_lines(&split_log_slices(&log.text)) as i64;
         let (now, timestamps) = tokio::try_join!(
             controller_now(client, build_url, since),
             client.get_console_timestamps(build_url, Some(complete_lines), false, true),
         )?;
         (log, now, timestamps)
     } else {
-        // A finished log no longer changes, so the appendLog text alone
-        // carries every line and the size probe gives the end offset.
         let (now, timestamps, size) = tokio::try_join!(
             controller_now(client, build_url, since),
             client.get_console_timestamps(build_url, None, false, true),
@@ -1065,33 +1051,18 @@ async fn read_snapshot(
     cancel: &CancelSignal,
     start: u64,
 ) -> Result<Snapshot, CliError> {
-    let mut offset = start;
     let mut text = String::new();
-    loop {
-        if cancel.is_cancelled() {
-            return Ok(Snapshot {
-                text,
-                offset,
-                has_more: false,
-                cancelled: true,
-                skipped_bytes: 0,
-            });
-        }
-        let chunk = fetch_chunk(client, source, offset).await?;
+    let read = read_available_chunks(client, source, start, cancel, &mut |chunk, _| {
         text.push_str(&chunk.text);
-        let previous = offset;
-        offset = chunk.next_start;
-        if !chunk.has_more || (offset <= previous && chunk.text.is_empty()) {
-            return Ok(Snapshot {
-                text,
-                offset,
-                has_more: chunk.has_more,
-                cancelled: false,
-                skipped_bytes: 0,
-            });
-        }
-        cancel.sleep(MIN_CHUNK_INTERVAL_MS).await;
-    }
+    })
+    .await?;
+    Ok(Snapshot {
+        text,
+        offset: read.offset,
+        has_more: !read.cancelled && read.has_more,
+        cancelled: read.cancelled,
+        skipped_bytes: 0,
+    })
 }
 
 struct ChunkRead {
@@ -1232,13 +1203,9 @@ impl LogOutput {
         }
     }
 
-    /// How many lines of `text` the output would show, to size a `--tail`
-    /// read.
     fn kept_line_count(&self, text: &str) -> usize {
-        match self.filter.as_ref().filter(|filter| filter.drops_lines()) {
-            // Only asked before any output, so a copy starts from the same
-            // empty state as the filter.
-            Some(filter) => split_log_lines(&filter.clone().filter_all(ChunkEvent {
+        match self.filter.as_ref().filter(|f| f.drops_lines()) {
+            Some(filter) => split_log_slices(&filter.clone().filter_all(ChunkEvent {
                 text: text.to_string(),
                 offset: 0,
                 next_offset: 0,
@@ -1246,7 +1213,7 @@ impl LogOutput {
                 identity: None,
             }))
             .len(),
-            None => split_log_lines(text).len(),
+            None => split_log_slices(text).len(),
         }
     }
 
@@ -1345,24 +1312,21 @@ impl LineFilter {
             None => (String::new(), event.offset),
         };
         text.push_str(&event.text);
-        let lines = split_log_lines(&text);
+        let lines = split_log_slices(&text);
         let last = lines.len().saturating_sub(1);
         let mut partial_bytes = 0;
         for (index, line) in lines.into_iter().enumerate() {
-            // The final line is carried even when it ends in a lone \r: the
-            // \n half of a \r\n pair may arrive in the next chunk.
             if index < last || line.ends_with('\n') {
-                self.process_line(&line);
+                self.process_line(line);
             } else {
                 partial_bytes = line.len() as u64;
-                // Only a line after a break starts in this chunk.
                 let start = if index == 0 {
                     offset
                 } else {
                     event.next_offset.saturating_sub(partial_bytes)
                 };
                 self.partials
-                    .insert(key.clone(), (line, start, event.clone()));
+                    .insert(key.clone(), (line.to_string(), start, event.clone()));
             }
         }
         let next_offset = event.next_offset.saturating_sub(partial_bytes);

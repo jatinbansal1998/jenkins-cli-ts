@@ -61,23 +61,18 @@ pub fn detect_in(dir: &Path) -> Option<GitContext> {
         return None;
     }
     let prefix = lines.next().unwrap_or_default().trim().to_string();
-
     let branch = run_git(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
         .map(|out| out.trim().to_string())
         .filter(|name| !name.is_empty() && name != "HEAD");
-
-    let remote_output = run_git(dir, &["remote", "-v"]).unwrap_or_default();
-    let tracking_remote = branch.as_deref().and_then(|branch_name| {
-        let key = format!("branch.{branch_name}.remote");
-        run_git(dir, &["config", "--get", &key])
+    let tracking = branch.as_deref().and_then(|b| {
+        run_git(dir, &["config", "--get", &format!("branch.{b}.remote")])
             .map(|out| out.trim().to_string())
-            .filter(|name| !name.is_empty())
+            .filter(|n| !n.is_empty())
     });
-    let remotes = parse_and_order_remotes(&remote_output, tracking_remote.as_deref());
-
+    let remote_output = run_git(dir, &["remote", "-v"]).unwrap_or_default();
     Some(GitContext {
         branch,
-        remotes,
+        remotes: parse_and_order_remotes(&remote_output, tracking.as_deref()),
         prefix,
     })
 }
@@ -88,41 +83,33 @@ fn run_git(dir: &Path, args: &[&str]) -> Option<String> {
         .current_dir(dir)
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout).ok()
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).ok())
+        .flatten()
 }
 
-/// Parses `git remote -v` output and orders remotes by tracking remote,
-/// `upstream`, `origin`, then the rest.
 pub fn parse_and_order_remotes(output: &str, tracking_remote: Option<&str>) -> Vec<GitRemote> {
-    // Prefer `(fetch)` over `(push)` for each remote name while keeping
-    // insertion order for ties.
     let mut by_name: IndexMap<String, (String, bool)> = IndexMap::new();
     for line in output.lines() {
         let Some((name, rest)) = line.split_once('\t') else {
             continue;
         };
-        let name = name.trim();
-        if name.is_empty() {
-            continue;
-        }
-        let rest = rest.trim();
-        let (url, is_fetch) = if let Some(url) = rest.strip_suffix(" (fetch)") {
-            (url.trim(), true)
-        } else if let Some(url) = rest.strip_suffix(" (push)") {
-            (url.trim(), false)
-        } else {
-            (rest, true)
-        };
-        let Some(normalized) = normalize_remote_url(url) else {
+        let (name, rest) = (name.trim(), rest.trim());
+        let (url, is_fetch) = rest
+            .strip_suffix(" (fetch)")
+            .map(|u| (u.trim(), true))
+            .or_else(|| rest.strip_suffix(" (push)").map(|u| (u.trim(), false)))
+            .unwrap_or((rest, true));
+        let Some(normalized) = (!name.is_empty())
+            .then(|| normalize_remote_url(url))
+            .flatten()
+        else {
             continue;
         };
         match by_name.get_mut(name) {
-            Some(entry) if !entry.1 && is_fetch => {
-                *entry = (normalized, true);
-            }
+            Some(entry) if !entry.1 && is_fetch => *entry = (normalized, true),
             Some(_) => {}
             None => {
                 by_name.insert(name.to_string(), (normalized, is_fetch));
@@ -133,86 +120,56 @@ pub fn parse_and_order_remotes(output: &str, tracking_remote: Option<&str>) -> V
         .into_iter()
         .map(|(name, (normalized, _))| GitRemote { name, normalized })
         .collect();
-    remotes.sort_by_key(|remote| remote_priority(&remote.name, tracking_remote));
+    remotes.sort_by_key(|r| match r.name.as_str() {
+        n if tracking_remote == Some(n) => 0u8,
+        "upstream" => 1,
+        "origin" => 2,
+        _ => 3,
+    });
     remotes
 }
 
-fn remote_priority(name: &str, tracking_remote: Option<&str>) -> u8 {
-    if tracking_remote == Some(name) {
-        0
-    } else if name == "upstream" {
-        1
-    } else if name == "origin" {
-        2
-    } else {
-        3
-    }
-}
-
-/// Normalises a git remote URL to lowercase `host/owner/repo`, or a lowercase
-/// path without trailing `/` or `.git` for `file:` and filesystem paths.
 pub fn normalize_remote_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-
-    // `file:` scheme (both `file:///path`, `file:/path` as Java's File.toURI()
-    // produces, and `file://localhost/path`).
     if let Some(rest) = strip_ascii_prefix(trimmed, b"file:") {
         let path = if let Some(after) = strip_ascii_prefix(rest, b"//localhost") {
             if after.starts_with('/') { after } else { rest }
-        } else if let Some(after) = rest.strip_prefix("//") {
-            after
         } else {
-            rest
+            rest.strip_prefix("//").unwrap_or(rest)
         };
         let decoded = crate::jenkins::urls::decode_uri_component(path);
         return normalize_local_path(decoded.as_deref().unwrap_or(path));
     }
-
-    // Standard URLs with scheme (`https://`, `http://`, `ssh://`, `git://`, `git+ssh://`).
     if trimmed.contains("://") {
         let parsed = url::Url::parse(trimmed).ok()?;
         let host = parsed.host_str()?.trim().to_lowercase();
-        let path = clean_host_path(parsed.path());
-        if host.is_empty() || path.is_empty() {
-            return None;
-        }
-        return Some(format!("{host}/{path}"));
+        let path = clean_path(parsed.path(), true);
+        return (!host.is_empty() && !path.is_empty()).then(|| format!("{host}/{path}"));
     }
-
-    // Plain local paths and Windows drive paths (`C:\...` or `C:/...`).
-    if is_raw_local_path(trimmed) {
+    if trimmed.starts_with('\\') || is_local_normalized_remote(trimmed) {
         return normalize_local_path(trimmed);
     }
-
-    // SCP-like syntax: `[user@]host:owner/repo[.git]`.
     if let Some((left, right)) = trimmed.split_once(':')
-        && !left.contains('/')
-        && !left.contains('\\')
+        && !left.contains(['/', '\\'])
     {
         let host = left
             .rsplit_once('@')
-            .map_or(left, |(_, host)| host)
+            .map_or(left, |(_, h)| h)
             .trim()
             .to_lowercase();
-        let path = clean_host_path(right);
-        if host.is_empty() || path.is_empty() {
-            return None;
-        }
-        return Some(format!("{host}/{path}"));
+        let path = clean_path(right, true);
+        return (!host.is_empty() && !path.is_empty()).then(|| format!("{host}/{path}"));
     }
-
-    // Relative filesystem remote (e.g. `mirrors/acme/app.git`): give it an
-    // explicit `./` prefix so it stays classified as a local path rather than
-    // a `host/owner/repo` remote.
+    // Relative filesystem remote: prefix `./` so it stays classified as local.
     let local = normalize_local_path(trimmed)?;
-    if is_local_normalized_remote(&local) {
-        Some(local)
+    Some(if is_local_normalized_remote(&local) {
+        local
     } else {
-        Some(format!("./{local}"))
-    }
+        format!("./{local}")
+    })
 }
 
 fn strip_ascii_prefix<'a>(value: &'a str, prefix: &[u8]) -> Option<&'a str> {
@@ -223,96 +180,60 @@ fn strip_ascii_prefix<'a>(value: &'a str, prefix: &[u8]) -> Option<&'a str> {
         .map(|_| &value[prefix.len()..])
 }
 
-fn is_raw_local_path(value: &str) -> bool {
-    value.starts_with('/')
-        || value.starts_with("./")
-        || value.starts_with("../")
-        || value.starts_with("~/")
-        || value.starts_with('\\')
-        || is_windows_drive_path(value)
-}
-
 fn is_windows_drive_path(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'/' || bytes[2] == b'\\')
+    matches!(value.as_bytes(), [a, b':', b'/' | b'\\', ..] if a.is_ascii_alphabetic())
 }
 
-/// True when a normalized remote represents a local filesystem path rather
-/// than a `host/path` remote.
 pub fn is_local_normalized_remote(normalized: &str) -> bool {
-    normalized.starts_with('/')
-        || normalized.starts_with("./")
-        || normalized.starts_with("../")
-        || normalized.starts_with("~/")
+    ["/", "./", "../", "~/"]
+        .iter()
+        .any(|p| normalized.starts_with(p))
         || is_windows_drive_path(normalized)
 }
 
+fn clean_path(raw: &str, trim_leading_slash: bool) -> String {
+    let lower = raw.replace('\\', "/").to_lowercase();
+    let s = if trim_leading_slash {
+        lower.trim_start_matches('/')
+    } else {
+        lower.as_str()
+    };
+    let s = s.trim_end_matches('/');
+    s.strip_suffix(".git")
+        .unwrap_or(s)
+        .trim_end_matches('/')
+        .to_string()
+}
+
 fn normalize_local_path(raw: &str) -> Option<String> {
-    let mut path = raw.replace('\\', "/").to_lowercase();
-    // `file:///C:/repo` leaves a leading `/` before the Windows drive letter.
+    let mut path = clean_path(raw, false);
     if let Some(after) = path.strip_prefix('/')
         && is_windows_drive_path(after)
     {
         path = after.to_string();
     }
-    let cleaned = strip_trailing_slash_and_git(&path);
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned.to_string())
-    }
+    (!path.is_empty()).then_some(path)
 }
 
-fn clean_host_path(raw: &str) -> String {
-    let lower = raw.replace('\\', "/").to_lowercase();
-    let trimmed = lower.trim_start_matches('/');
-    strip_trailing_slash_and_git(trimmed).to_string()
-}
-
-fn strip_trailing_slash_and_git(value: &str) -> &str {
-    let trimmed = value.trim_end_matches('/');
-    let without_git = trimmed.strip_suffix(".git").unwrap_or(trimmed);
-    without_git.trim_end_matches('/')
-}
-
-/// The `owner/repo` (or nested `group/sub/repo`) path of a host-based remote,
-/// for SSH host-alias fallback (`github-work:org/repo` vs `github.com/org/repo`).
-/// Returns `None` for local filesystem paths or single-segment paths.
 pub fn remote_owner_repo(normalized: &str) -> Option<&str> {
     if is_local_normalized_remote(normalized) {
         return None;
     }
     let (host, path) = normalized.split_once('/')?;
-    if host.is_empty() || !path.contains('/') {
-        return None;
-    }
-    Some(path)
+    (!host.is_empty() && path.contains('/')).then_some(path)
 }
 
-/// True when a host-based remote uses a single-label host (e.g. `github-work`
-/// from `~/.ssh/config`) rather than a dotted hostname.
 pub fn is_ssh_alias_host(normalized: &str) -> bool {
-    if is_local_normalized_remote(normalized) {
-        return false;
-    }
-    normalized
-        .split_once('/')
-        .is_some_and(|(host, _)| !host.is_empty() && !host.contains('.'))
+    !is_local_normalized_remote(normalized)
+        && normalized
+            .split_once('/')
+            .is_some_and(|(h, _)| !h.is_empty() && !h.contains('.'))
 }
 
-/// The final repository basename (`repo` in `host/owner/repo` or `/path/repo`),
-/// used for fork-only interactive fallback.
 pub fn remote_repo_name(normalized: &str) -> Option<&str> {
-    normalized
-        .rsplit('/')
-        .next()
-        .filter(|segment| !segment.is_empty())
+    normalized.rsplit('/').next().filter(|s| !s.is_empty())
 }
 
-/// Human-friendly repo label (`owner/repo` when host-based, else basename).
 pub fn display_repo(normalized: &str) -> &str {
     remote_owner_repo(normalized)
         .or_else(|| remote_repo_name(normalized))

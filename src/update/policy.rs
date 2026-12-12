@@ -32,23 +32,19 @@ pub struct MinimumVersionPolicy {
     pub message: Option<String>,
 }
 
-/// `None` unless `minVersion` is a strict SemVer version: a typo in the
-/// policy file must not lock everyone out.
 pub fn parse_policy(file: VersionPolicyFile) -> Option<MinimumVersionPolicy> {
     let min_version = normalize_version_tag(file.min_version.as_deref()?);
     compare_versions(&min_version, "0.0.0")?;
     let message = file
         .message
-        .map(|message| message.trim().to_string())
-        .filter(|message| !message.is_empty());
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty());
     Some(MinimumVersionPolicy {
         min_version,
         message,
     })
 }
 
-/// The `VERSION_UNSUPPORTED` error when the cached policy requires a newer
-/// version than `current_version`; `None` when this version may run.
 pub fn minimum_version_error(
     current_version: &str,
     state: &UpdateState,
@@ -58,7 +54,7 @@ pub fn minimum_version_error(
         .min_allowed_version
         .as_deref()
         .map(str::trim)
-        .filter(|version| !version.is_empty())?;
+        .filter(|v| !v.is_empty())?;
     if compare_versions(current_version, min_version)? != Ordering::Less {
         return None;
     }
@@ -66,10 +62,10 @@ pub fn minimum_version_error(
         .min_allowed_message
         .as_deref()
         .map(str::trim)
-        .filter(|message| !message.is_empty())
+        .filter(|m| !m.is_empty())
     {
-        Some(policy_message) => format!(
-            "{policy_message} (current: {current_version}, required: {min_version}, update: {update_command})"
+        Some(m) => format!(
+            "{m} (current: {current_version}, required: {min_version}, update: {update_command})"
         ),
         None => format!(
             "Minimum supported jenkins-cli version is {min_version}. Current version is {current_version}. Run `{update_command}` to update."
@@ -78,7 +74,7 @@ pub fn minimum_version_error(
     Some(CliError::new(
         ErrorCode::VersionUnsupported,
         message,
-        vec![
+        [
             format!("Current version: {current_version}."),
             format!("Minimum required version: {min_version}."),
             format!("Run `{update_command}` to update."),
@@ -86,9 +82,6 @@ pub fn minimum_version_error(
     ))
 }
 
-/// Stops an unsupported version before the command runs. At a terminal it
-/// first tries to update; the command then still runs on this (old) process,
-/// and the next run is the new version.
 pub async fn enforce(
     ctx: &Context,
     current_version: &str,
@@ -103,7 +96,19 @@ pub async fn enforce(
     else {
         return Ok(());
     };
-    if output_mode(args, startup, ctx) != OutputMode::Interactive {
+    let mode = OutputMode::decide(
+        ModeFlags {
+            non_interactive: args
+                .iter()
+                .any(|a| a == "--non-interactive" || a == "--nonInteractive"),
+            quiet: startup.quiet,
+            json: startup.json,
+            jsonl: startup.jsonl,
+        },
+        ctx.stdin_is_tty,
+        ctx.stdout_is_tty,
+    );
+    if mode != OutputMode::Interactive {
         return Err(error);
     }
     let github = GitHub::new(GITHUB_API_BASE, current_version, None, &ctx.logger)
@@ -118,47 +123,28 @@ pub async fn enforce(
     .map_err(|_| error)
 }
 
-/// The command's mode from the raw arguments, which are not parsed yet.
-/// `--json` and `--jsonl` count as non-interactive here too, so a structured
-/// run at a terminal never prints update progress into its JSON output.
-fn output_mode(args: &[String], startup: &StartupFlags, ctx: &Context) -> OutputMode {
-    let flags = ModeFlags {
-        non_interactive: args
-            .iter()
-            .any(|arg| arg == "--non-interactive" || arg == "--nonInteractive"),
-        quiet: startup.quiet,
-        json: startup.json,
-        jsonl: startup.jsonl,
-    };
-    OutputMode::decide(flags, ctx.stdin_is_tty, ctx.stdout_is_tty)
-}
-
-/// Starts the refresh worker when the cached policy is over an hour old.
 pub fn kick_off_refresh(args: &[String], startup: &StartupFlags, state: &UpdateState) {
-    const HELP_OR_VERSION: [&str; 4] = ["--help", "-h", "--version", "-v"];
-    let help_or_version = args
+    let skip = args
         .iter()
-        .any(|arg| HELP_OR_VERSION.contains(&arg.as_str()))
+        .any(|a| matches!(a.as_str(), "--help" | "-h" | "--version" | "-v"))
         || startup.positionals.first().map(String::as_str) == Some("help");
-    if help_or_version
-        || !is_due(
+    if !skip
+        && is_due(
             state.min_allowed_fetched_at.as_deref(),
             Utc::now(),
             REFRESH_INTERVAL,
         )
     {
-        return;
+        let _ = spawn_detached(&[REFRESH_COMMAND]);
     }
-    // Best effort: the next start retries.
-    let _ = spawn_detached(&[REFRESH_COMMAND]);
 }
 
-/// The detached worker. Any failure leaves the cached policy as it was.
 pub async fn refresh(ctx: &Context, current_version: &str) {
     let config_dir = &ctx.paths.config_dir;
-    let state = read_update_state(config_dir);
     if !is_due(
-        state.min_allowed_fetched_at.as_deref(),
+        read_update_state(config_dir)
+            .min_allowed_fetched_at
+            .as_deref(),
         Utc::now(),
         REFRESH_INTERVAL,
     ) {
@@ -176,12 +162,11 @@ pub async fn refresh(ctx: &Context, current_version: &str) {
         return;
     };
     let source_url = github.version_policy_url();
-    let _ = update_update_state(config_dir, |saved| {
-        saved.min_allowed_version = Some(policy.min_version);
-        // A policy without a message clears the old one.
-        saved.min_allowed_message = policy.message;
-        saved.min_allowed_fetched_at = Some(iso(Utc::now()));
-        saved.min_allowed_source_url = Some(source_url);
+    let _ = update_update_state(config_dir, |s| {
+        s.min_allowed_version = Some(policy.min_version);
+        s.min_allowed_message = policy.message;
+        s.min_allowed_fetched_at = Some(iso(Utc::now()));
+        s.min_allowed_source_url = Some(source_url);
     });
 }
 

@@ -19,32 +19,26 @@ const CHECK_INTERVAL: TimeDelta = TimeDelta::hours(1);
 /// for this check before exiting.
 const CHECK_TIMEOUT: Duration = Duration::from_millis(800);
 
-/// Scripted and structured runs never change the binary under them, and
-/// `update` itself must not race a second update.
 pub fn should_skip(args: &[String], startup: &StartupFlags) -> bool {
-    const SKIP_FLAGS: [&str; 6] = [
+    const SKIP: [&str; 7] = [
         "--help",
         "-h",
         "--version",
         "-v",
         "--non-interactive",
         "--nonInteractive",
+        "update",
     ];
     startup.json
         || startup.jsonl
         || startup.quiet
-        || args
-            .iter()
-            .any(|arg| SKIP_FLAGS.contains(&arg.as_str()) || arg == "update")
+        || args.iter().any(|a| SKIP.contains(&a.as_str()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Up to date, or the user was already told about this release.
     Nothing,
-    /// Homebrew and Windows can't be replaced in place: print the command.
     Notify,
-    /// Run `update <tag>` in the background.
     Install,
 }
 
@@ -58,18 +52,13 @@ pub fn decide(
     if !should_install(release, current_version) {
         return Action::Nothing;
     }
-    let manual = homebrew || windows;
-    if manual && last_notified == Some(release.tag_name.as_str()) {
-        Action::Nothing
-    } else if manual {
-        Action::Notify
-    } else {
-        Action::Install
+    match homebrew || windows {
+        true if last_notified == Some(release.tag_name.as_str()) => Action::Nothing,
+        true => Action::Notify,
+        false => Action::Install,
     }
 }
 
-/// Best effort: every failure is ignored, and a failed check is retried on
-/// the next run because `lastCheckedAt` is only written after a check.
 pub async fn run(ctx: &Context, current_version: &str, state: &UpdateState) {
     if !is_due(state.last_checked_at.as_deref(), Utc::now(), CHECK_INTERVAL) {
         return;
@@ -87,7 +76,7 @@ pub async fn run(ctx: &Context, current_version: &str, state: &UpdateState) {
     };
     let config_dir = &ctx.paths.config_dir;
     let checked_at = iso(Utc::now());
-    let homebrew = current_executable().is_some_and(|path| is_homebrew_managed_path(&path));
+    let homebrew = current_executable().is_some_and(|p| is_homebrew_managed_path(&p));
     let action = decide(
         &release,
         current_version,
@@ -96,32 +85,28 @@ pub async fn run(ctx: &Context, current_version: &str, state: &UpdateState) {
         state.last_notified_version.as_deref(),
     );
     let tag = release.tag_name;
-    let _ = match action {
-        Action::Nothing => {
-            update_update_state(config_dir, |saved| saved.last_checked_at = Some(checked_at))
-        }
+    let mut notify_tag = None;
+    match action {
         Action::Notify => {
-            let command = if homebrew {
+            let cmd = if homebrew {
                 super::install::UPDATE_COMMAND_BREW
             } else {
                 super::install::UPDATE_COMMAND_SELF
             };
-            print_hint(&format!("New version available: {tag}. Run `{command}`."));
-            update_update_state(config_dir, |saved| {
-                saved.last_checked_at = Some(checked_at);
-                saved.last_notified_version = Some(tag.clone());
-            })
+            print_hint(&format!("New version available: {tag}. Run `{cmd}`."));
+            notify_tag = Some(tag);
         }
-        Action::Install => {
-            let result =
-                update_update_state(config_dir, |saved| saved.last_checked_at = Some(checked_at));
-            // A cargo build can't be replaced with a release binary.
-            if install_target().is_ok() {
-                let _ = spawn_detached(&["update", &tag]);
-            }
-            result
+        Action::Install if install_target().is_ok() => {
+            let _ = spawn_detached(&["update", &tag]);
         }
-    };
+        _ => {}
+    }
+    let _ = update_update_state(config_dir, |s| {
+        s.last_checked_at = Some(checked_at);
+        if notify_tag.is_some() {
+            s.last_notified_version = notify_tag;
+        }
+    });
 }
 
 #[cfg(test)]

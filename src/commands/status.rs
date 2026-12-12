@@ -5,18 +5,18 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 use chrono::Utc;
+use futures_util::{StreamExt, stream};
 use serde::Serialize;
 
-use futures_util::{StreamExt, stream};
-
-use super::input::{PendingInputsTarget, run_pending_inputs_menu};
-use super::wait::{run_wait, watch_from_menu};
-use super::{build, cancel, command_args, history, job_query, logs, open_session, rerun};
-use crate::cli::args::{GlobalArgs, flag};
+use super::wait::run_wait;
+use super::{
+    build_selector, check_job_exclusivity, dispatch_job_menu_action, job_query, open_session,
+};
+use crate::cli::args::GlobalArgs;
 use crate::cli::commands::StatusArgs;
 use crate::context::Context;
 use crate::error::CliError;
-use crate::flows::{ActionEffect, MenuAction, Terminal, menu_action_result, run_status_flow};
+use crate::flows::{ActionEffect, Terminal, menu_action_result, run_status_flow};
 use crate::format::json::{JsonBuild, json_build};
 use crate::format::status::{format_status_details, format_status_summary};
 use crate::jenkins::client::JENKINS_READ_LIMIT;
@@ -27,14 +27,13 @@ use crate::output::{emit_json_success, print_hint, print_line, print_ok};
 use crate::session::{OutputMode, Session};
 use crate::targets::{
     JobTarget, ResolvedTarget, SelectorArgs, UrlFlag, normalize_controller_target_url,
-    parse_build_selection, resolve_build_selector, resolve_job_target, resolve_job_targets,
+    resolve_build_selector, resolve_job_target, resolve_job_targets,
 };
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StatusJson {
     job: String,
-    /// `ENABLED` or `DISABLED`; absent when unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     job_state: Option<&'static str>,
     build: Option<JsonBuild>,
@@ -42,19 +41,14 @@ struct StatusJson {
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &StatusArgs) -> Result<u8, CliError> {
     let session = &open_session(ctx, global, "status")?;
-    let job = job_query(&args.job)?;
-    let build = parse_build_selection(args.build.build.as_deref())?;
-    let watch = flag(args.watch, args.no_watch) == Some(true);
-    let selector = SelectorArgs {
-        job: job.clone(),
-        job_url: args.job.job_url.clone(),
-        build,
-        build_url: args.build_url.build_url.clone(),
-        ..SelectorArgs::default()
-    };
-
+    let selector = build_selector(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        None,
+    )?;
     if session.mode == OutputMode::Json {
-        if watch {
+        if args.watch {
             return Err(CliError::usage(
                 "Cannot combine --watch with --json.",
                 vec!["The --json output is a single document. Drop --watch or --json.".to_string()],
@@ -64,42 +58,43 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &StatusArgs) -> Resul
     }
     let interval = args.interval.interval.as_deref();
     let non_interactive = !session.interactive();
-    let has_build_url = args
-        .build_url
-        .build_url
-        .as_deref()
-        .is_some_and(|url| !url.trim().is_empty());
-    if build.is_some() || has_build_url {
+    let has_exact = selector.build.is_some()
+        || args
+            .build_url
+            .build_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty());
+    if has_exact {
         let build_url = run_exact(ctx, session, &selector, non_interactive).await?;
-        if !watch {
+        if !args.watch {
             return Ok(0);
         }
-        let selector = SelectorArgs {
+        let s = SelectorArgs {
             build_url: Some(build_url),
             ..SelectorArgs::default()
         };
-        return watch_build(ctx, session, &selector, interval, non_interactive).await;
+        return Ok(
+            run_wait(ctx, session, &s, interval, None, non_interactive, false)
+                .await?
+                .exit_code(),
+        );
     }
-    let has = |value: &Option<String>| value.as_deref().is_some_and(|text| !text.is_empty());
-    if has(&job) && has(&args.job.job_url) {
-        return Err(CliError::usage(
-            "Provide either --job or --job-url, not both.",
-            vec!["Remove one of the flags and try again.".to_string()],
-        ));
-    }
+    let job = job_query(&args.job)?;
+    check_job_exclusivity(job.as_deref(), args.job.job_url.as_deref())?;
     if !non_interactive {
-        let job_url = args.job.job_url.clone();
-        return run_interactive(ctx, session, job, job_url, watch, interval).await;
+        return run_interactive(
+            ctx,
+            session,
+            job,
+            args.job.job_url.clone(),
+            args.watch,
+            interval,
+        )
+        .await;
     }
-
-    let target = resolve_job_target(
-        session,
-        job.as_deref(),
-        args.job.job_url.as_deref(),
-        non_interactive,
-    )
-    .await?;
-    show_job(ctx, session, target, watch, interval).await
+    let target =
+        resolve_job_target(session, job.as_deref(), args.job.job_url.as_deref(), true).await?;
+    show_job(ctx, session, target, args.watch, interval).await
 }
 
 /// The job's last build, once, then `--watch`; the list menu's status too.
@@ -117,93 +112,71 @@ pub async fn show_job(
     )
     .await;
     let status = session.client.get_job_status(&target.job_url).await?;
-    let job_state = job_state(status.disabled);
-    let label = if target.job_label.is_empty() {
-        target.job_url.clone()
-    } else {
-        target.job_label.clone()
-    };
-    let Some(build_number) = status.build_number.filter(|number| *number != 0) else {
-        print_ok(&append_job_state(
-            &format!("No builds found for {label}."),
-            job_state,
-        ));
-        return Ok(0);
-    };
-    let url = status
-        .build_url
-        .clone()
-        .filter(|url| !url.is_empty())
-        .unwrap_or_else(|| target.job_url.clone());
-    print_status(
-        session,
-        &status,
-        &target.job_url,
-        &url,
-        &format_status_summary(&label, build_number, &status.result_label(), false),
-        job_state,
-    )
-    .await;
-    if !watch {
+    if render_job_status(session, &target, &status).await.is_none() || !watch {
         return Ok(0);
     }
-    let selector = SelectorArgs {
+    let s = SelectorArgs {
         job_url: Some(target.job_url),
         ..SelectorArgs::default()
     };
-    watch_build(ctx, session, &selector, interval, true).await
+    Ok(run_wait(ctx, session, &s, interval, None, true, false)
+        .await?
+        .exit_code())
 }
 
-/// `--watch`: wait for the shown build, exiting with its result's code.
-async fn watch_build(
-    ctx: &Context,
+async fn render_job_status(
     session: &Session,
-    selector: &SelectorArgs,
-    interval: Option<&str>,
-    non_interactive: bool,
-) -> Result<u8, CliError> {
-    let result = run_wait(
-        ctx,
+    target: &JobTarget,
+    status: &BuildStatus,
+) -> Option<i64> {
+    let state = job_state(status.disabled);
+    let label = if target.job_label.is_empty() {
+        &target.job_url
+    } else {
+        &target.job_label
+    };
+    let Some(build_number) = status.build_number.filter(|&n| n != 0) else {
+        print_ok(&append_job_state(
+            &format!("No builds found for {label}."),
+            state,
+        ));
+        return None;
+    };
+    let url = status
+        .build_url
+        .as_deref()
+        .filter(|u| !u.is_empty())
+        .unwrap_or(&target.job_url);
+    print_status(
         session,
-        selector,
-        interval,
-        None,
-        non_interactive,
-        false,
+        status,
+        &target.job_url,
+        url,
+        &format_status_summary(label, build_number, &status.result_label(), false),
+        state,
     )
-    .await?;
-    Ok(result.exit_code())
+    .await;
+    Some(build_number)
 }
 
-/// Picked jobs' statuses in pick order, then the follow-up menu for a
-/// single job, until the user stops checking jobs. Exits with the code the
-/// last failed build watched from "Build" set.
 async fn run_interactive(
     ctx: &Context,
     session: &Session,
     job: Option<String>,
     job_url: Option<String>,
-    // `--watch`: wait on each shown job.
     watch: bool,
     interval: Option<&str>,
 ) -> Result<u8, CliError> {
     let exit_code = Cell::new(0);
-    let mut job_url = match normalize_optional_job_url(job_url.as_deref()) {
-        Some(url) => Some(normalize_controller_target_url(
-            &url,
-            &session.env.jenkins_url,
-            UrlFlag::JobUrl,
-        )?),
-        None => None,
-    };
+    let mut job_url = normalize_optional_job_url(job_url.as_deref())
+        .map(|u| normalize_controller_target_url(&u, &session.env.jenkins_url, UrlFlag::JobUrl))
+        .transpose()?;
     let mut job_query = job
         .as_deref()
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
     loop {
-        // The build shown for each job is the one follow-up actions act on,
-        // even if a newer build starts while the menu is open.
         let mut displayed_build_urls: HashMap<String, String> = HashMap::new();
         let targets = match &job_url {
             Some(url) => vec![JobTarget {
@@ -212,10 +185,8 @@ async fn run_interactive(
             }],
             None => resolve_job_targets(session, Some(&job_query), None, false, true).await?,
         };
-        // One round trip for all jobs; output still stops at the first
-        // failed job, in pick order.
         let reads: Vec<Result<BuildStatus, CliError>> = stream::iter(&targets)
-            .map(|target| session.client.get_job_status(&target.job_url))
+            .map(|t| session.client.get_job_status(&t.job_url))
             .buffered(JENKINS_READ_LIMIT)
             .collect()
             .await;
@@ -231,45 +202,19 @@ async fn run_interactive(
             )
             .await;
             let status = read?;
-            let label = if target.job_label.is_empty() {
-                target.job_url.clone()
-            } else {
-                target.job_label.clone()
-            };
-            let Some(build_number) = status.build_number.filter(|number| *number != 0) else {
-                print_ok(&append_job_state(
-                    &format!("No builds found for {label}."),
-                    job_state(status.disabled),
-                ));
+            let Some(build_number) = render_job_status(session, target, &status).await else {
                 continue;
             };
-            // Rebuilt from the validated job URL and the shown number so the
-            // menu acts on exactly this build, whatever URL Jenkins reported.
             displayed_build_urls.insert(
                 target.job_url.clone(),
                 format!("{}/{build_number}/", normalize_job_url(&target.job_url)),
             );
-            let url = status
-                .build_url
-                .clone()
-                .filter(|url| !url.is_empty())
-                .unwrap_or_else(|| target.job_url.clone());
-            print_status(
-                session,
-                &status,
-                &target.job_url,
-                &url,
-                &format_status_summary(&label, build_number, &status.result_label(), false),
-                job_state(status.disabled),
-            )
-            .await;
             if watch {
-                let selector = SelectorArgs {
+                let s = SelectorArgs {
                     job_url: Some(target.job_url.clone()),
                     ..SelectorArgs::default()
                 };
-                // The exit code is the menu's, not the watched build's.
-                watch_build(ctx, session, &selector, interval, false).await?;
+                run_wait(ctx, session, &s, interval, None, false, false).await?;
             }
         }
 
@@ -278,7 +223,7 @@ async fn run_interactive(
             _ => None,
         };
         let terminal = run_status_flow(
-            primary.as_ref().map(|target| target.job_label.as_str()),
+            primary.as_ref().map(|t| t.job_label.as_str()),
             async |action| {
                 let Some(target) = &primary else {
                     return ActionEffect::Error;
@@ -286,12 +231,18 @@ async fn run_interactive(
                 let shown = displayed_build_urls
                     .get(&target.job_url)
                     .map(String::as_str);
-                let result = if action == MenuAction::Build {
-                    build::run_from_menu(ctx, session, &target.job_url, &exit_code).await
-                } else {
-                    run_menu_action(ctx, session, action, target, shown, interval).await
-                };
-                menu_action_result(ctx, result)
+                let res = dispatch_job_menu_action(
+                    ctx,
+                    session,
+                    action,
+                    &target.job_url,
+                    &target.job_label,
+                    shown,
+                    interval,
+                    &exit_code,
+                )
+                .await;
+                menu_action_result(ctx, res)
             },
         )
         .await?;
@@ -303,49 +254,18 @@ async fn run_interactive(
     }
 }
 
-/// The status menu's actions on the one job shown; `shown_build_url` is the
-/// build its status showed.
-async fn run_menu_action(
+async fn fetch_exact_build(
     ctx: &Context,
     session: &Session,
-    action: MenuAction,
-    target: &JobTarget,
-    shown_build_url: Option<&str>,
-    interval: Option<&str>,
-) -> Result<ActionEffect, CliError> {
-    let job_url = format!("--job-url={}", target.job_url);
-    match action {
-        MenuAction::Watch => {
-            let waited = watch_from_menu(ctx, session, job_url, interval).await?;
-            if waited.cancelled {
-                return Ok(ActionEffect::WatchCancelled);
-            }
-        }
-        MenuAction::Logs => {
-            logs::run_with(ctx, session, &command_args(&[job_url])).await?;
-        }
-        MenuAction::History => {
-            history::run_with(ctx, session, &command_args(&[job_url])).await?;
-        }
-        MenuAction::PendingInputs => {
-            let opened_from = PendingInputsTarget {
-                job_url: &target.job_url,
-                job_label: Some(&target.job_label),
-                build_url: shown_build_url,
-                queue_url: None,
-            };
-            run_pending_inputs_menu(ctx, session, opened_from).await?;
-        }
-        MenuAction::Cancel => {
-            cancel::run_with(ctx, session, &command_args(&[job_url])).await?;
-        }
-        MenuAction::Rerun => {
-            rerun::run_with(session, &command_args(&[job_url])).await?;
-        }
-        MenuAction::RerunLast => rerun::run_rerun_last(session, &target.job_url).await?,
-        _ => return Ok(ActionEffect::Error),
-    }
-    Ok(ActionEffect::Ok)
+    job_url: &str,
+    build_url: &str,
+) -> Result<(BuildStatus, Option<&'static str>), CliError> {
+    record_recent_job(&session.cache_dir, &session.env.jenkins_url, job_url).await;
+    let (status, disabled) = tokio::join!(
+        session.client.get_build_status(build_url),
+        read_job_disabled(ctx, session, job_url)
+    );
+    Ok((status?, job_state(disabled)))
 }
 
 async fn run_json(
@@ -353,23 +273,18 @@ async fn run_json(
     session: &Session,
     selector: &SelectorArgs,
 ) -> Result<(), CliError> {
-    let target = resolve_build_selector(session, selector, true).await?;
-    let data = match target {
+    let data = match resolve_build_selector(session, selector, true).await? {
         ResolvedTarget::Build {
             job_url,
             job_label,
             build_url,
             ..
         } => {
-            record_recent_job(&session.cache_dir, &session.env.jenkins_url, &job_url).await;
-            let (status, disabled) = tokio::join!(
-                session.client.get_build_status(&build_url),
-                read_job_disabled(ctx, session, &job_url)
-            );
+            let (status, state) = fetch_exact_build(ctx, session, &job_url, &build_url).await?;
             StatusJson {
                 job: job_label,
-                job_state: job_state(disabled),
-                build: Some(json_build(&status?)),
+                job_state: state,
+                build: Some(json_build(&status)),
             }
         }
         ResolvedTarget::Job(target) => {
@@ -385,7 +300,7 @@ async fn run_json(
                 job_state: job_state(status.disabled),
                 build: status
                     .build_number
-                    .filter(|number| *number != 0)
+                    .filter(|&n| n != 0)
                     .map(|_| json_build(&status)),
             }
         }
@@ -418,16 +333,11 @@ async fn run_exact(
             vec![],
         ));
     };
-    record_recent_job(&session.cache_dir, &session.env.jenkins_url, &job_url).await;
-    let (status, disabled) = tokio::join!(
-        session.client.get_build_status(&build_url),
-        read_job_disabled(ctx, session, &job_url)
-    );
-    let status = status?;
+    let (status, state) = fetch_exact_build(ctx, session, &job_url, &build_url).await?;
     let url = status
         .build_url
         .clone()
-        .filter(|url| !url.is_empty())
+        .filter(|u| !u.is_empty())
         .unwrap_or(build_url);
     let number = status.build_number.unwrap_or(build_number as i64);
     print_status(
@@ -436,14 +346,12 @@ async fn run_exact(
         &job_url,
         &url,
         &format_status_summary(&job_label, number, &status.result_label(), true),
-        job_state(disabled),
+        state,
     )
     .await;
     Ok(url)
 }
 
-/// Prints the summary and details, then remembers the stage count of a
-/// finished good build so later running builds can show `[n/total]`.
 async fn print_status(
     session: &Session,
     status: &BuildStatus,
@@ -479,7 +387,6 @@ async fn print_status(
     }
 }
 
-/// Best effort: the job state is extra context, not worth failing over.
 async fn read_job_disabled(ctx: &Context, session: &Session, job_url: &str) -> Option<bool> {
     match session.client.get_job_disabled(job_url).await {
         Ok(disabled) => disabled,
@@ -492,7 +399,7 @@ async fn read_job_disabled(ctx: &Context, session: &Session, job_url: &str) -> O
 }
 
 fn job_state(disabled: Option<bool>) -> Option<&'static str> {
-    disabled.map(|disabled| if disabled { "DISABLED" } else { "ENABLED" })
+    disabled.map(|d| if d { "DISABLED" } else { "ENABLED" })
 }
 
 fn append_job_state(output: &str, job_state: Option<&'static str>) -> String {

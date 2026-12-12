@@ -75,13 +75,16 @@ impl Session {
         command: &str,
         jsonl: bool,
     ) -> Result<Session, CliError> {
-        let flags = ModeFlags {
-            non_interactive: global.non_interactive,
-            quiet: global.quiet,
-            json: global.json,
-            jsonl,
-        };
-        let mode = OutputMode::decide(flags, ctx.stdin_is_tty, ctx.stdout_is_tty);
+        let mode = OutputMode::decide(
+            ModeFlags {
+                non_interactive: global.non_interactive,
+                quiet: global.quiet,
+                json: global.json,
+                jsonl,
+            },
+            ctx.stdin_is_tty,
+            ctx.stdout_is_tty,
+        );
         let interactive = mode == OutputMode::Interactive;
         let loaded = read_config(&ctx.paths.config_file())?;
         let config = loaded.as_ref().map(|loaded| loaded.config.clone());
@@ -91,10 +94,9 @@ impl Session {
         }
         let keychain = Keychain::from_env(&ctx.env);
         maybe_migrate_token(&env, config.as_ref(), &keychain, &ctx.paths, interactive);
-        let client = build_client(ctx, &env, keychain)?;
         Ok(Session {
+            client: build_client(ctx, &env, keychain)?,
             env,
-            client,
             cache_dir: ctx.paths.cache_dir.clone(),
             mode,
             git: OnceLock::new(),
@@ -121,23 +123,23 @@ pub fn load_context_env(
     command: &str,
     loaded: Option<crate::config::file::LoadedConfig>,
 ) -> Result<EnvConfig, CliError> {
-    let options = LoadEnvOptions {
-        profile: global.profile.clone(),
-        url: global.url.clone(),
-        user: global.user.clone(),
-        api_token: global.token.clone(),
-        confirm_protected: global.confirm_protected(),
-        timeout: if command == "wait" {
-            None
-        } else {
-            global.timeout.clone()
+    let mut env = load_env(
+        loaded,
+        &LoadEnvOptions {
+            profile: global.profile.clone(),
+            url: global.url.clone(),
+            user: global.user.clone(),
+            api_token: global.token.clone(),
+            confirm_protected: global.confirm_protected(),
+            timeout: (command != "wait")
+                .then(|| global.timeout.clone())
+                .flatten(),
+            retries: global.retries.clone(),
         },
-        retries: global.retries.clone(),
-    };
-    let mut env = load_env(loaded, &options, &ctx.env, &ctx.paths)?;
-    if let Some(depth) = global.folder_depth
-        && depth.is_finite()
-    {
+        &ctx.env,
+        &ctx.paths,
+    )?;
+    if let Some(depth) = global.folder_depth.filter(|d| d.is_finite()) {
         env.folder_depth = depth.floor().max(1.0) as u64;
     }
     Ok(env)
@@ -191,39 +193,40 @@ pub fn print_intro(banner: bool, target: Option<&str>) {
 }
 
 fn format_intro(banner: bool, target: Option<&str>) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    let mut metadata: Vec<String> = Vec::new();
+    let mut meta = Vec::with_capacity(3);
     if banner {
-        lines.extend(["\n".to_string(), ASCII_BANNER.to_string(), "\n".to_string()]);
-        metadata.push("CLI".to_string());
-    } else {
-        lines.push("Jenkins CLI".to_string());
+        meta.push("CLI".to_string());
     }
-    metadata.push(format!("v{VERSION}"));
+    meta.push(format!("v{VERSION}"));
     if let Some(target) = target {
-        metadata.push(target.to_string());
+        meta.push(target.to_string());
     }
-    lines.push(metadata.join(" | "));
-    lines.join("\n")
+    let meta = meta.join(" | ");
+    if banner {
+        format!("\n\n{ASCII_BANNER}\n\n\n{meta}")
+    } else {
+        format!("Jenkins CLI\n{meta}")
+    }
 }
 
 /// `host: <host> | profile: <name>`.
 pub fn prompt_target(env: &EnvConfig) -> String {
-    let host = url::Url::parse(env.jenkins_url.trim())
+    let trimmed = env.jenkins_url.trim();
+    let host = url::Url::parse(trimmed)
         .ok()
-        .and_then(|url| {
-            let host = url.host_str()?.to_string();
-            Some(match url.port() {
-                Some(port) => format!("{host}:{port}"),
-                None => host,
-            })
+        .and_then(|u| {
+            let h = u.host_str()?;
+            Some(
+                u.port()
+                    .map_or_else(|| h.to_string(), |p| format!("{h}:{p}")),
+            )
         })
-        .unwrap_or_else(|| env.jenkins_url.trim().to_string());
+        .unwrap_or_else(|| trimmed.to_string());
     let profile = env
         .profile_name
         .as_deref()
         .map(str::trim)
-        .filter(|name| !name.is_empty())
+        .filter(|n| !n.is_empty())
         .unwrap_or("env/direct");
     format!("host: {host} | profile: {profile}")
 }

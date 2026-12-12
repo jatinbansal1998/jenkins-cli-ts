@@ -1,7 +1,7 @@
 //! Repo-aware job inference and ranking from local git facts + cached Jenkins
 //! job remotes/branches.
 
-use std::cmp::Ordering;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use crate::error::{CliError, ErrorCode, ErrorDetails, JobCandidate};
@@ -27,42 +27,28 @@ pub enum MatchStrength {
 
 #[derive(Debug, Clone)]
 pub struct RankedInference {
-    /// Name of the highest-priority local remote that matched (e.g. `origin`).
     pub matched_remote: String,
-    /// Normalized form of `matched_remote`.
     pub matched_repo_normalized: String,
     pub strength: MatchStrength,
     pub branch: Option<String>,
-    /// True when at least one matched job is a multibranch leaf.
     pub has_multibranch_parent: bool,
-    /// True when a multibranch leaf for `branch` was found.
     pub has_branch_subjob_match: bool,
-    /// Ranked jobs in Tiers 1–2 (branch matches and module matches).
     pub tier1_2_candidates: Vec<JenkinsJob>,
-    /// All cached jobs ordered: Tiers 1–4 of this repo, then `global_preferred`.
     pub ordered_jobs: Vec<JenkinsJob>,
 }
 
-/// Non-interactive inference outcome.
 #[derive(Debug)]
 pub enum AutoSelect {
-    Selected {
-        job: JenkinsJob,
-        hint: String,
-    },
+    Selected { job: JenkinsJob, hint: String },
     Ambiguous(CliError),
     Missing(CliError),
-    /// Cache may be stale (no match or missing branch leaf); refetch once.
     NeedsRefresh,
 }
 
-/// Parent identifier shared by all branch sub-jobs of one multibranch project.
 pub fn multibranch_parent_key(job: &JenkinsJob) -> Option<String> {
     if job.multibranch != Some(true) {
         return None;
     }
-    // The URL path before the final `/job/<leaf>` is unambiguous even when a
-    // branch name contains slashes.
     let url = normalize_job_url(&job.url).to_lowercase();
     if let Some((parent, leaf)) = url.rsplit_once("/job/")
         && !parent.is_empty()
@@ -75,10 +61,9 @@ pub fn multibranch_parent_key(job: &JenkinsJob) -> Option<String> {
         .as_deref()
         .and_then(|full| full.rsplit_once('/'))
         .map(|(parent, _)| parent.to_lowercase())
-        .filter(|parent| !parent.is_empty())
+        .filter(|p| !p.is_empty())
 }
 
-/// URL-decoded leaf name of a multibranch sub-job (`feature%2Fx` -> `feature/x`).
 pub fn decoded_multibranch_leaf(job: &JenkinsJob) -> String {
     decode_uri_component(&job.name).unwrap_or_else(|| job.name.clone())
 }
@@ -87,16 +72,9 @@ pub fn is_branch_subjob_match(job: &JenkinsJob, branch: Option<&str>) -> bool {
     job.multibranch == Some(true) && branch.is_some_and(|b| decoded_multibranch_leaf(job) == b)
 }
 
-fn is_last_built_branch_match(job: &JenkinsJob, branch: Option<&str>) -> bool {
-    branch.is_some_and(|b| job.last_built_branch.as_deref() == Some(b))
-}
-
-/// Display name used in the stderr hint: `parent » branch` for multibranch
-/// sub-jobs, `job_display_name` otherwise.
 pub fn pretty_job_name(job: &JenkinsJob) -> String {
     if job.multibranch == Some(true)
-        && let Some(full) = job.full_name.as_deref()
-        && let Some((parent, leaf)) = full.rsplit_once('/')
+        && let Some((parent, leaf)) = job.full_name.as_deref().and_then(|f| f.rsplit_once('/'))
     {
         let decoded = decode_uri_component(leaf).unwrap_or_else(|| leaf.to_string());
         return format!("{parent} » {decoded}");
@@ -123,25 +101,17 @@ fn remote_matches(
     local: &str,
     job_remote: &str,
     strength: MatchStrength,
-    require_ssh_alias_host: bool,
+    require_alias: bool,
 ) -> bool {
     match strength {
         MatchStrength::Exact => local == job_remote,
         MatchStrength::HostAlias => {
-            if require_ssh_alias_host && !is_ssh_alias_host(local) && !is_ssh_alias_host(job_remote)
-            {
-                return false;
-            }
-            match (remote_owner_repo(local), remote_owner_repo(job_remote)) {
-                (Some(a), Some(b)) => a == b,
-                _ => false,
-            }
+            (!require_alias || is_ssh_alias_host(local) || is_ssh_alias_host(job_remote))
+                && remote_owner_repo(local)
+                    .is_some_and(|a| remote_owner_repo(job_remote) == Some(a))
         }
         MatchStrength::RepoNameOnly => {
-            match (remote_repo_name(local), remote_repo_name(job_remote)) {
-                (Some(a), Some(b)) => a == b,
-                _ => false,
-            }
+            remote_repo_name(local).is_some_and(|a| remote_repo_name(job_remote) == Some(a))
         }
     }
 }
@@ -151,10 +121,7 @@ fn find_matching_repo_jobs<'a>(
     jobs: &'a [JenkinsJob],
     allow_repo_name_fallback: bool,
 ) -> Option<(String, String, MatchStrength, Vec<&'a JenkinsJob>)> {
-    if git.remotes.is_empty() {
-        return None;
-    }
-    let require_ssh_alias_host = !allow_repo_name_fallback;
+    let require_alias = !allow_repo_name_fallback;
     let strengths: &[MatchStrength] = if allow_repo_name_fallback {
         &[
             MatchStrength::Exact,
@@ -166,100 +133,75 @@ fn find_matching_repo_jobs<'a>(
     };
 
     for &strength in strengths {
-        // Find the highest-priority local remote that matches any job at this
-        // strength, then keep every job matching any local remote at this
-        // strength (forks match via upstream as well as origin).
-        let winning_remote = git.remotes.iter().find(|local| {
-            jobs.iter().any(|job| {
-                job.remotes.iter().flatten().any(|job_remote| {
-                    remote_matches(
-                        &local.normalized,
-                        job_remote,
-                        strength,
-                        require_ssh_alias_host,
-                    )
-                })
-            })
-        });
-        let Some(winning_remote) = winning_remote else {
-            continue;
-        };
-
-        let mut matched_keys: HashSet<String> = HashSet::new();
-        let mut matched: Vec<&JenkinsJob> = Vec::new();
-        let mut multibranch_parents: HashSet<String> = HashSet::new();
+        let mut winning_idx: Option<usize> = None;
+        let mut matched_keys = HashSet::new();
+        let mut mb_parents = HashSet::new();
+        let mut matched = Vec::new();
 
         for job in jobs {
-            let hits = job.remotes.iter().flatten().any(|job_remote| {
-                git.remotes.iter().any(|local| {
-                    remote_matches(
-                        &local.normalized,
-                        job_remote,
-                        strength,
-                        require_ssh_alias_host,
-                    )
-                })
-            });
-            if hits {
+            let mut best_remote_for_job = None;
+            for (idx, local) in git.remotes.iter().enumerate() {
+                if job
+                    .remotes
+                    .iter()
+                    .flatten()
+                    .any(|jr| remote_matches(&local.normalized, jr, strength, require_alias))
+                {
+                    best_remote_for_job = Some(idx);
+                    break;
+                }
+            }
+            if let Some(idx) = best_remote_for_job {
+                winning_idx = Some(winning_idx.map_or(idx, |w| w.min(idx)));
                 if let Some(key) = job_url_key(Some(&job.url)) {
                     matched_keys.insert(key);
                 }
                 if let Some(parent) = multibranch_parent_key(job) {
-                    multibranch_parents.insert(parent);
+                    mb_parents.insert(parent);
                 }
                 matched.push(job);
             }
         }
-
-        // Include never-built (or failed-before-checkout) multibranch sub-jobs
-        // whose parent already has a sibling matching this repo.
-        if !multibranch_parents.is_empty() {
+        let Some(winner) = winning_idx.map(|i| &git.remotes[i]) else {
+            continue;
+        };
+        // Include never-built multibranch sub-jobs whose parent already matched.
+        if !mb_parents.is_empty() {
             for job in jobs {
-                if !job.remotes.as_ref().is_none_or(Vec::is_empty) {
-                    continue;
-                }
-                let Some(parent) = multibranch_parent_key(job) else {
-                    continue;
-                };
-                if !multibranch_parents.contains(&parent) {
-                    continue;
-                }
-                let key = job_url_key(Some(&job.url));
-                if key.as_ref().is_none_or(|k| !matched_keys.contains(k)) {
-                    if let Some(key) = key {
-                        matched_keys.insert(key);
+                if job.remotes.as_ref().is_none_or(Vec::is_empty)
+                    && multibranch_parent_key(job).is_some_and(|p| mb_parents.contains(&p))
+                {
+                    let key = job_url_key(Some(&job.url));
+                    if key.as_ref().is_none_or(|k| !matched_keys.contains(k)) {
+                        if let Some(k) = key {
+                            matched_keys.insert(k);
+                        }
+                        matched.push(job);
                     }
-                    matched.push(job);
                 }
             }
         }
-
         return Some((
-            winning_remote.name.clone(),
-            winning_remote.normalized.clone(),
+            winner.name.clone(),
+            winner.normalized.clone(),
             strength,
             matched,
         ));
     }
-
     None
 }
 
-/// Best `(fuzzy_score, segment_depth)` for any module path segment that meets
-/// `MIN_SCORE`. Higher scores win; deeper segments break equal-score ties.
 fn module_match_score(segments: &[&str], job: &JenkinsJob) -> Option<(u32, usize)> {
     segments
         .iter()
         .enumerate()
-        .filter_map(|(depth, segment)| {
-            let score = best_job_score(segment, job);
+        .filter_map(|(depth, seg)| {
+            let score = best_job_score(seg, job);
             (score >= MIN_SCORE).then_some((score, depth))
         })
         .max()
 }
 
-/// Ranks `jobs` for `git` across Tiers 1–4, followed by `global_preferred` for
-/// jobs outside this repo. Returns `None` when no cached job belongs to `git`.
 pub fn rank_for_git(
     git: &GitContext,
     jobs: &[JenkinsJob],
@@ -274,26 +216,19 @@ pub fn rank_for_git(
     let recent_positions: HashMap<String, usize> = repo_recents
         .iter()
         .enumerate()
-        .filter_map(|(index, url)| Some((job_url_key(Some(url))?, index)))
+        .filter_map(|(i, url)| Some((job_url_key(Some(url))?, i)))
         .collect();
 
-    struct Scored<'a> {
-        job: &'a JenkinsJob,
-        tier: u8,
-        branch_subjob: bool,
-        module: Option<(u32, usize)>,
-        recent_pos: Option<usize>,
-    }
-
-    let mut scored: Vec<Scored<'_>> = repo_jobs
+    let mut scored: Vec<_> = repo_jobs
         .into_iter()
         .map(|job| {
             let branch_subjob = is_branch_subjob_match(job, branch);
-            let in_tier_1 = branch_subjob || is_last_built_branch_match(job, branch);
+            let tier1 = branch_subjob
+                || branch.is_some_and(|b| job.last_built_branch.as_deref() == Some(b));
             let module = module_match_score(&segments, job);
             let recent_pos =
-                job_url_key(Some(&job.url)).and_then(|key| recent_positions.get(&key).copied());
-            let tier = if in_tier_1 {
+                job_url_key(Some(&job.url)).and_then(|k| recent_positions.get(&k).copied());
+            let tier: u8 = if tier1 {
                 0
             } else if module.is_some() {
                 1
@@ -302,52 +237,34 @@ pub fn rank_for_git(
             } else {
                 3
             };
-            Scored {
-                job,
-                tier,
-                branch_subjob,
-                module,
-                recent_pos,
-            }
+            (job, tier, branch_subjob, module, recent_pos)
         })
         .collect();
 
     scored.sort_by(|a, b| {
-        a.tier
-            .cmp(&b.tier)
-            .then_with(|| match (a.module, b.module) {
-                (Some(am), Some(bm)) => bm.cmp(&am),
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => Ordering::Equal,
-            })
-            .then_with(|| b.branch_subjob.cmp(&a.branch_subjob))
-            .then_with(|| {
-                a.recent_pos
-                    .unwrap_or(usize::MAX)
-                    .cmp(&b.recent_pos.unwrap_or(usize::MAX))
-            })
-            .then_with(|| locale_compare(&job_display_name(a.job), &job_display_name(b.job)))
+        (a.1, Reverse(a.3), !a.2, a.4.unwrap_or(usize::MAX))
+            .cmp(&(b.1, Reverse(b.3), !b.2, b.4.unwrap_or(usize::MAX)))
+            .then_with(|| locale_compare(&job_display_name(a.0), &job_display_name(b.0)))
     });
 
-    let has_multibranch_parent = scored.iter().any(|s| s.job.multibranch == Some(true));
-    let has_branch_subjob_match = scored.iter().any(|s| s.branch_subjob);
-    let tier1_2_candidates: Vec<JenkinsJob> = scored
+    let has_multibranch_parent = scored.iter().any(|s| s.0.multibranch == Some(true));
+    let has_branch_subjob_match = scored.iter().any(|s| s.2);
+    let tier1_2_candidates = scored
         .iter()
-        .filter(|s| s.tier <= 1)
-        .map(|s| s.job.clone())
+        .filter(|s| s.1 <= 1)
+        .map(|s| s.0.clone())
         .collect();
-
-    let mut ordered_jobs: Vec<JenkinsJob> = scored.iter().map(|s| s.job.clone()).collect();
+    let mut ordered_jobs: Vec<JenkinsJob> = scored.iter().map(|s| s.0.clone()).collect();
     let seen: HashSet<String> = ordered_jobs
         .iter()
-        .filter_map(|job| job_url_key(Some(&job.url)))
+        .filter_map(|j| job_url_key(Some(&j.url)))
         .collect();
-    for job in global_preferred {
-        if job_url_key(Some(&job.url)).is_none_or(|key| !seen.contains(&key)) {
-            ordered_jobs.push(job.clone());
-        }
-    }
+    ordered_jobs.extend(
+        global_preferred
+            .iter()
+            .filter(|j| job_url_key(Some(&j.url)).is_none_or(|k| !seen.contains(&k)))
+            .cloned(),
+    );
 
     Some(RankedInference {
         matched_remote,
@@ -361,8 +278,6 @@ pub fn rank_for_git(
     })
 }
 
-/// Non-interactive auto-selection: picks only a multibranch branch sub-job and
-/// only when Tiers 1–2 leave exactly one candidate.
 pub fn auto_select_non_interactive(
     git: &GitContext,
     jobs: &[JenkinsJob],
@@ -370,83 +285,57 @@ pub fn auto_select_non_interactive(
     already_refreshed: bool,
 ) -> AutoSelect {
     if git.remotes.is_empty() {
-        return AutoSelect::Missing(missing_job_plain());
+        return AutoSelect::Missing(missing_job(None));
     }
     let Some(branch) = git.branch.as_deref() else {
         let repo = display_repo(&git.remotes[0].normalized);
-        return AutoSelect::Missing(CliError::usage(
-            "Missing required --job.",
-            vec![
-                format!("Checked git repo {repo} (detached HEAD; no branch to infer a job from)."),
-                "Pass --job <name> or use --job-url <url>.".to_string(),
-            ],
-        ));
+        return AutoSelect::Missing(missing_job(Some(format!(
+            "Checked git repo {repo} (detached HEAD; no branch to infer a job from)."
+        ))));
     };
-
     let Some(ranked) = rank_for_git(git, jobs, repo_recents, &[], false) else {
-        if !already_refreshed {
-            return AutoSelect::NeedsRefresh;
-        }
-        let repo = display_repo(&git.remotes[0].normalized);
-        return AutoSelect::Missing(missing_for_repo(repo, branch));
+        return if !already_refreshed {
+            AutoSelect::NeedsRefresh
+        } else {
+            let repo = display_repo(&git.remotes[0].normalized);
+            AutoSelect::Missing(missing_job(Some(format!(
+                "No matching Jenkins job inferred for git repo {repo} (branch {branch})."
+            ))))
+        };
     };
 
     if let [only] = ranked.tier1_2_candidates.as_slice()
         && is_branch_subjob_match(only, Some(branch))
     {
-        let hint = inferred_pick_hint(only, &ranked.matched_remote, branch);
         return AutoSelect::Selected {
+            hint: inferred_pick_hint(only, &ranked.matched_remote, branch),
             job: only.clone(),
-            hint,
         };
     }
-
-    // A newly indexed branch or first build may not be in the cached job list.
     if !ranked.has_branch_subjob_match && !already_refreshed {
         return AutoSelect::NeedsRefresh;
     }
-
-    // A lone multibranch leaf matched only by module name is for a different
-    // branch, not a non-multibranch job or a tie.
+    let repo = display_repo(&ranked.matched_repo_normalized);
     if let [only] = ranked.tier1_2_candidates.as_slice()
         && only.multibranch == Some(true)
     {
-        let repo = display_repo(&ranked.matched_repo_normalized);
-        return AutoSelect::Missing(CliError::usage(
-            "Missing required --job.",
-            vec![
-                format!(
-                    "No multibranch job matched branch {branch} for git repo {repo} (found {} for another branch).",
-                    job_display_name(only)
-                ),
-                "Pass --job <name> or use --job-url <url>.".to_string(),
-            ],
-        ));
+        return AutoSelect::Missing(missing_job(Some(format!(
+            "No multibranch job matched branch {branch} for git repo {repo} (found {} for another branch).",
+            job_display_name(only)
+        ))));
     }
-
     if !ranked.tier1_2_candidates.is_empty() {
         return AutoSelect::Ambiguous(ambiguous_inferred_error(&ranked, branch));
     }
-
-    let repo = display_repo(&ranked.matched_repo_normalized);
-    AutoSelect::Missing(missing_for_repo(repo, branch))
+    AutoSelect::Missing(missing_job(Some(format!(
+        "No matching Jenkins job inferred for git repo {repo} (branch {branch})."
+    ))))
 }
 
-fn missing_job_plain() -> CliError {
-    CliError::usage(
-        "Missing required --job.",
-        vec!["Pass --job <name> or use --job-url <url>.".to_string()],
-    )
-}
-
-fn missing_for_repo(repo: &str, branch: &str) -> CliError {
-    CliError::usage(
-        "Missing required --job.",
-        vec![
-            format!("No matching Jenkins job inferred for git repo {repo} (branch {branch})."),
-            "Pass --job <name> or use --job-url <url>.".to_string(),
-        ],
-    )
+fn missing_job(detail: Option<String>) -> CliError {
+    let mut hints: Vec<String> = detail.into_iter().collect();
+    hints.push("Pass --job <name> or use --job-url <url>.".to_string());
+    CliError::usage("Missing required --job.", hints)
 }
 
 fn ambiguous_inferred_error(ranked: &RankedInference, branch: &str) -> CliError {
@@ -462,12 +351,9 @@ fn ambiguous_inferred_error(ranked: &RankedInference, branch: &str) -> CliError 
     let described: Vec<String> = ranked
         .tier1_2_candidates
         .iter()
-        .map(|job| {
-            let name = job_display_name(job);
-            match job.last_built_branch.as_deref() {
-                Some(last) => format!("{name} (last: {last})"),
-                None => name,
-            }
+        .map(|job| match job.last_built_branch.as_deref() {
+            Some(last) => format!("{} (last: {last})", job_display_name(job)),
+            None => job_display_name(job),
         })
         .collect();
     let message = if ranked.tier1_2_candidates.len() == 1 {
@@ -478,7 +364,7 @@ fn ambiguous_inferred_error(ranked: &RankedInference, branch: &str) -> CliError 
     CliError::new(
         ErrorCode::JobAmbiguous,
         message,
-        vec![
+        [
             format!("Options: {}", described.join(", ")),
             "Pass `--job <exact name>` or `--job-url <url>`.".to_string(),
         ],

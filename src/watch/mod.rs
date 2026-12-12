@@ -6,8 +6,8 @@ pub mod follow;
 pub mod notify;
 pub mod output;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
@@ -22,41 +22,32 @@ use crate::jenkins::urls::are_same_job_urls;
 use crate::prompts::RawMode;
 use crate::util::parse_duration_ms;
 
-/// How long a watch keeps polling while Jenkins cannot answer.
 pub const JENKINS_UNAVAILABLE_LIMIT_MS: u64 = 10 * 60_000;
-/// While Jenkins is unavailable, polls back off up to this delay.
 const UNAVAILABLE_MAX_DELAY_MS: u64 = 30_000;
 const DEFAULT_WATCH_INTERVAL_MS: u64 = 5_000;
 const WATCH_INTERVAL_RAMP_STEP_MS: u64 = 1_000;
 
-/// Delay before the next watch poll. An explicit interval is used as is.
-/// Otherwise polls start at 1s and grow by 1s up to the default, so a short
-/// build reports as soon as it finishes while a long one costs no extra load.
 fn next_watch_poll_ms(completed_polls: u64, interval_ms: Option<u64>) -> u64 {
     interval_ms.unwrap_or_else(|| {
         DEFAULT_WATCH_INTERVAL_MS.min((completed_polls + 1) * WATCH_INTERVAL_RAMP_STEP_MS)
     })
 }
 
-/// `--interval`; `None` when absent or blank, so polls ramp up.
 pub fn parse_watch_interval_ms(value: Option<&str>) -> Result<Option<u64>, CliError> {
-    let Some(value) = value.filter(|value| !value.trim().is_empty()) else {
+    let Some(value) = value.filter(|v| !v.trim().is_empty()) else {
         return Ok(None);
     };
     let interval = parse_duration_ms(value, "--interval")?;
     if interval == 0 {
         return Err(CliError::usage(
             "Invalid --interval value.",
-            vec!["Use an interval greater than 0ms (e.g. --interval 5s).".to_string()],
+            "Use an interval greater than 0ms (e.g. --interval 5s).",
         ));
     }
     Ok(Some(interval))
 }
 
-/// Keeps a watch polling while Jenkins is temporarily unavailable, as while
-/// the controller restarts. Watches only read an existing build or queue
-/// item, so repeating a poll is safe. Each caller shows the messages its own
-/// way: a live spinner keeps them in scrollback.
+/// Keeps a watch polling while Jenkins is temporarily unavailable.
 pub struct JenkinsOutage {
     poll_interval_ms: u64,
     started_at: Option<Instant>,
@@ -64,8 +55,6 @@ pub struct JenkinsOutage {
 }
 
 impl JenkinsOutage {
-    /// `interval_ms` is the watch's explicit interval; `None` backs off from
-    /// the default.
     pub fn new(interval_ms: Option<u64>) -> JenkinsOutage {
         let poll_interval_ms = interval_ms.unwrap_or(DEFAULT_WATCH_INTERVAL_MS);
         JenkinsOutage {
@@ -75,25 +64,21 @@ impl JenkinsOutage {
         }
     }
 
-    /// How long to wait before the next poll, or `error` back when it does
-    /// not mean Jenkins is unavailable or the outage outlasted the limit.
-    pub fn retry_delay_ms(
-        &mut self,
-        error: CliError,
-        report: &mut dyn FnMut(&str),
-    ) -> Result<u64, CliError> {
+    /// Returns `(delay_ms, first_notice)` when `error` is a transient outage
+    /// within the limit; otherwise returns `error` (or the timeout error).
+    pub fn retry_delay_ms(&mut self, error: CliError) -> Result<(u64, Option<String>), CliError> {
         if !is_jenkins_unavailable(&error) {
             return Err(error);
         }
         let Some(started_at) = self.started_at else {
             self.started_at = Some(Instant::now());
             self.delay_ms = self.poll_interval_ms;
-            report(&format!(
+            let notice = format!(
                 "Jenkins is unavailable, retrying for up to {}. {}",
                 format_duration(JENKINS_UNAVAILABLE_LIMIT_MS as i64),
                 error.message
-            ));
-            return Ok(self.delay_ms);
+            );
+            return Ok((self.delay_ms, Some(notice)));
         };
         let elapsed_ms = started_at.elapsed().as_millis() as u64;
         if elapsed_ms >= JENKINS_UNAVAILABLE_LIMIT_MS {
@@ -104,33 +89,25 @@ impl JenkinsOutage {
                     format_duration(elapsed_ms as i64),
                     error.message
                 ),
-                vec![
-                    "The build may still be running. Check it with `status`, or resume with `wait`."
-                        .to_string(),
-                ],
+                "The build may still be running. Check it with `status`, or resume with `wait`.",
             )
             .caused_by(error));
         }
         self.delay_ms =
             (self.delay_ms * 2).min(self.poll_interval_ms.max(UNAVAILABLE_MAX_DELAY_MS));
-        Ok(self.delay_ms)
+        Ok((self.delay_ms, None))
     }
 
-    /// Call after a poll succeeds.
-    pub fn recovered(&mut self, report: &mut dyn FnMut(&str)) {
-        if let Some(started_at) = self.started_at.take() {
-            report(&format!(
+    pub fn recovered(&mut self) -> Option<String> {
+        self.started_at.take().map(|started_at| {
+            format!(
                 "Jenkins is reachable again after {}.",
                 format_duration(started_at.elapsed().as_millis() as i64)
-            ));
-        }
+            )
+        })
     }
 }
 
-/// The job's newest build, if it is the one a watch is waiting for: a build
-/// newer than the one seen before the trigger. The baseline itself is never
-/// the watched build, even while it is still running: a build queued behind
-/// it has not started yet.
 async fn find_watched_build(
     client: &JenkinsClient,
     job_url: &str,
@@ -139,14 +116,11 @@ async fn find_watched_build(
     let Some(last) = client.get_last_build(job_url).await? else {
         return Ok(None);
     };
-    let watched = baseline_build_number.is_none_or(|baseline| last.build_number > baseline);
-    Ok(watched.then_some(last))
+    Ok(baseline_build_number
+        .is_none_or(|baseline| last.build_number > baseline)
+        .then_some(last))
 }
 
-/// The build a trigger started, found as the job's newest build above the
-/// trigger's baseline. Only a build can be told apart this way: the job's
-/// running build or newest queue item may be someone else's, so until it
-/// starts there is nothing to act on.
 pub async fn started_triggered_build(
     client: &JenkinsClient,
     job_url: &str,
@@ -158,53 +132,41 @@ pub async fn started_triggered_build(
             CliError::new(
                 ErrorCode::NoActiveBuild,
                 "The triggered build has not started yet; nothing was done.",
-                vec!["Try again once it has started.".to_string()],
+                "Try again once it has started.",
             )
         })
 }
 
-/// The job's most recently queued item.
+/// The job's most recently queued item (first wins on ties).
 pub fn find_queue_item_for_job<'a>(
     items: &'a [QueueItemSummary],
     job_url: &str,
 ) -> Option<&'a QueueItemSummary> {
-    // The first of equal timestamps wins (stable sort).
     items
         .iter()
         .filter(|item| are_same_job_urls(item.job_url.as_deref(), Some(job_url)))
-        .fold(
-            None,
-            |newest: Option<&QueueItemSummary>, item| match newest {
-                Some(newest)
-                    if newest.in_queue_since.unwrap_or(0) >= item.in_queue_since.unwrap_or(0) =>
-                {
-                    Some(newest)
-                }
-                _ => Some(item),
-            },
-        )
+        .reduce(|newest, item| {
+            if newest.in_queue_since.unwrap_or(0) >= item.in_queue_since.unwrap_or(0) {
+                newest
+            } else {
+                item
+            }
+        })
 }
 
-/// What a key pressed during a watch asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 enum WatchAction {
-    /// Esc: stop watching; the build keeps running.
-    Stop,
-    /// `c`: cancel the watched build.
-    Cancel,
+    Stop = 1,
+    Cancel = 2,
 }
 
-/// The first key that asked for something, until cleared.
 struct ControlState {
-    action: Mutex<Option<WatchAction>>,
+    action: AtomicU8,
     notify: Notify,
     done: AtomicBool,
 }
 
-/// The watch keys on a terminal: Esc stops watching, `c` cancels the build.
-/// A thread reads stdin in raw mode and checks between keys whether the
-/// watch ended, so a key typed after it reaches the next prompt. Raw mode
-/// turns Ctrl-C into a plain key, which the watch ignores.
 pub struct WatchControls {
     state: Arc<ControlState>,
     reader: Option<std::thread::JoinHandle<()>>,
@@ -212,21 +174,37 @@ pub struct WatchControls {
 }
 
 impl WatchControls {
-    /// `None` unless stdin and stdout are both terminals.
     pub fn listen(ctx: &Context) -> Option<WatchControls> {
         if !ctx.stdin_is_tty || !ctx.stdout_is_tty {
             return None;
         }
-        listen_on_stdin()
+        let raw = RawMode::enter();
+        let state = Arc::new(ControlState {
+            action: AtomicU8::new(0),
+            notify: Notify::new(),
+            done: AtomicBool::new(false),
+        });
+        let reader = std::thread::spawn({
+            let state = state.clone();
+            move || read_watch_keys(&state)
+        });
+        Some(WatchControls {
+            state,
+            reader: Some(reader),
+            _raw: raw,
+        })
     }
 
     fn action(&self) -> Option<WatchAction> {
-        *self.state.action.lock().unwrap_or_else(|e| e.into_inner())
+        match self.state.action.load(Ordering::Acquire) {
+            1 => Some(WatchAction::Stop),
+            2 => Some(WatchAction::Cancel),
+            _ => None,
+        }
     }
 
-    /// After a cancel request, so the next key counts again.
     fn clear(&self) {
-        *self.state.action.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.state.action.store(0, Ordering::Release);
     }
 }
 
@@ -234,41 +212,21 @@ impl Drop for WatchControls {
     fn drop(&mut self) {
         self.state.done.store(true, Ordering::SeqCst);
         if let Some(reader) = self.reader.take() {
-            // The reader checks `done` at least every READ_POLL_MS.
             let _ = reader.join();
         }
     }
 }
 
-/// How often the reader thread checks whether the watch ended.
 const READ_POLL_MS: u16 = 50;
 
-fn listen_on_stdin() -> Option<WatchControls> {
-    let raw = RawMode::enter();
-    let state = Arc::new(ControlState {
-        action: Mutex::new(None),
-        notify: Notify::new(),
-        done: AtomicBool::new(false),
-    });
-    let reader = std::thread::spawn({
-        let state = state.clone();
-        move || read_watch_keys(&state)
-    });
-    Some(WatchControls {
-        state,
-        reader: Some(reader),
-        _raw: raw,
-    })
-}
-
-/// Records the first key chunk that asks for something.
 fn record_keys(state: &ControlState, chunk: &[u8]) {
-    if let Some(action) = watch_key_action(chunk) {
-        let mut current = state.action.lock().unwrap_or_else(|e| e.into_inner());
-        if current.is_none() {
-            *current = Some(action);
-            state.notify.notify_one();
-        }
+    if let Some(action) = watch_key_action(chunk)
+        && state
+            .action
+            .compare_exchange(0, action as u8, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    {
+        state.notify.notify_one();
     }
 }
 

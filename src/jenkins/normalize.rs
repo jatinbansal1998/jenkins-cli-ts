@@ -8,14 +8,14 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::changes::short_branch_name;
+use super::http::truncate_with_ellipsis;
 use super::models::*;
-use super::urls::{job_url_to_full_name, origin};
+use super::urls::{canonical_job_url, job_url_to_full_name, origin};
 use crate::error::{CliError, ErrorCode};
 use crate::git::normalize_remote_url;
-use crate::util::normalize_optional_string;
+use crate::util::{normalize_optional_string, trimmed};
 
 const GIT_BUILD_DATA_CLASS: &str = "hudson.plugins.git.util.BuildData";
-/// Affected paths reported per change before the CLI flags truncation.
 pub const MAX_CHANGE_PATHS: usize = 100;
 const MAX_INPUT_TEXT_CHARS: usize = 200;
 const BRANCH_PARAM_CANDIDATES: [&str; 6] = [
@@ -27,42 +27,37 @@ const BRANCH_PARAM_CANDIDATES: [&str; 6] = [
     "TAG",
 ];
 
-pub fn is_build_number(value: Option<i64>) -> bool {
-    value.is_some_and(|number| number > 0)
+pub(crate) fn is_build_number(value: Option<i64>) -> bool {
+    value.is_some_and(|n| n > 0)
 }
 
-pub fn normalize_job(job: &ApiJob, multibranch: bool) -> Option<JenkinsJob> {
+pub(crate) fn normalize_job(job: &ApiJob, multibranch: bool) -> Option<JenkinsJob> {
     let (Some(name), Some(url)) = (&job.name, &job.url) else {
         return None;
     };
-    let last_build_actions = job
+    let actions = job
         .last_build
         .as_ref()
-        .and_then(|build| build.as_ref())
-        .and_then(|build| build.actions.as_ref());
-    let (remotes, last_built_branch) = extract_cached_git_info(last_build_actions);
+        .and_then(Option::as_ref)
+        .and_then(|b| b.actions.as_deref());
+    let (remotes, last_built_branch) = extract_cached_git_info(actions);
     Some(JenkinsJob {
         name: name.clone(),
         full_name: job.full_name.clone(),
         url: url.clone(),
         disabled: job.disabled,
-        // An absent `lastBuild` means Jenkins did not report activity at
-        // all; it stays absent so the state reads "unknown", not "never built".
         last_build: job
             .last_build
             .as_ref()
-            .map(|build| build.as_ref().and_then(normalize_job_last_build)),
+            .map(|b| b.as_ref().and_then(normalize_job_last_build)),
         remotes,
         last_built_branch,
         multibranch: multibranch.then_some(true),
     })
 }
 
-/// Extracts normalized remote URLs and the short branch name from the actions
-/// returned by the bulk job-list query (which omits `_class` and `SHA1` to
-/// stay compact).
 fn extract_cached_git_info(
-    actions: Option<&Vec<ApiBuildAction>>,
+    actions: Option<&[ApiBuildAction]>,
 ) -> (Option<Vec<String>>, Option<String>) {
     let Some(actions) = actions else {
         return (None, None);
@@ -70,179 +65,166 @@ fn extract_cached_git_info(
     let mut remotes = Vec::new();
     let mut branch = None;
     for action in actions {
-        for raw in action
-            .remote_urls
-            .iter()
-            .flatten()
-            .filter_map(|value| value.as_str())
-        {
-            if let Some(normalized) = normalize_remote_url(raw)
-                && !remotes.contains(&normalized)
+        for raw in action.remote_urls.iter().flatten() {
+            if let Some(norm) = normalize_remote_url(raw)
+                && !remotes.contains(&norm)
             {
-                remotes.push(normalized);
+                remotes.push(norm);
             }
         }
         if branch.is_none()
-            && let Some(raw_branch) = action
-                .last_built_revision
-                .as_ref()
-                .and_then(|revision| revision.branch.as_ref())
-                .and_then(|branches| branches.first())
-                .and_then(|entry| entry.name.as_deref())
+            && let Some(raw) = first_branch_name(action)
         {
-            let short = short_branch_name(raw_branch).trim();
+            let short = short_branch_name(raw).trim();
             if !short.is_empty() && short != "detached" {
                 branch = Some(short.to_string());
             }
         }
     }
-    let remotes = (!remotes.is_empty()).then_some(remotes);
-    (remotes, branch)
+    ((!remotes.is_empty()).then_some(remotes), branch)
 }
 
-fn normalize_job_last_build(build: &ApiBuild) -> Option<JobLastBuild> {
-    let number = build.number.filter(|n| *n >= 0)?;
-    let url = build.url.clone().filter(|u| !u.trim().is_empty())?;
+fn first_branch_name(action: &ApiBuildAction) -> Option<&str> {
+    action
+        .last_built_revision
+        .as_ref()?
+        .branch
+        .as_deref()?
+        .first()?
+        .name
+        .as_deref()
+}
+
+fn normalize_job_last_build(b: &ApiBuild) -> Option<JobLastBuild> {
     Some(JobLastBuild {
-        number,
-        url,
-        result: build.result.clone(),
-        building: build.building,
-        timestamp_ms: build.timestamp,
-        duration_ms: build.duration,
-        estimated_duration_ms: build.estimated_duration,
+        number: b.number.filter(|&n| n >= 0)?,
+        url: b.url.clone().filter(|u| !u.trim().is_empty())?,
+        result: b.result.clone(),
+        building: b.building,
+        timestamp_ms: b.timestamp,
+        duration_ms: b.duration,
+        estimated_duration_ms: b.estimated_duration,
     })
 }
 
-/// The build an executor runs, when its URL ends `/job/<name>/<number>/`.
-/// A matrix configuration's run (`/job/m/axis=x/3/`) is skipped: its parent
-/// build holds an executor of its own.
-pub fn normalize_running_build(executable: &ApiBuild) -> Option<RunningBuild> {
-    let build_number = executable.number.filter(|n| *n >= 0)?;
-    let build_url = executable.url.clone().filter(|u| is_valid_http_url(u))?;
-    let parsed = url::Url::parse(&build_url).ok()?;
-    let segments: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
-    let [.., "job", _, number] = segments.as_slice() else {
+/// Executor build when its URL ends `/job/<name>/<number>/` (skips matrix configs).
+pub(crate) fn normalize_running_build(exec: &ApiBuild) -> Option<RunningBuild> {
+    let build_number = exec.number.filter(|&n| n >= 0)?;
+    let build_url = exec.url.as_deref()?;
+    let parsed = url::Url::parse(build_url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let segs: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
+    let [.., "job", _, num] = segs.as_slice() else {
         return None;
     };
-    if *number != build_number.to_string() {
+    if *num != build_number.to_string() {
         return None;
     }
-    let full_job_name = job_url_to_full_name(&build_url)?;
-    let job_name = full_job_name.rsplit('/').next()?.to_string();
+    let full = job_url_to_full_name(build_url)?;
     Some(RunningBuild {
-        job_name,
-        full_job_name: Some(full_job_name),
+        job_name: full.rsplit('/').next()?.to_string(),
+        full_job_name: Some(full),
         build_number,
-        build_url,
+        build_url: build_url.to_string(),
     })
 }
 
-pub fn is_valid_http_url(value: &str) -> bool {
-    url::Url::parse(value).is_ok_and(|url| url.scheme() == "http" || url.scheme() == "https")
-}
-
-pub fn normalize_node_summary(computer: &ApiComputer) -> NodeSummary {
-    let executors = computer.executors.clone().unwrap_or_default();
-    let one_off = computer.one_off_executors.clone().unwrap_or_default();
-    let busy = executors
+pub(crate) fn normalize_node_summary(c: &ApiComputer) -> NodeSummary {
+    let execs = c.executors.as_deref().unwrap_or_default();
+    let busy = execs
         .iter()
-        .chain(one_off.iter())
-        .filter(|executor| executor.current_executable.is_some())
+        .chain(c.one_off_executors.as_deref().unwrap_or_default())
+        .filter(|e| e.current_executable.is_some())
         .count() as f64;
-    let num_executors = computer
+    let num = c
         .num_executors
-        .filter(|n| *n >= 0.0)
-        .unwrap_or(executors.len() as f64);
-    let labels = computer
-        .assigned_labels
-        .clone()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|label| label.name.filter(|name| !name.is_empty()))
-        .collect();
+        .filter(|&n| n >= 0.0)
+        .unwrap_or(execs.len() as f64);
     NodeSummary {
-        display_name: computer
+        display_name: c
             .display_name
             .clone()
-            .filter(|name| !name.trim().is_empty())
+            .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| "(unknown)".to_string()),
-        offline: computer.offline == Some(true),
-        temporarily_offline: computer.temporarily_offline == Some(true),
-        offline_cause_reason: normalize_optional_string(computer.offline_cause_reason.as_deref()),
-        num_executors,
+        offline: c.offline == Some(true),
+        temporarily_offline: c.temporarily_offline == Some(true),
+        offline_cause_reason: normalize_optional_string(c.offline_cause_reason.as_deref()),
+        num_executors: num,
         busy_executors: busy,
-        total_executors: num_executors.max(busy),
-        labels,
+        total_executors: num.max(busy),
+        labels: c
+            .assigned_labels
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|l| l.name.clone().filter(|n| !n.is_empty()))
+            .collect(),
     }
 }
 
-/// `String(value)` for parameter values: strings as-is, objects as JSON.
-pub fn serialize_unknown_value(value: Option<&Value>) -> String {
+pub(crate) fn serialize_unknown_value(value: Option<&Value>) -> String {
     match value {
         None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Bool(flag)) => flag.to_string(),
-        Some(Value::Number(number)) => js_number_text(number),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::Number(n)) => js_number_text(n),
         Some(other) => other.to_string(),
     }
 }
 
-/// How JS prints a JSON number: integers without a fraction.
-pub fn js_number_text(number: &serde_json::Number) -> String {
-    if let Some(float) = number.as_f64()
-        && number.is_f64()
-        && float.fract() == 0.0
-        && float.abs() < 1e21
+pub(crate) fn js_number_text(n: &serde_json::Number) -> String {
+    if let Some(f) = n.as_f64()
+        && n.is_f64()
+        && f.fract() == 0.0
+        && f.abs() < 1e21
     {
-        return format!("{float:.0}");
+        return format!("{f:.0}");
     }
-    number.to_string()
+    n.to_string()
 }
 
-pub fn extract_build_parameters(
-    actions: Option<&Vec<ApiBuildAction>>,
-) -> Option<Vec<BuildParameter>> {
-    let actions = actions?;
-    let params: Vec<BuildParameter> = actions
-        .iter()
-        .filter_map(|action| action.parameters.as_ref())
+fn causes_iter(actions: Option<&[ApiBuildAction]>) -> impl Iterator<Item = &ApiBuildCause> {
+    actions
+        .into_iter()
         .flatten()
-        .filter_map(|param| {
+        .filter_map(|a| a.causes.as_deref())
+        .flatten()
+}
+
+pub(crate) fn extract_build_parameters(
+    actions: Option<&[ApiBuildAction]>,
+) -> Option<Vec<BuildParameter>> {
+    let params: Vec<BuildParameter> = actions?
+        .iter()
+        .filter_map(|a| a.parameters.as_deref())
+        .flatten()
+        .filter_map(|p| {
             Some(BuildParameter {
-                name: param.name.clone()?,
-                value: serialize_unknown_value(param.value.as_ref()),
-                hidden: param
+                name: p.name.clone()?,
+                value: serialize_unknown_value(p.value.as_ref()),
+                hidden: p
                     .class
                     .as_deref()
-                    .is_some_and(|class| class.ends_with("PasswordParameterValue")),
+                    .is_some_and(|c| c.ends_with("PasswordParameterValue")),
             })
         })
         .collect();
-    if params.is_empty() {
-        None
-    } else {
-        Some(params)
-    }
+    (!params.is_empty()).then_some(params)
 }
 
-/// Who or what started the build: the user's display name, or Jenkins'
-/// short description minus the redundant "Started by ".
-pub fn extract_triggered_by(actions: Option<&Vec<ApiBuildAction>>) -> Option<String> {
+pub(crate) fn extract_triggered_by(actions: Option<&[ApiBuildAction]>) -> Option<String> {
     static STARTED_BY: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)^started by\s+").unwrap());
-    for cause in actions?
-        .iter()
-        .filter_map(|action| action.causes.as_ref())
-        .flatten()
-    {
-        let user = normalize_optional_string(cause.user_name.as_deref())
-            .or_else(|| normalize_optional_string(cause.user_id.as_deref()));
-        if let Some(user) = user {
-            return Some(user);
+    for c in causes_iter(actions) {
+        if let Some(u) = normalize_optional_string(c.user_name.as_deref())
+            .or_else(|| normalize_optional_string(c.user_id.as_deref()))
+        {
+            return Some(u);
         }
-        if let Some(description) = normalize_optional_string(cause.short_description.as_deref()) {
-            return Some(STARTED_BY.replace(&description, "").to_string());
+        if let Some(desc) = normalize_optional_string(c.short_description.as_deref()) {
+            return Some(STARTED_BY.replace(&desc, "").into_owned());
         }
     }
     None
@@ -250,7 +232,7 @@ pub fn extract_triggered_by(actions: Option<&Vec<ApiBuildAction>>) -> Option<Str
 
 fn cause_type(class: Option<&str>) -> BuildCauseType {
     match class {
-        Some("hudson.model.Cause$UserIdCause") | Some("hudson.model.Cause$UserCause") => {
+        Some("hudson.model.Cause$UserIdCause" | "hudson.model.Cause$UserCause") => {
             BuildCauseType::User
         }
         Some("hudson.model.Cause$UpstreamCause") => BuildCauseType::Upstream,
@@ -264,73 +246,61 @@ fn cause_type(class: Option<&str>) -> BuildCauseType {
     }
 }
 
-pub fn extract_build_causes(actions: Option<&Vec<ApiBuildAction>>) -> Vec<BuildCause> {
-    let Some(actions) = actions else {
-        return Vec::new();
-    };
-    actions
-        .iter()
-        .filter_map(|action| action.causes.as_ref())
-        .flatten()
-        .map(|cause| BuildCause {
-            kind: cause_type(normalize_optional_string(cause.class.as_deref()).as_deref()),
-            summary: normalize_optional_string(cause.short_description.as_deref()),
-            user_id: normalize_optional_string(cause.user_id.as_deref()),
-            user_name: normalize_optional_string(cause.user_name.as_deref()),
-            upstream_job: normalize_optional_string(cause.upstream_project.as_deref()),
-            upstream_build: cause.upstream_build,
+pub(crate) fn extract_build_causes(actions: Option<&[ApiBuildAction]>) -> Vec<BuildCause> {
+    causes_iter(actions)
+        .map(|c| BuildCause {
+            kind: cause_type(normalize_optional_string(c.class.as_deref()).as_deref()),
+            summary: normalize_optional_string(c.short_description.as_deref()),
+            user_id: normalize_optional_string(c.user_id.as_deref()),
+            user_name: normalize_optional_string(c.user_name.as_deref()),
+            upstream_job: normalize_optional_string(c.upstream_project.as_deref()),
+            upstream_build: c.upstream_build,
         })
         .collect()
 }
 
-/// Whether a build or queue item is a replay of `source_build_number` by
-/// `user`. The replay cause names its source only in its localized summary
-/// ("Replayed #12"), so the number is read from the summary's digits.
-pub fn is_replay_by(
-    actions: Option<&Vec<ApiBuildAction>>,
+pub(crate) fn is_replay_by(
+    actions: Option<&[ApiBuildAction]>,
     source_build_number: i64,
     user: &str,
 ) -> bool {
-    let causes = extract_build_causes(actions);
     let source = source_build_number.to_string();
-    causes.iter().any(|cause| {
-        cause.kind == BuildCauseType::Replay
-            && cause.summary.as_ref().is_some_and(|summary| {
-                summary
-                    .chars()
-                    .filter(char::is_ascii_digit)
-                    .collect::<String>()
-                    == source
-            })
-    }) && causes.iter().any(|cause| {
-        cause.kind == BuildCauseType::User
-            && cause
-                .user_id
-                .as_ref()
-                .is_some_and(|id| id.to_lowercase() == user.to_lowercase())
-    })
+    let user_low = user.to_lowercase();
+    let (mut has_replay, mut has_user) = (false, false);
+    for c in causes_iter(actions) {
+        match cause_type(normalize_optional_string(c.class.as_deref()).as_deref()) {
+            BuildCauseType::Replay => {
+                has_replay |= normalize_optional_string(c.short_description.as_deref())
+                    .is_some_and(|s| {
+                        s.chars().filter(char::is_ascii_digit).collect::<String>() == source
+                    });
+            }
+            BuildCauseType::User => {
+                has_user |= normalize_optional_string(c.user_id.as_deref())
+                    .is_some_and(|id| id.to_lowercase() == user_low);
+            }
+            _ => {}
+        }
+    }
+    has_replay && has_user
 }
 
-/// Reads the main and `load`ed scripts from a Replay page's textareas.
-pub fn parse_replay_page(page: &str) -> Option<ReplayScripts> {
+pub(crate) fn parse_replay_page(page: &str) -> Option<ReplayScripts> {
     static TEXTAREA: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?is)<textarea\b([^>]*)>(.*?)</textarea>").unwrap());
     static FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bname="_\.([^"]+)""#).unwrap());
     let mut main_script = None;
     let mut loaded_scripts = IndexMap::new();
     for caps in TEXTAREA.captures_iter(page) {
-        let attributes = caps.get(1).map_or("", |m| m.as_str());
-        let content = caps.get(2).map_or("", |m| m.as_str());
-        let Some(field) = FIELD.captures(attributes).and_then(|f| f.get(1)) else {
+        let Some(field) = FIELD.captures(&caps[1]).and_then(|f| f.get(1)) else {
             continue;
         };
-        // HTML drops a newline right after <textarea>; Jenkins adds one when
-        // the script itself starts with a newline.
-        let content = content
+        let raw = &caps[2];
+        let body = raw
             .strip_prefix("\r\n")
-            .or_else(|| content.strip_prefix('\n'))
-            .unwrap_or(content);
-        let script = decode_html_text(content);
+            .or_else(|| raw.strip_prefix('\n'))
+            .unwrap_or(raw);
+        let script = decode_html_text(body);
         if field.as_str() == "mainScript" {
             main_script = Some(script);
         } else {
@@ -343,109 +313,79 @@ pub fn parse_replay_page(page: &str) -> Option<ReplayScripts> {
     })
 }
 
-/// Decodes the entities Jenkins escapes in text, in one pass.
-pub fn decode_html_text(value: &str) -> String {
+pub(crate) fn decode_html_text(value: &str) -> String {
     static ENTITY: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));").unwrap());
     ENTITY
         .replace_all(value, |caps: &regex::Captures| {
-            let whole = caps[0].to_string();
-            let code_point = if let Some(hex) = caps.get(1) {
-                Some(u32::from_str_radix(hex.as_str(), 16).ok())
-            } else {
-                caps.get(2)
-                    .map(|decimal| decimal.as_str().parse::<u32>().ok())
-            };
-            if let Some(code_point) = code_point {
-                return code_point
+            let num = caps
+                .get(1)
+                .map(|m| u32::from_str_radix(m.as_str(), 16).ok())
+                .or_else(|| caps.get(2).map(|m| m.as_str().parse::<u32>().ok()));
+            if let Some(cp) = num {
+                return cp
                     .and_then(char::from_u32)
-                    .map_or(whole, |c| c.to_string());
+                    .map_or_else(|| caps[0].to_string(), |c| c.to_string());
             }
             match caps.get(3).map(|m| m.as_str().to_lowercase()).as_deref() {
-                Some("amp") => "&".to_string(),
-                Some("apos") => "'".to_string(),
-                Some("gt") => ">".to_string(),
-                Some("lt") => "<".to_string(),
-                Some("quot") => "\"".to_string(),
-                _ => whole,
+                Some("amp") => "&",
+                Some("apos") => "'",
+                Some("gt") => ">",
+                Some("lt") => "<",
+                Some("quot") => "\"",
+                _ => &caps[0],
             }
+            .to_string()
         })
-        .to_string()
+        .into_owned()
 }
 
-fn malformed_changes() -> CliError {
-    CliError::new(
-        ErrorCode::ChangesMalformed,
-        "Jenkins returned malformed change data for this build.",
-        vec!["Check the job's SCM plugin, or view the build's changes in Jenkins.".to_string()],
-    )
-}
-
-fn change_id(value: Option<&Value>) -> Option<String> {
-    match value? {
-        Value::Number(number) => Some(js_number_text(number)),
-        Value::String(text) => normalize_optional_string(Some(text)),
-        _ => None,
-    }
-}
-
-/// Plugins disagree on the id field: git reports commitId, Subversion a
-/// numeric revision, others only the generic Entry id.
 fn item_id(item: &ApiChangeItem) -> Option<String> {
     [&item.commit_id, &item.id, &item.revision]
         .into_iter()
-        .find_map(|candidate| change_id(candidate.as_ref()))
+        .find_map(|c| match c.as_ref()? {
+            Value::Number(n) => Some(js_number_text(n)),
+            Value::String(s) => normalize_optional_string(Some(s)),
+            _ => None,
+        })
 }
 
 fn normalize_change_item(item: &ApiChangeItem, include_paths: bool) -> BuildChange {
-    let id = item_id(item);
-    let timestamp_ms = item.timestamp.filter(|t| *t >= 0.0).map(|t| t as i64);
-    // `comment` carries the full multiline message where `msg` is one line.
-    let message = item
-        .comment
-        .as_ref()
-        .or(item.msg.as_ref())
-        .map(|text| text.trim_end().to_string())
-        .filter(|text| !text.is_empty());
-    let fetched_paths: Option<Vec<String>> = if include_paths {
-        item.affected_paths.as_ref().map(|paths| {
-            paths
-                .iter()
-                .filter_map(|path| path.as_str().map(str::to_string))
-                .collect()
-        })
-    } else {
-        None
-    };
-    // The tree request fetches one lookahead path past the cap, so a longer
-    // list only proves Jenkins holds more than the CLI prints.
-    let truncated = fetched_paths
-        .as_ref()
-        .is_some_and(|paths| paths.len() > MAX_CHANGE_PATHS);
-    let paths = fetched_paths.map(|mut paths| {
-        paths.truncate(MAX_CHANGE_PATHS);
-        paths
+    let fetched = include_paths.then(|| item.affected_paths.clone()).flatten();
+    let truncated = fetched.as_ref().is_some_and(|p| p.len() > MAX_CHANGE_PATHS);
+    let paths = fetched.map(|mut p| {
+        p.truncate(MAX_CHANGE_PATHS);
+        p
     });
     BuildChange {
-        id,
+        id: item_id(item),
         author: item
             .author
             .as_ref()
-            .and_then(|author| normalize_optional_string(author.full_name.as_deref())),
-        timestamp_ms,
-        message,
+            .and_then(|a| normalize_optional_string(a.full_name.as_deref())),
+        timestamp_ms: item.timestamp.filter(|&t| t >= 0.0).map(|t| t as i64),
+        message: item
+            .comment
+            .as_deref()
+            .or(item.msg.as_deref())
+            .map(|t| t.trim_end().to_string())
+            .filter(|t| !t.is_empty()),
         paths,
         paths_truncated: truncated.then_some(true),
     }
 }
 
-/// Parses `api/json` change data strictly: a change set or item of the wrong
-/// shape is `CHANGES_MALFORMED`.
-pub fn parse_build_changes(body: &[u8]) -> Result<ApiBuildChangesResponse, CliError> {
-    serde_json::from_slice::<ApiBuildChangesResponse>(body).map_err(|_| malformed_changes())
+pub(crate) fn parse_build_changes(body: &[u8]) -> Result<ApiBuildChangesResponse, CliError> {
+    serde_json::from_slice(body).map_err(|_| {
+        CliError::new(
+            ErrorCode::ChangesMalformed,
+            "Jenkins returned malformed change data for this build.",
+            "Check the job's SCM plugin, or view the build's changes in Jenkins.",
+        )
+    })
 }
 
-pub fn normalize_build_changes(
+pub(crate) fn normalize_build_changes(
     payload: &ApiBuildChangesResponse,
     build_url: &str,
     include_paths: bool,
@@ -453,7 +393,7 @@ pub fn normalize_build_changes(
     BuildChangesReport {
         build_number: payload.number,
         build_url: build_url.to_string(),
-        causes: extract_build_causes(payload.actions.as_ref()),
+        causes: extract_build_causes(payload.actions.as_deref()),
         change_sets: normalize_change_sets(
             payload.actions.as_ref(),
             payload.change_set.as_ref(),
@@ -463,15 +403,13 @@ pub fn normalize_build_changes(
     }
 }
 
-/// A build's change sets as Jenkins returned them, each git set matched to
-/// the checkout it came from.
-pub fn normalize_change_sets(
+pub(crate) fn normalize_change_sets(
     actions: Option<&Vec<ApiBuildAction>>,
     change_set: Option<&ApiChangeSet>,
     change_sets: Option<&Vec<ApiChangeSet>>,
     include_paths: bool,
 ) -> Vec<BuildChangeSet> {
-    let mut sets: Vec<BuildChangeSet> = raw_change_sets(change_set, change_sets)
+    let mut sets: Vec<BuildChangeSet> = raw_change_sets(change_set, change_sets.map(Vec::as_slice))
         .into_iter()
         .map(|set| BuildChangeSet {
             source_type: normalize_optional_string(set.kind.as_deref())
@@ -486,15 +424,17 @@ pub fn normalize_change_sets(
                 .collect(),
         })
         .collect();
-    let ids = change_set_ids(change_set, change_sets);
+    let ids: Vec<Vec<String>> = sets
+        .iter()
+        .map(|s| s.changes.iter().filter_map(|c| c.id.clone()).collect())
+        .collect();
     attribute_change_sets(&mut sets, &extract_git_revisions(actions), &ids);
     sets
 }
 
-/// Freestyle builds expose one change set, Pipeline builds one per checkout.
 fn raw_change_sets<'a>(
     change_set: Option<&'a ApiChangeSet>,
-    change_sets: Option<&'a Vec<ApiChangeSet>>,
+    change_sets: Option<&'a [ApiChangeSet]>,
 ) -> Vec<&'a ApiChangeSet> {
     match (change_set, change_sets) {
         (Some(set), _) => vec![set],
@@ -503,15 +443,13 @@ fn raw_change_sets<'a>(
     }
 }
 
-/// Each change set's commit IDs, in the order `normalize_change_sets` lists
-/// the sets.
-pub fn change_set_ids(
+pub(crate) fn change_set_ids(
     change_set: Option<&ApiChangeSet>,
     change_sets: Option<&Vec<ApiChangeSet>>,
 ) -> Vec<Vec<String>> {
-    raw_change_sets(change_set, change_sets)
+    raw_change_sets(change_set, change_sets.map(Vec::as_slice))
         .into_iter()
-        .map(|set| set.items.iter().flatten().filter_map(item_id).collect())
+        .map(|s| s.items.iter().flatten().filter_map(item_id).collect())
         .collect()
 }
 
@@ -519,20 +457,14 @@ fn is_git_set(set: &BuildChangeSet) -> bool {
     set.source_type.eq_ignore_ascii_case("git")
 }
 
-/// Whether a git set was cut at `limit` before its head commit: Jenkins lists
-/// oldest first, so only the set's full commit IDs can tell its checkout.
-/// Without checkouts there is nothing to tell.
-pub fn cut_before_head(sets: &[BuildChangeSet], revisions: &[Revision], limit: u64) -> bool {
+pub(crate) fn cut_before_head(sets: &[BuildChangeSet], revisions: &[Revision], limit: u64) -> bool {
     !revisions.is_empty()
         && sets
             .iter()
-            .any(|set| is_git_set(set) && !set.head_listed && set.changes.len() as u64 > limit)
+            .any(|s| is_git_set(s) && !s.head_listed && s.changes.len() as u64 > limit)
 }
 
-/// Matches each git set to the checkout whose head commit `ids` (each set's
-/// commit IDs, in set order) holds. Ignored unless there is one ID list per
-/// set.
-pub fn attribute_change_sets(
+pub(crate) fn attribute_change_sets(
     sets: &mut [BuildChangeSet],
     revisions: &[Revision],
     ids: &[Vec<String>],
@@ -541,7 +473,7 @@ pub fn attribute_change_sets(
         return;
     }
     let mut used = vec![false; revisions.len()];
-    for (set, ids) in sets.iter_mut().zip(ids) {
+    for (set, set_ids) in sets.iter_mut().zip(ids) {
         set.revision = None;
         set.head_listed = false;
         if !is_git_set(set) {
@@ -550,7 +482,7 @@ pub fn attribute_change_sets(
         let matching: Vec<usize> = (0..revisions.len())
             .filter(|&i| {
                 !used[i]
-                    && ids
+                    && set_ids
                         .iter()
                         .any(|id| id.eq_ignore_ascii_case(&revisions[i].sha))
             })
@@ -561,15 +493,12 @@ pub fn attribute_change_sets(
             set.head_listed = true;
         }
     }
-    // Every other checkout has its set, so one set left without a head and
-    // one checkout left without a set belong together. The set may still
-    // list that head, if it was ambiguous above rather than cut.
     let unmatched: Vec<usize> = (0..sets.len())
         .filter(|&i| is_git_set(&sets[i]) && sets[i].revision.is_none())
         .collect();
     let unused: Vec<usize> = (0..revisions.len()).filter(|&i| !used[i]).collect();
-    if let ([set], [revision]) = (&unmatched[..], &unused[..]) {
-        let head = &revisions[*revision];
+    if let ([set], [rev]) = (&unmatched[..], &unused[..]) {
+        let head = &revisions[*rev];
         sets[*set].head_listed = ids[*set]
             .iter()
             .any(|id| id.eq_ignore_ascii_case(&head.sha));
@@ -578,26 +507,23 @@ pub fn attribute_change_sets(
 }
 
 fn repo_name_from_remote_url(remote_url: &str) -> String {
-    let trimmed = remote_url.trim_end_matches('/');
-    let without_git = if trimmed.to_lowercase().ends_with(".git") {
-        &trimmed[..trimmed.len() - 4]
+    let t = remote_url.trim_end_matches('/');
+    let without_git = if t
+        .as_bytes()
+        .last_chunk::<4>()
+        .is_some_and(|s| s.eq_ignore_ascii_case(b".git"))
+    {
+        &t[..t.len() - 4]
     } else {
-        trimmed
+        t
     };
-    // ":" too, for SCP-style remotes (git@host:repo.git).
-    let basename = without_git.rsplit(['/', ':']).next().unwrap_or("");
-    if basename.is_empty() {
-        remote_url.to_string()
-    } else {
-        basename.to_string()
-    }
+    let base = without_git.rsplit(['/', ':']).next().unwrap_or("");
+    if base.is_empty() { remote_url } else { base }.to_string()
 }
 
-/// Strips userinfo from http(s) remotes so embedded credentials never reach
-/// output. Other schemes (ssh's `git@` is load-bearing) pass through.
 fn sanitize_remote_url(remote_url: &str) -> String {
-    let lower = remote_url.to_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+    let low = remote_url.to_lowercase();
+    if !(low.starts_with("http://") || low.starts_with("https://")) {
         return remote_url.to_string();
     }
     match url::Url::parse(remote_url) {
@@ -610,24 +536,30 @@ fn sanitize_remote_url(remote_url: &str) -> String {
     }
 }
 
-struct MergedRevision {
-    remote_urls: Vec<String>,
+fn merge_revision(
+    target: &mut (String, Vec<String>, Option<String>),
+    urls: Vec<String>,
     branch: Option<String>,
-    sha: String,
+) {
+    for u in urls {
+        if !target.1.contains(&u) {
+            target.1.push(u);
+        }
+    }
+    if target.2.is_none() {
+        target.2 = branch;
+    }
 }
 
-/// Checkout evidence from git BuildData actions. Jenkins may attach several
-/// for the same checkout, in no contractual order, so entries sharing a SHA
-/// and an overlapping remote set (or no remotes) are merged.
-pub fn extract_git_revisions(actions: Option<&Vec<ApiBuildAction>>) -> Vec<Revision> {
+pub(crate) fn extract_git_revisions(actions: Option<&Vec<ApiBuildAction>>) -> Vec<Revision> {
     let Some(actions) = actions else {
         return Vec::new();
     };
-    let mut merged: Vec<MergedRevision> = Vec::new();
-    for action in actions {
-        if action.class.as_deref() != Some(GIT_BUILD_DATA_CLASS) {
-            continue;
-        }
+    let mut merged: Vec<(String, Vec<String>, Option<String>)> = Vec::new();
+    for action in actions
+        .iter()
+        .filter(|a| a.class.as_deref() == Some(GIT_BUILD_DATA_CLASS))
+    {
         let Some(sha) = action
             .last_built_revision
             .as_ref()
@@ -636,69 +568,32 @@ pub fn extract_git_revisions(actions: Option<&Vec<ApiBuildAction>>) -> Vec<Revis
         else {
             continue;
         };
-        let remote_urls: Vec<String> = action
+        let urls: Vec<String> = action
             .remote_urls
             .iter()
             .flatten()
-            .filter_map(|url| {
-                url.as_str()
-                    .filter(|u| !u.is_empty())
-                    .map(sanitize_remote_url)
-            })
+            .filter(|u| !u.is_empty())
+            .map(|u| sanitize_remote_url(u))
             .collect();
-        let branch = action
-            .last_built_revision
-            .as_ref()
-            .and_then(|r| r.branch.as_ref())
-            .and_then(|branches| branches.first())
-            .and_then(|b| b.name.clone())
-            .filter(|name| !name.is_empty());
-        let existing = merged.iter_mut().find(|candidate| {
-            candidate.sha == sha
-                && (candidate.remote_urls.is_empty()
-                    || remote_urls.is_empty()
-                    || remote_urls
-                        .iter()
-                        .any(|u| candidate.remote_urls.contains(u)))
-        });
-        match existing {
-            None => merged.push(MergedRevision {
-                remote_urls,
-                branch,
-                sha,
-            }),
-            Some(existing) => {
-                for url in remote_urls {
-                    if !existing.remote_urls.contains(&url) {
-                        existing.remote_urls.push(url);
-                    }
-                }
-                if existing.branch.is_none() {
-                    existing.branch = branch;
-                }
-            }
+        let branch = first_branch_name(action)
+            .filter(|b| !b.is_empty())
+            .map(str::to_string);
+        if let Some(existing) = merged.iter_mut().find(|c| {
+            c.0 == sha
+                && (c.1.is_empty() || urls.is_empty() || urls.iter().any(|u| c.1.contains(u)))
+        }) {
+            merge_revision(existing, urls, branch);
+        } else {
+            merged.push((sha, urls, branch));
         }
     }
-    // A later action can bridge two earlier entries; coalesce until stable.
     let mut i = 0;
     while i < merged.len() {
         let mut j = i + 1;
         while j < merged.len() {
-            let bridges = merged[j].sha == merged[i].sha
-                && merged[j]
-                    .remote_urls
-                    .iter()
-                    .any(|u| merged[i].remote_urls.contains(u));
-            if bridges {
-                let candidate = merged.remove(j);
-                for url in candidate.remote_urls {
-                    if !merged[i].remote_urls.contains(&url) {
-                        merged[i].remote_urls.push(url);
-                    }
-                }
-                if merged[i].branch.is_none() {
-                    merged[i].branch = candidate.branch;
-                }
+            if merged[j].0 == merged[i].0 && merged[j].1.iter().any(|u| merged[i].1.contains(u)) {
+                let (_, urls, branch) = merged.remove(j);
+                merge_revision(&mut merged[i], urls, branch);
                 j = i + 1;
             } else {
                 j += 1;
@@ -708,14 +603,14 @@ pub fn extract_git_revisions(actions: Option<&Vec<ApiBuildAction>>) -> Vec<Revis
     }
     merged
         .into_iter()
-        .map(|entry| {
-            let remote_url = entry.remote_urls.first().cloned();
+        .map(|(sha, remote_urls, branch)| {
+            let remote_url = remote_urls.first().cloned();
             Revision {
                 repo: remote_url.as_deref().map(repo_name_from_remote_url),
                 remote_url,
-                remote_urls: entry.remote_urls,
-                branch: entry.branch,
-                sha: entry.sha,
+                remote_urls,
+                branch,
+                sha,
                 previous_sha: None,
                 changes_since_previous: None,
             }
@@ -723,92 +618,41 @@ pub fn extract_git_revisions(actions: Option<&Vec<ApiBuildAction>>) -> Vec<Revis
         .collect()
 }
 
-/// Parameters, branch input, checkout evidence and trigger of one build.
-pub struct BuildMetadata {
-    pub parameters: Option<Vec<BuildParameter>>,
-    pub branch: Option<String>,
-    pub revisions: Option<Vec<Revision>>,
-    pub triggered_by: Option<String>,
-}
-
-/// All fields are `None` when the build could not be fetched, so callers
-/// never report "no checkout" for a build they know nothing about.
-pub fn extract_build_metadata(build: Option<&ApiBuild>) -> BuildMetadata {
-    let Some(build) = build else {
-        return BuildMetadata {
-            parameters: None,
-            branch: None,
-            revisions: None,
-            triggered_by: None,
-        };
-    };
-    let parameters = extract_build_parameters(build.actions.as_ref());
-    BuildMetadata {
-        branch: extract_branch_param(parameters.as_deref()),
-        parameters,
-        revisions: Some(extract_git_revisions(build.actions.as_ref())),
-        triggered_by: extract_triggered_by(build.actions.as_ref()),
-    }
-}
-
-/// The branch a build was asked for: a well-known parameter name first,
-/// then any parameter whose name mentions "branch".
-pub fn extract_branch_param(params: Option<&[BuildParameter]>) -> Option<String> {
-    let params = params?;
+fn find_branch<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> Option<String> {
     for key in BRANCH_PARAM_CANDIDATES {
-        if let Some(param) = params.iter().find(|p| p.name == key && !p.value.is_empty()) {
-            return Some(param.value.clone());
+        if let Some((_, v)) = pairs.clone().find(|&(k, v)| k == key && !v.is_empty()) {
+            return Some(v.to_string());
         }
     }
-    params
-        .iter()
-        .find(|p| p.name.to_lowercase().contains("branch") && !p.value.is_empty())
-        .map(|p| p.value.clone())
+    pairs
+        .into_iter()
+        .find(|&(k, v)| k.to_lowercase().contains("branch") && !v.is_empty())
+        .map(|(_, v)| v.to_string())
 }
 
-/// [`extract_branch_param`] for parameters already keyed by name.
+pub(crate) fn extract_branch_param(params: Option<&[BuildParameter]>) -> Option<String> {
+    find_branch(params?.iter().map(|p| (p.name.as_str(), p.value.as_str())))
+}
+
 pub fn extract_branch_from_params(params: &IndexMap<String, String>) -> Option<String> {
-    for key in BRANCH_PARAM_CANDIDATES {
-        if let Some(value) = params.get(key).filter(|value| !value.is_empty()) {
-            return Some(value.clone());
-        }
-    }
-    params
-        .iter()
-        .find(|(name, value)| name.to_lowercase().contains("branch") && !value.is_empty())
-        .map(|(_, value)| value.clone())
+    find_branch(params.iter().map(|(k, v)| (k.as_str(), v.as_str())))
 }
 
-/// A build's recorded parameters by name, the later of a repeated name
-/// winning. Hidden values are left out so a rerun gets the job's default
-/// rather than an empty secret.
 pub fn to_param_record(params: Option<&[BuildParameter]>) -> IndexMap<String, String> {
-    let mut record = IndexMap::new();
-    for param in params
+    params
         .unwrap_or_default()
         .iter()
-        .filter(|param| !param.hidden)
-    {
-        let key = param.name.trim();
-        if !key.is_empty() {
-            record.insert(key.to_string(), param.value.clone());
-        }
-    }
-    record
+        .filter(|p| !p.hidden)
+        .filter_map(|p| Some((trimmed(Some(&p.name))?.to_string(), p.value.clone())))
+        .collect()
 }
 
-/// Parameters checked against the job's definitions, with booleans
-/// normalized; the names Jenkins did not report; the names whose values
-/// must not be shown.
 pub struct ValidatedBuildParameters {
     pub params: IndexMap<String, String>,
     pub unknown: Vec<String>,
     pub sensitive_names: std::collections::BTreeSet<String>,
 }
 
-/// Checks `--param` values against the job's definitions: choices must be
-/// listed and booleans readable. A name Jenkins did not report is sent
-/// unchanged and listed in `unknown`.
 pub fn validate_build_parameters(
     definitions: &[JobParameterDefinition],
     input: &IndexMap<String, String>,
@@ -817,11 +661,11 @@ pub fn validate_build_parameters(
     let mut unknown = Vec::new();
     let mut sensitive_names: std::collections::BTreeSet<String> = definitions
         .iter()
-        .filter(|definition| definition.sensitive)
-        .map(|definition| definition.name.clone())
+        .filter(|d| d.sensitive)
+        .map(|d| d.name.clone())
         .collect();
     for (name, value) in input {
-        let Some(definition) = definitions.iter().find(|d| &d.name == name) else {
+        let Some(def) = definitions.iter().find(|d| &d.name == name) else {
             if is_likely_sensitive_parameter_name(name) {
                 sensitive_names.insert(name.clone());
             }
@@ -829,26 +673,26 @@ pub fn validate_build_parameters(
             params.insert(name.clone(), value.clone());
             continue;
         };
-        if definition.kind == ParameterType::Choice
-            && let Some(choices) = definition.choices.as_ref().filter(|c| !c.is_empty())
+        if def.kind == ParameterType::Choice
+            && let Some(choices) = def.choices.as_ref().filter(|c| !c.is_empty())
             && !choices.contains(value)
         {
             return Err(CliError::usage(
                 format!("Invalid value for choice parameter \"{name}\"."),
-                vec![format!("Allowed values: {}.", choices.join(", "))],
+                format!("Allowed values: {}.", choices.join(", ")),
             ));
         }
-        if definition.kind == ParameterType::Boolean {
-            let Some(parsed) = parse_boolean_parameter(value) else {
-                return Err(CliError::usage(
+        if def.kind == ParameterType::Boolean {
+            let parsed = parse_boolean_parameter(value).ok_or_else(|| {
+                CliError::usage(
                     format!("Invalid boolean value for parameter \"{name}\"."),
-                    vec!["Use true/false, yes/no, on/off, or 1/0.".to_string()],
-                ));
-            };
+                    "Use true/false, yes/no, on/off, or 1/0.",
+                )
+            })?;
             params.insert(name.clone(), parsed.to_string());
-            continue;
+        } else {
+            params.insert(name.clone(), value.clone());
         }
-        params.insert(name.clone(), value.clone());
     }
     Ok(ValidatedBuildParameters {
         params,
@@ -857,88 +701,83 @@ pub fn validate_build_parameters(
     })
 }
 
-pub fn normalize_artifact(artifact: &ApiArtifact) -> Option<ArtifactEntry> {
-    let relative = artifact
-        .relative_path
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let file_name = artifact
-        .file_name
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let display = artifact
-        .display_path
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let resolved = [&relative, &file_name, &display]
-        .into_iter()
-        .find(|value| !value.is_empty())?
-        .clone();
-    let resolved_name = if !file_name.is_empty() {
-        file_name
-    } else {
-        resolved
-            .rsplit('/')
-            .next()
-            .filter(|segment| !segment.is_empty())
-            .unwrap_or(&resolved)
-            .to_string()
-    };
+pub(crate) fn normalize_artifact(a: &ApiArtifact) -> Option<ArtifactEntry> {
+    let file_name = trimmed(a.file_name.as_deref());
+    let relative = trimmed(a.relative_path.as_deref())
+        .or(file_name)
+        .or_else(|| trimmed(a.display_path.as_deref()))?;
+    let name = file_name
+        .or_else(|| relative.rsplit('/').next().filter(|s| !s.is_empty()))
+        .unwrap_or(relative);
     Some(ArtifactEntry {
-        file_name: resolved_name,
-        relative_path: resolved,
+        file_name: name.to_string(),
+        relative_path: relative.to_string(),
     })
 }
 
-pub fn normalize_history_entry(build: &ApiBuild, job_url: &str) -> Option<BuildStatus> {
-    let number = build.number.filter(|n| *n > 0)?;
-    let metadata = extract_build_metadata(Some(build));
-    Some(BuildStatus {
-        build_number: Some(number),
-        build_url: Some(format!("{}/{number}/", job_url.trim_end_matches('/'))),
+pub(crate) fn build_status_from_api(
+    build: &ApiBuild,
+    build_url: Option<String>,
+    details: Option<&ApiBuild>,
+    pipeline: Option<PipelineInfo>,
+    queue_time_ms: Option<i64>,
+    disabled: Option<bool>,
+) -> BuildStatus {
+    let actions = details.and_then(|d| d.actions.as_deref());
+    let parameters = extract_build_parameters(actions);
+    BuildStatus {
+        disabled,
+        build_number: build.number,
+        build_url,
         result: build.result.clone().flatten(),
         building: build.building.unwrap_or(false),
         timestamp_ms: build.timestamp,
         duration_ms: build.duration,
         estimated_duration_ms: build.estimated_duration,
-        parameters: metadata.parameters,
-        branch: metadata.branch,
-        revisions: metadata.revisions,
-        triggered_by: metadata.triggered_by,
-        change_sets: (build.change_set.is_some() || build.change_sets.is_some()).then(|| {
-            normalize_change_sets(
-                build.actions.as_ref(),
-                build.change_set.as_ref(),
-                build.change_sets.as_ref(),
-                false,
-            )
-        }),
-        ..BuildStatus::default()
-    })
+        queue_time_ms,
+        branch: extract_branch_param(parameters.as_deref()),
+        parameters,
+        revisions: details.map(|d| extract_git_revisions(d.actions.as_ref())),
+        stages: pipeline.and_then(|p| p.stages),
+        triggered_by: extract_triggered_by(actions),
+        failure: None,
+        change_sets: None,
+    }
 }
 
-pub fn find_failed_pipeline_node(node: &ApiPipelineNode) -> Option<&ApiPipelineNode> {
-    for child in node.stage_flow_nodes.iter().flatten() {
-        if let Some(nested) = find_failed_pipeline_node(child) {
-            return Some(nested);
-        }
-    }
-    is_failure_status(node.status.as_deref()).then_some(node)
+pub(crate) fn normalize_history_entry(build: &ApiBuild, job_url: &str) -> Option<BuildStatus> {
+    let number = build.number.filter(|&n| n > 0)?;
+    let mut status = build_status_from_api(
+        build,
+        Some(format!("{}/{number}/", job_url.trim_end_matches('/'))),
+        Some(build),
+        None,
+        None,
+        None,
+    );
+    status.change_sets = (build.change_set.is_some() || build.change_sets.is_some()).then(|| {
+        normalize_change_sets(
+            build.actions.as_ref(),
+            build.change_set.as_ref(),
+            build.change_sets.as_ref(),
+            false,
+        )
+    });
+    Some(status)
+}
+
+pub(crate) fn find_failed_pipeline_node(node: &ApiPipelineNode) -> Option<&ApiPipelineNode> {
+    node.stage_flow_nodes
+        .iter()
+        .flatten()
+        .find_map(find_failed_pipeline_node)
+        .or_else(|| is_failure_status(node.status.as_deref()).then_some(node))
 }
 
 pub fn is_failure_status(status: Option<&str>) -> bool {
     failure_rank(status).is_some()
 }
 
-/// Worst first: an error, then test failures (UNSTABLE), then an abort, so
-/// the stage named as failed is the one most likely to explain the result.
-/// `None` for a status that is not a failure.
 pub fn failure_rank(status: Option<&str>) -> Option<u8> {
     match status.unwrap_or("").trim().to_uppercase().as_str() {
         "FAILED" | "FAILURE" => Some(0),
@@ -948,51 +787,28 @@ pub fn failure_rank(status: Option<&str>) -> Option<u8> {
     }
 }
 
-pub fn status_to_reason(status: Option<&str>) -> Option<String> {
-    let normalized = status.unwrap_or("").trim();
-    if normalized.is_empty() {
-        None
-    } else {
-        Some(format!("Pipeline step status: {normalized}"))
-    }
+pub(crate) fn status_to_reason(status: Option<&str>) -> Option<String> {
+    trimmed(status).map(|s| format!("Pipeline step status: {s}"))
 }
 
-pub fn malformed_test_report() -> CliError {
+pub(crate) fn malformed_test_report() -> CliError {
     CliError::new(
         ErrorCode::TestReportMalformed,
         "Jenkins returned a malformed or incomplete test report.",
-        vec![
-            "Check the configured test-report publisher and try the report in Jenkins.".to_string(),
-        ],
+        "Check the configured test-report publisher and try the report in Jenkins.",
     )
 }
 
-fn test_count(value: Option<f64>) -> Option<u64> {
-    value
-        .filter(|n| *n >= 0.0 && n.fract() == 0.0 && *n <= 9_007_199_254_740_991.0)
+fn test_count(v: Option<f64>) -> Option<u64> {
+    v.filter(|&n| n >= 0.0 && n.fract() == 0.0 && n <= 9_007_199_254_740_991.0)
         .map(|n| n as u64)
 }
 
-fn test_duration_ms(value: f64) -> Option<i64> {
-    (value.is_finite() && value >= 0.0).then(|| (value * 1_000.0).round() as i64)
+fn test_duration_ms(v: f64) -> Option<i64> {
+    (v.is_finite() && v >= 0.0).then(|| (v * 1_000.0).round() as i64)
 }
 
-/// `Some(Ok(ms))` for a valid duration, `Some(Err)` for a present value of
-/// the wrong kind, `None` when absent or null.
-fn optional_duration(value: Option<&Value>) -> Option<Result<i64, CliError>> {
-    match value {
-        None | Some(Value::Null) => None,
-        Some(Value::Number(number)) => Some(
-            number
-                .as_f64()
-                .and_then(test_duration_ms)
-                .ok_or_else(malformed_test_report),
-        ),
-        Some(_) => Some(Err(malformed_test_report())),
-    }
-}
-
-pub struct TestReportContext {
+pub(crate) struct TestReportContext {
     pub build_url: String,
     pub build_number: Option<i64>,
     pub build_result: Option<String>,
@@ -1000,183 +816,159 @@ pub struct TestReportContext {
     pub include_failures: bool,
 }
 
-/// Checks the counts agree before trusting them, and with failures asked for,
-/// that every failed case is listed.
-pub fn normalize_test_report(
+pub(crate) fn normalize_test_report(
     payload: &ApiTestReport,
-    context: TestReportContext,
+    ctx: TestReportContext,
 ) -> Result<BuildTestReport, CliError> {
-    let reported_total = test_count(payload.total_count);
+    let TestReportContext {
+        build_url,
+        build_number,
+        build_result,
+        report_url,
+        include_failures,
+    } = ctx;
     let reported_passed = test_count(payload.pass_count);
     let failed = test_count(payload.fail_count).ok_or_else(malformed_test_report)?;
     let skipped = test_count(payload.skip_count).ok_or_else(malformed_test_report)?;
-    let total = reported_total
-        .or(reported_passed.map(|passed| passed + failed + skipped))
+    let total = test_count(payload.total_count)
+        .or_else(|| reported_passed.map(|p| p + failed + skipped))
         .ok_or_else(malformed_test_report)?;
-    if failed + skipped > total {
+    if failed + skipped > total || reported_passed.is_some_and(|p| p != total - failed - skipped) {
         return Err(malformed_test_report());
     }
-    let passed = total - failed - skipped;
-    if reported_passed.is_some_and(|reported| reported != passed) {
-        return Err(malformed_test_report());
+    let duration_ms = match payload.duration.as_ref() {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) => Some(
+            n.as_f64()
+                .and_then(test_duration_ms)
+                .ok_or_else(malformed_test_report)?,
+        ),
+        Some(_) => return Err(malformed_test_report()),
+    };
+    let mut failures = None;
+    if include_failures {
+        let suites = payload.suites.iter().flatten().chain(
+            payload
+                .child_reports
+                .iter()
+                .flatten()
+                .flat_map(|c| c.result.iter().flat_map(|r| r.suites.iter().flatten())),
+        );
+        let non_empty = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
+        let mut list = Vec::new();
+        for suite in suites {
+            for case in suite.cases.iter().flatten() {
+                let is_failed = non_empty(&case.status).is_some_and(|s| {
+                    s.eq_ignore_ascii_case("FAILED") || s.eq_ignore_ascii_case("REGRESSION")
+                }) || non_empty(&case.error_details).is_some()
+                    || non_empty(&case.error_stack_trace).is_some();
+                if !is_failed {
+                    continue;
+                }
+                list.push(TestFailure {
+                    suite: non_empty(&suite.name),
+                    class_name: non_empty(&case.class_name),
+                    name: non_empty(&case.name).ok_or_else(malformed_test_report)?,
+                    duration_ms: case
+                        .duration
+                        .map(|d| test_duration_ms(d).ok_or_else(malformed_test_report))
+                        .transpose()?,
+                    message: non_empty(&case.error_details),
+                    stack_trace: non_empty(&case.error_stack_trace),
+                });
+            }
+        }
+        if (list.len() as u64) < failed {
+            return Err(malformed_test_report());
+        }
+        failures = Some(list);
     }
-    let duration_ms = optional_duration(payload.duration.as_ref()).transpose()?;
-    let mut report = BuildTestReport {
-        build_number: context.build_number,
-        build_url: context.build_url,
-        build_result: context.build_result,
+    Ok(BuildTestReport {
+        build_number,
+        build_url,
+        build_result,
         total,
-        passed,
+        passed: total - failed - skipped,
         failed,
         skipped,
         duration_ms,
-        report_url: context.report_url,
-        failures: None,
-    };
-    if !context.include_failures {
-        return Ok(report);
-    }
-    let mut suites: Vec<&ApiTestSuite> = payload.suites.iter().flatten().collect();
-    for child in payload.child_reports.iter().flatten() {
-        suites.extend(child.result.iter().flat_map(|r| r.suites.iter().flatten()));
-    }
-    let non_empty = |value: &Option<String>| value.clone().filter(|text| !text.is_empty());
-    let mut failures = Vec::new();
-    for suite in suites {
-        for case in suite.cases.iter().flatten() {
-            let status = non_empty(&case.status).map(|s| s.to_uppercase());
-            let is_failed = matches!(status.as_deref(), Some("FAILED") | Some("REGRESSION"))
-                || non_empty(&case.error_details).is_some()
-                || non_empty(&case.error_stack_trace).is_some();
-            if !is_failed {
-                continue;
-            }
-            let name = non_empty(&case.name).ok_or_else(malformed_test_report)?;
-            let duration_ms = match case.duration {
-                None => None,
-                Some(value) => Some(test_duration_ms(value).ok_or_else(malformed_test_report)?),
-            };
-            failures.push(TestFailure {
-                suite: non_empty(&suite.name),
-                class_name: non_empty(&case.class_name),
-                name,
-                duration_ms,
-                message: non_empty(&case.error_details),
-                stack_trace: non_empty(&case.error_stack_trace),
-            });
-        }
-    }
-    if (failures.len() as u64) < failed {
-        return Err(malformed_test_report());
-    }
-    report.failures = Some(failures);
-    Ok(report)
+        report_url,
+        failures,
+    })
 }
 
-/// Normalizes the core and plugin parameter shapes Jenkins exposes.
-pub fn normalize_job_parameter_definitions(
+pub(crate) fn normalize_job_parameter_definitions(
     response: &ApiJobParametersResponse,
 ) -> Vec<JobParameterDefinition> {
     response
         .property
         .iter()
         .flatten()
-        .flat_map(|property| property.parameter_definitions.iter().flatten())
+        .flat_map(|p| p.parameter_definitions.iter().flatten())
         .filter_map(normalize_parameter_definition)
         .collect()
 }
 
 fn normalize_parameter_definition(raw: &ApiParameterDefinition) -> Option<JobParameterDefinition> {
-    let name = raw.name.as_deref().unwrap_or("").trim().to_string();
-    if name.is_empty() {
-        return None;
-    }
+    let name = trimmed(raw.name.as_deref())?.to_string();
     let jenkins_class = normalize_optional_string(raw.class.as_deref())
         .or_else(|| normalize_optional_string(raw.kind.as_deref()));
-    let kind = classify_parameter_type(jenkins_class.as_deref());
-    let sensitive =
-        kind == ParameterType::Password || is_secret_identifier(jenkins_class.as_deref());
-    let description = normalize_optional_string(raw.description.as_deref());
-    let choices = normalize_choices(raw.choices.as_ref());
-    let default_value = if sensitive {
-        None
+    let low = jenkins_class.as_deref().unwrap_or("").to_lowercase();
+    let kind = if low.contains("password") || low.contains("secret") || low.contains("credential") {
+        ParameterType::Password
+    } else if low.contains("choice") {
+        ParameterType::Choice
+    } else if low.contains("boolean") {
+        ParameterType::Boolean
+    } else if low.contains("textparameter") {
+        ParameterType::Text
+    } else if low.contains("stringparameter") {
+        ParameterType::String
     } else {
-        let raw_default = raw
-            .default_parameter_value
-            .as_ref()
-            .and_then(|d| d.value.clone())
-            .filter(|v| !v.is_null())
-            .or_else(|| raw.default_value.clone());
-        normalize_default_value(raw_default.as_ref(), kind)
+        ParameterType::Unknown
     };
+    let sensitive = kind == ParameterType::Password;
+    let choices = match raw.choices.as_ref() {
+        Some(Value::String(s)) => s
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r').to_string())
+            .collect(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let raw_default = raw
+        .default_parameter_value
+        .as_ref()
+        .and_then(|d| d.value.as_ref())
+        .filter(|v| !v.is_null())
+        .or(raw.default_value.as_ref());
+    let default_value = (!sensitive)
+        .then(|| match (kind, raw_default?) {
+            (ParameterType::Boolean, Value::Bool(b)) => Some(ParameterDefault::Flag(*b)),
+            (ParameterType::Boolean, Value::String(s)) => {
+                parse_boolean_parameter(s).map(ParameterDefault::Flag)
+            }
+            (ParameterType::Boolean, _) => None,
+            (_, Value::String(s)) => Some(ParameterDefault::Text(s.clone())),
+            (_, Value::Number(n)) => Some(ParameterDefault::Text(js_number_text(n))),
+            _ => None,
+        })
+        .flatten();
     Some(JobParameterDefinition {
         name,
         kind,
-        description,
+        description: normalize_optional_string(raw.description.as_deref()),
         default_value,
-        choices: if choices.is_empty() {
-            None
-        } else {
-            Some(choices)
-        },
+        choices: (!choices.is_empty()).then_some(choices),
         sensitive,
         jenkins_class,
     })
 }
 
-fn is_secret_identifier(identifier: Option<&str>) -> bool {
-    let value = identifier.unwrap_or("").to_lowercase();
-    value.contains("password") || value.contains("secret") || value.contains("credential")
-}
-
-fn classify_parameter_type(identifier: Option<&str>) -> ParameterType {
-    let value = identifier.unwrap_or("").to_lowercase();
-    if is_secret_identifier(Some(&value)) {
-        ParameterType::Password
-    } else if value.contains("choice") {
-        ParameterType::Choice
-    } else if value.contains("boolean") {
-        ParameterType::Boolean
-    } else if value.contains("textparameter") {
-        ParameterType::Text
-    } else if value.contains("stringparameter") {
-        ParameterType::String
-    } else {
-        ParameterType::Unknown
-    }
-}
-
-fn normalize_default_value(value: Option<&Value>, kind: ParameterType) -> Option<ParameterDefault> {
-    let value = value?;
-    if kind == ParameterType::Boolean {
-        return match value {
-            Value::Bool(flag) => Some(ParameterDefault::Flag(*flag)),
-            Value::String(text) => parse_boolean_parameter(text).map(ParameterDefault::Flag),
-            _ => None,
-        };
-    }
-    match value {
-        Value::String(text) => Some(ParameterDefault::Text(text.clone())),
-        Value::Number(number) => Some(ParameterDefault::Text(js_number_text(number))),
-        _ => None,
-    }
-}
-
-fn normalize_choices(value: Option<&Value>) -> Vec<String> {
-    match value {
-        Some(Value::String(text)) => text
-            .split('\n')
-            .map(|line| line.trim_end_matches('\r').to_string())
-            .collect(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(|item| item.as_str().map(str::to_string))
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-pub fn parse_boolean_parameter(value: &str) -> Option<bool> {
+pub(crate) fn parse_boolean_parameter(value: &str) -> Option<bool> {
     match value.trim().to_lowercase().as_str() {
         "true" | "1" | "yes" | "y" | "on" => Some(true),
         "false" | "0" | "no" | "n" | "off" => Some(false),
@@ -1184,30 +976,16 @@ pub fn parse_boolean_parameter(value: &str) -> Option<bool> {
     }
 }
 
-static SENSITIVE_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)password|passwd|secret|token|credential|api[_-]?key").expect("valid regex")
-});
-
 pub fn is_likely_sensitive_parameter_name(name: &str) -> bool {
+    static SENSITIVE_NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)password|passwd|secret|token|credential|api[_-]?key").expect("valid regex")
+    });
     SENSITIVE_NAME.is_match(name)
 }
 
-/// Resolves `href` against `build_url` and keeps it only on the same origin
-/// under the build path, so a tampered controller can never make the CLI
-/// POST elsewhere. Credentials and fragments are rejected; a query is
-/// allowed because Jenkins carries the input id there.
-pub fn resolve_build_scoped_url(href: Option<&str>, build_url: &str) -> Option<String> {
-    let href = href?.trim();
-    if href.is_empty() {
-        return None;
-    }
-    let base = if build_url.ends_with('/') {
-        build_url.to_string()
-    } else {
-        format!("{build_url}/")
-    };
-    let build = url::Url::parse(&base).ok()?;
-    let target = build.join(href).ok()?;
+pub(crate) fn resolve_build_scoped_url(href: Option<&str>, build_url: &str) -> Option<String> {
+    let build = url::Url::parse(&canonical_job_url(build_url)).ok()?;
+    let target = build.join(trimmed(href)?).ok()?;
     if origin(&target) != origin(&build)
         || !target.username().is_empty()
         || target.password().is_some()
@@ -1219,44 +997,39 @@ pub fn resolve_build_scoped_url(href: Option<&str>, build_url: &str) -> Option<S
     Some(target.to_string())
 }
 
-/// Entries without a string id are skipped because nothing can be submitted
-/// for them. Missing `inputs` metadata becomes `None`, not "no parameters".
-pub fn normalize_pending_input_actions(
+pub(crate) fn normalize_pending_input_actions(
     entries: &[ApiPendingInputAction],
     build_url: &str,
 ) -> Vec<PendingInputAction> {
     entries
         .iter()
-        .filter_map(|entry| {
-            let id = entry.id.as_deref().unwrap_or("").trim().to_string();
-            if id.is_empty() {
-                return None;
-            }
+        .filter_map(|e| {
+            let id = trimmed(e.id.as_deref())?.to_string();
             Some(PendingInputAction {
                 id,
-                message: entry.message.clone().unwrap_or_default(),
-                proceed_text: entry.proceed_text.clone().filter(|t| !t.trim().is_empty()),
-                parameters: entry.inputs.as_ref().map(|inputs| {
+                message: e.message.clone().unwrap_or_default(),
+                proceed_text: e.proceed_text.clone().filter(|t| !t.trim().is_empty()),
+                parameters: e.inputs.as_ref().map(|inputs| {
                     inputs
                         .iter()
-                        .map(|input| {
-                            let parsed: ApiPendingInputParameter =
-                                serde_json::from_value(input.clone()).unwrap_or_default();
+                        .map(|v| {
+                            let p: ApiPendingInputParameter =
+                                serde_json::from_value(v.clone()).unwrap_or_default();
                             PendingInputParameter {
-                                name: parsed
+                                name: p
                                     .name
                                     .filter(|n| !n.trim().is_empty())
                                     .unwrap_or_else(|| "(unnamed)".to_string()),
-                                kind: parsed.kind,
-                                description: parsed.description,
+                                kind: p.kind,
+                                description: p.description,
                             }
                         })
                         .collect()
                 }),
-                proceed_url: resolve_build_scoped_url(entry.proceed_url.as_deref(), build_url),
-                abort_url: resolve_build_scoped_url(entry.abort_url.as_deref(), build_url),
+                proceed_url: resolve_build_scoped_url(e.proceed_url.as_deref(), build_url),
+                abort_url: resolve_build_scoped_url(e.abort_url.as_deref(), build_url),
                 approval_url: resolve_build_scoped_url(
-                    entry.redirect_approval_url.as_deref(),
+                    e.redirect_approval_url.as_deref(),
                     build_url,
                 ),
             })
@@ -1264,12 +1037,8 @@ pub fn normalize_pending_input_actions(
         .collect()
 }
 
-/// Jenkins-authored text made safe for one terminal line: no ANSI or
-/// control characters (a message cannot move the cursor or fake output),
-/// whitespace collapsed, long messages truncated.
 pub fn sanitize_input_text(value: &str) -> String {
-    let stripped = console::strip_ansi_codes(value);
-    let printable: String = stripped
+    let printable: String = console::strip_ansi_codes(value)
         .chars()
         .filter_map(|c| match c {
             '\t' | '\n' | '\r' => Some(' '),
@@ -1278,12 +1047,7 @@ pub fn sanitize_input_text(value: &str) -> String {
         })
         .collect();
     let collapsed = printable.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= MAX_INPUT_TEXT_CHARS {
-        return collapsed;
-    }
-    let mut cut: String = collapsed.chars().take(MAX_INPUT_TEXT_CHARS - 1).collect();
-    cut.push('…');
-    cut
+    truncate_with_ellipsis(&collapsed, MAX_INPUT_TEXT_CHARS)
 }
 
 #[cfg(test)]

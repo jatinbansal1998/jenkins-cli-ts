@@ -2,18 +2,14 @@
 
 use std::cell::Cell;
 
-use super::input::{PendingInputsTarget, run_pending_inputs_menu};
-use super::wait::watch_from_menu;
-use super::{
-    build, cancel, command_args, history, logs, open_session, params, parse_limit, rerun, status,
-};
+use super::{dispatch_job_menu_action, open_session, parse_limit};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ListOptions;
 use crate::context::Context;
 use crate::error::CliError;
 use crate::flows::build_pre::JobPick;
 use crate::flows::job_picker::pick_job;
-use crate::flows::{ActionEffect, MenuAction, menu_action_result, run_list_flow};
+use crate::flows::{menu_action_result, run_list_flow};
 use crate::jenkins::models::JenkinsJob;
 use crate::jenkins::urls::canonical_job_url;
 use crate::jobs::fuzzy::{
@@ -22,7 +18,6 @@ use crate::jobs::fuzzy::{
 use crate::jobs::load_jobs;
 use crate::output::{JsonMeta, emit_json_success_with, print_line, print_ok};
 use crate::session::{OutputMode, Session};
-use crate::targets::resolve_job_target;
 
 pub async fn run(
     ctx: &Context,
@@ -42,8 +37,6 @@ pub async fn run(
     let jobs: Vec<JenkinsJob> = cache
         .jobs
         .into_iter()
-        // Active: built at least once and not disabled. An unknown disabled
-        // state is not taken to mean disabled.
         .filter(|job| {
             !active_only || (job.disabled != Some(true) && matches!(job.last_build, Some(Some(_))))
         })
@@ -87,8 +80,6 @@ pub async fn run(
     Ok(0)
 }
 
-/// Pick a job, act on it, repeat. `search` seeds only the first picker.
-/// Exits with the code the last failed build watched from "Build" set.
 async fn run_menu(
     ctx: &Context,
     session: &Session,
@@ -98,87 +89,31 @@ async fn run_menu(
     let exit_code = Cell::new(0);
     let mut initial_query = (!search.is_empty()).then(|| search.to_string());
     run_list_flow(
-        async || {
-            let pick = pick_job(
-                &session.cache_dir,
-                &session.env.jenkins_url,
-                jobs,
-                initial_query.as_deref(),
-                None,
-            )?;
-            Ok(match pick {
-                JobPick::Selected(job) => {
-                    initial_query = None;
-                    Some(*job)
-                }
-                JobPick::Cancelled(_) => None,
-            })
+        async || match pick_job(
+            &session.cache_dir,
+            &session.env.jenkins_url,
+            jobs,
+            initial_query.as_deref(),
+            None,
+        )? {
+            JobPick::Selected(job) => {
+                initial_query = None;
+                Ok(Some(*job))
+            }
+            JobPick::Cancelled(_) => Ok(None),
         },
         job_display_name,
         async |action, job: &JenkinsJob| {
-            let result = run_action(ctx, session, action, job, &exit_code).await;
-            menu_action_result(ctx, result)
+            let label = job_display_label(job);
+            let res = dispatch_job_menu_action(
+                ctx, session, action, &job.url, &label, None, None, &exit_code,
+            )
+            .await;
+            menu_action_result(ctx, res)
         },
     )
     .await?;
     Ok(exit_code.get())
-}
-
-async fn run_action(
-    ctx: &Context,
-    session: &Session,
-    action: MenuAction,
-    job: &JenkinsJob,
-    exit_code: &Cell<u8>,
-) -> Result<ActionEffect, CliError> {
-    let job_url = vec![format!("--job-url={}", job.url)];
-    match action {
-        MenuAction::Build => {
-            return build::run_from_menu(ctx, session, &job.url, exit_code).await;
-        }
-        MenuAction::ViewParams => {
-            // With the job's URL given, nothing is left to prompt for.
-            params::run_with(session, &command_args(&job_url)).await?;
-        }
-        MenuAction::Status => {
-            // Printed once, then back to this menu.
-            let target = resolve_job_target(session, None, Some(&job.url), true).await?;
-            status::show_job(ctx, session, target, false, None).await?;
-        }
-        MenuAction::History => {
-            history::run_with(ctx, session, &command_args(&job_url)).await?;
-        }
-        MenuAction::Watch => {
-            let waited = watch_from_menu(ctx, session, job_url[0].clone(), None).await?;
-            if waited.cancelled {
-                return Ok(ActionEffect::WatchCancelled);
-            }
-        }
-        MenuAction::Logs => {
-            logs::run_with(ctx, session, &command_args(&job_url)).await?;
-        }
-        MenuAction::PendingInputs => {
-            let label = job_display_label(job);
-            let opened_from = PendingInputsTarget {
-                job_url: &job.url,
-                job_label: Some(&label),
-                build_url: None,
-                queue_url: None,
-            };
-            run_pending_inputs_menu(ctx, session, opened_from).await?;
-        }
-        MenuAction::Cancel => {
-            cancel::run_with(ctx, session, &command_args(&job_url)).await?;
-        }
-        MenuAction::Rerun => {
-            rerun::run_with(session, &command_args(&job_url)).await?;
-        }
-        MenuAction::RerunLast => rerun::run_rerun_last(session, &job.url).await?,
-        MenuAction::Search | MenuAction::Exit | MenuAction::Done => {
-            return Ok(ActionEffect::Error);
-        }
-    }
-    Ok(ActionEffect::Ok)
 }
 
 fn filtered_jobs(jobs: &[JenkinsJob], search: &str) -> Vec<JenkinsJob> {
@@ -187,7 +122,7 @@ fn filtered_jobs(jobs: &[JenkinsJob], search: &str) -> Vec<JenkinsJob> {
     }
     rank_jobs(search, jobs)
         .into_iter()
-        .filter(|ranked| ranked.score >= MIN_SCORE)
-        .map(|ranked| ranked.job)
+        .filter(|r| r.score >= MIN_SCORE)
+        .map(|r| r.job)
         .collect()
 }

@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use super::run::running_build_label;
 use super::wait::{WaitOptions, wait_for_build};
-use super::{job_query, open_session};
+use super::{build_selector, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::CancelArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -15,7 +15,7 @@ use crate::jenkins::models::RunningBuild;
 use crate::output::{emit_json_success, print_error, print_hint, print_ok};
 use crate::prompts::{self, PromptOption, operation_cancelled};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
+use crate::targets::{ResolvedTarget, SelectorArgs, resolve_build_selector};
 use crate::watch::find_queue_item_for_job;
 use crate::watch::follow::FollowTarget;
 
@@ -59,15 +59,13 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &CancelArgs) -> Resul
 
 /// `run` on an open session, as the interactive menus call it.
 pub async fn run_with(ctx: &Context, session: &Session, args: &CancelArgs) -> Result<(), CliError> {
-    let selector = SelectorArgs {
-        job: job_query(&args.job)?,
-        job_url: args.job.job_url.clone(),
-        build: parse_build_selection(args.build.build.as_deref())?,
-        build_url: args.build_url.build_url.clone(),
-        queue_url: args.queue_url.queue_url.clone(),
-        allow_queue: true,
-        ..SelectorArgs::default()
-    };
+    let mut selector = build_selector(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        args.queue_url.queue_url.as_deref(),
+    )?;
+    selector.allow_queue = true;
     assert_protected_mutation_allowed(&session.env)?;
     if session.mode == OutputMode::Json {
         return run_json(session, &selector).await;
@@ -167,10 +165,8 @@ async fn wait_for_cancelled(
             build_number: None,
         },
         &WaitOptions {
-            interval_ms: None,
-            timeout_ms: None,
             spinner: !non_interactive && ctx.stdout_is_tty,
-            suppress_output: false,
+            ..WaitOptions::default()
         },
     )
     .await?;

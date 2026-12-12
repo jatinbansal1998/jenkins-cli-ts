@@ -41,11 +41,7 @@ pub type Validator = Box<dyn Fn(&str) -> Result<(), String>>;
 
 /// The error for an operation the user backed out of (exit 130).
 pub fn operation_cancelled() -> CliError {
-    CliError::new(
-        ErrorCode::OperationCancelled,
-        "Operation cancelled.",
-        vec![],
-    )
+    CliError::new(ErrorCode::OperationCancelled, "Operation cancelled.", ())
 }
 
 /// Esc and Ctrl-C come back from cliclack as `Interrupted`.
@@ -53,16 +49,12 @@ fn cancelled_or<T>(result: io::Result<T>) -> Result<Option<T>, CliError> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(None),
-        Err(error) => Err(prompt_failed(error)),
+        Err(error) => Err(CliError::new(
+            ErrorCode::UnexpectedError,
+            format!("Interactive prompt failed: {error}"),
+            "Pass --non-interactive with the needed flags.",
+        )),
     }
-}
-
-fn prompt_failed(error: io::Error) -> CliError {
-    CliError::new(
-        ErrorCode::UnexpectedError,
-        format!("Interactive prompt failed: {error}"),
-        vec!["Pass --non-interactive with the needed flags.".to_string()],
-    )
 }
 
 pub fn select(

@@ -1,7 +1,4 @@
-//! `--help`, `help --full` and `help --json`, laid out as 1.x laid them out
-//! (pinned by the goldens). The text comes from the clap tree (names, help
-//! strings, defaults, hidden flags); this module only arranges it, following
-//! `usage.js` of 1.x's yargs.
+//! `--help`, `help --full` and `help --json` layout matching 1.x goldens.
 
 use std::any::TypeId;
 
@@ -10,15 +7,14 @@ use serde::Serialize;
 
 use super::commands::Cli;
 use super::layout::{Col, Ui};
+use super::usage::is_boolean;
 
-/// What help text depends on besides the command tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelpContext {
     pub script_name: String,
     pub version: String,
     pub config_dir: String,
     pub cache_dir: String,
-    /// Help wraps at the terminal width, at most 80, as 1.x printed it.
     pub width: i64,
 }
 
@@ -57,13 +53,11 @@ Replay needs the Run/Replay permission (Job/Configure implies it); a Pipeline ou
 Jenkins does not report which build a replay started. The CLI looks for a replay of the source build by you that is newer than the request; two such replays started at the same moment cannot be told apart.
 The replay request is never resent. If its response is lost, the command fails with REPLAY_OUTCOME_UNKNOWN; check `history` before replaying again.";
 
-const WATCH_INTERVAL_DEFAULT_LABEL: &str = "1s rising to 5s";
-const DEFAULT_LOG_POLL_LABEL: &str = "1s";
+const DEFAULT_DESCRIPTIONS: &[(&str, &str, &str)] = &[
+    ("build", "watch", "false"),
+    ("logs", "follow", "stdout is a TTY"),
+];
 
-/// Shown in place of a default that depends on the run, as 1.x's help showed it.
-const DEFAULT_DESCRIPTIONS: &[(&str, &str, &str)] = &[("logs", "follow", "stdout is a TTY")];
-
-/// Every command `help --full` and `help --json` cover, in display order.
 pub const FULL_HELP_COMMANDS: &[&[&str]] = &[
     &[],
     &["auth"],
@@ -101,154 +95,104 @@ pub const FULL_HELP_COMMANDS: &[&[&str]] = &[
     &["help"],
 ];
 
-/// 1.x's root help epilog verbatim, with its interpolations turned into
-/// `{name}` placeholders.
 const ROOT_EPILOG_TEMPLATE: &str = include_str!("root-epilog.txt");
 
-fn root_epilog(ctx: &HelpContext) -> String {
-    ROOT_EPILOG_TEMPLATE
-        .trim_end()
-        .replace("{build_metadata}", BUILD_METADATA_HELP)
-        .replace("{watch_interval}", WATCH_INTERVAL_DEFAULT_LABEL)
-        .replace("{log_poll}", DEFAULT_LOG_POLL_LABEL)
-        .replace("{config_dir}", &ctx.config_dir)
-        .replace("{cache_dir}", &ctx.cache_dir)
-}
-
-/// One option or positional as help lists it.
 struct HelpEntry {
     switches: String,
     indent: i64,
     describe: String,
-    extra: String,
-}
-
-fn is_visible_option(arg: &Arg) -> bool {
-    !arg.is_hide_set() && !arg.is_positional()
+    extra: Option<String>,
 }
 
 fn value_type(arg: &Arg) -> &'static str {
-    match arg.get_action() {
-        ArgAction::SetTrue | ArgAction::SetFalse => "boolean",
-        ArgAction::Append => "array",
-        _ if arg.get_value_parser().type_id() == TypeId::of::<f64>() => "number",
-        _ => "string",
+    if is_boolean(arg) {
+        "boolean"
+    } else if matches!(arg.get_action(), ArgAction::Append) {
+        "array"
+    } else if arg.get_value_parser().type_id() == TypeId::of::<f64>() {
+        "number"
+    } else {
+        "string"
     }
 }
 
-fn default_text(command: &str, arg: &Arg) -> Option<String> {
-    let id = arg.get_id().as_str();
+fn default_text(cmd: &str, arg: &Arg) -> Option<String> {
     if let Some((_, _, label)) = DEFAULT_DESCRIPTIONS
         .iter()
-        .find(|(cmd, arg_id, _)| *cmd == command && *arg_id == id)
+        .find(|(c, id, _)| *c == cmd && *id == arg.get_id().as_str())
     {
         return Some((*label).to_string());
     }
-    let value = arg
-        .get_default_values()
-        .first()?
-        .to_string_lossy()
-        .to_string();
+    let val = arg.get_default_values().first()?.to_string_lossy();
     Some(if value_type(arg) == "string" {
-        format!("\"{value}\"")
+        format!("\"{val}\"")
     } else {
-        value
+        val.into_owned()
     })
 }
 
-fn describe(arg: &Arg, ctx: &HelpContext) -> String {
-    if arg.get_id() == "version" {
-        return format!("Show version ({})", ctx.version);
-    }
-    arg.get_help()
-        .map(|help| help.to_string())
-        .unwrap_or_default()
-}
-
-/// `-v, --version`, `--token, --api-token`: short switches first, then long.
-fn switches(arg: &Arg) -> String {
+fn option_entry(cmd: &str, arg: &Arg, ctx: &HelpContext) -> HelpEntry {
     let mut parts = Vec::new();
-    if let Some(short) = arg.get_short() {
-        parts.push(format!("-{short}"));
+    if let Some(s) = arg.get_short() {
+        parts.push(format!("-{s}"));
     }
-    if let Some(long) = arg.get_long() {
-        parts.push(format!("--{long}"));
+    if let Some(l) = arg.get_long() {
+        parts.push(format!("--{l}"));
     }
     for alias in arg.get_visible_aliases().unwrap_or_default() {
         parts.push(format!("--{alias}"));
     }
-    parts.join(", ")
-}
-
-fn option_entry(command: &str, arg: &Arg, ctx: &HelpContext) -> HelpEntry {
-    let mut extras = vec![format!("[{}]", value_type(arg))];
-    if let Some(default) = default_text(command, arg) {
-        extras.push(format!("[default: {default}]"));
+    let switches = parts.join(", ");
+    let mut extra = format!("[{}]", value_type(arg));
+    if let Some(d) = default_text(cmd, arg) {
+        extra.push_str(&format!(" [default: {d}]"));
     }
-    let switches = switches(arg);
+    let describe = if arg.get_id() == "version" {
+        format!("Show version ({})", ctx.version)
+    } else {
+        arg.get_help().map(ToString::to_string).unwrap_or_default()
+    };
     HelpEntry {
-        // Long-only switches line up after `-v, `, as in 1.x's help.
         indent: if switches.starts_with("--") { 4 } else { 0 },
         switches,
-        describe: describe(arg, ctx),
-        extra: extras.join(" "),
+        describe,
+        extra: Some(extra),
     }
 }
 
 fn positional_name(arg: &Arg) -> String {
     arg.get_value_names()
-        .and_then(|names| names.first().map(|name| name.to_string()))
+        .and_then(|n| n.first().map(ToString::to_string))
         .unwrap_or_else(|| arg.get_id().to_string())
 }
 
-fn positional_usage(arg: &Arg) -> String {
-    if arg.is_required_set() {
-        format!("<{}>", positional_name(arg))
-    } else {
-        format!("[{}]", positional_name(arg))
-    }
-}
-
-fn positional_entry(arg: &Arg) -> HelpEntry {
-    let mut extra = "[string]".to_string();
-    if arg.is_required_set() {
-        extra.push_str(" [required]");
-    }
-    HelpEntry {
-        switches: positional_name(arg),
-        indent: 0,
-        describe: arg
-            .get_help()
-            .map(|help| help.to_string())
-            .unwrap_or_default(),
-        extra,
-    }
-}
-
-/// `name [positional]...`, as a command is listed and as its usage line reads.
-fn command_signature(command: &clap::Command) -> String {
-    let mut parts = vec![command.get_name().to_string()];
-    parts.extend(command.get_positionals().map(positional_usage));
+fn command_signature(cmd: &clap::Command) -> String {
+    let mut parts = vec![cmd.get_name().to_string()];
+    parts.extend(cmd.get_positionals().map(|a| {
+        let name = positional_name(a);
+        if a.is_required_set() {
+            format!("<{name}>")
+        } else {
+            format!("[{name}]")
+        }
+    }));
     parts.join(" ")
 }
 
-/// Finds the subcommand at `path`, or `None` when a segment is unknown.
 fn find_command<'a>(root: &'a clap::Command, path: &[&str]) -> Option<&'a clap::Command> {
-    let mut current = root;
-    for name in path {
-        current = current.find_subcommand(name)?;
-    }
-    Some(current)
+    path.iter()
+        .try_fold(root, |cmd, name| cmd.find_subcommand(name))
 }
 
-/// The help text for `jenkins-cli <path> --help`. `help --help` and an empty
-/// path print the root help, as in 1.x.
 pub fn render_help(path: &[&str], ctx: &HelpContext) -> String {
-    let root = Cli::command();
+    render_help_with(&Cli::command(), path, ctx)
+}
+
+fn render_help_with(root: &clap::Command, path: &[&str], ctx: &HelpContext) -> String {
     let path: &[&str] = if path == ["help"] { &[] } else { path };
-    let command = find_command(&root, path).unwrap_or(&root);
+    let cmd = find_command(root, path).unwrap_or(root);
     let is_root = path.is_empty();
-    let leaf_name = path.join(" ");
+    let leaf = path.join(" ");
     let mut ui = Ui::new(ctx.width);
 
     if is_root {
@@ -258,46 +202,60 @@ pub fn render_help(path: &[&str], ctx: &HelpContext) -> String {
         ))]);
     } else {
         let parents = path[..path.len() - 1].join(" ");
-        let usage = [
-            ctx.script_name.as_str(),
-            parents.as_str(),
-            &command_signature(command),
-        ]
-        .iter()
-        .filter(|part| !part.is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ");
+        let sig = command_signature(cmd);
+        let usage = [ctx.script_name.as_str(), parents.as_str(), sig.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         ui.div(vec![Col::new(&usage)]);
-        let about = command
-            .get_about()
-            .map(|about| about.to_string())
-            .unwrap_or_default();
+        let about = cmd.get_about().map(ToString::to_string).unwrap_or_default();
         ui.div(vec![Col::new(&about).padding([1, 0, 0, 0])]);
     }
     ui.blank();
 
-    render_commands(&mut ui, command, path, ctx);
+    render_commands(&mut ui, cmd, path, ctx);
 
-    let positionals: Vec<HelpEntry> = command
+    let positionals: Vec<HelpEntry> = cmd
         .get_positionals()
-        .filter(|arg| !arg.is_hide_set())
-        .map(positional_entry)
+        .filter(|a| !a.is_hide_set())
+        .map(|a| HelpEntry {
+            switches: positional_name(a),
+            indent: 0,
+            describe: a.get_help().map(ToString::to_string).unwrap_or_default(),
+            extra: Some(
+                if a.is_required_set() {
+                    "[string] [required]"
+                } else {
+                    "[string]"
+                }
+                .into(),
+            ),
+        })
         .collect();
     if !positionals.is_empty() {
-        render_group(&mut ui, "Positionals:", &positionals, ctx.width);
+        render_group(&mut ui, "Positionals:", &positionals, ctx.width, None);
     }
     render_group(
         &mut ui,
         "Options:",
-        &option_entries(&root, command, is_root, &leaf_name, ctx),
+        &option_entries(root, cmd, is_root, &leaf, ctx),
         ctx.width,
+        None,
     );
 
     let epilog = if is_root {
-        Some(root_epilog(ctx))
+        Some(
+            ROOT_EPILOG_TEMPLATE
+                .trim_end()
+                .replace("{build_metadata}", BUILD_METADATA_HELP)
+                .replace("{watch_interval}", "1s rising to 5s")
+                .replace("{log_poll}", "1s")
+                .replace("{config_dir}", &ctx.config_dir)
+                .replace("{cache_dir}", &ctx.cache_dir),
+        )
     } else {
-        command.get_after_help().map(|text| text.to_string())
+        cmd.get_after_help().map(ToString::to_string)
     };
     if let Some(epilog) = epilog {
         ui.div_text(&format!("{}\n", epilog.replace("$0", &ctx.script_name)));
@@ -305,124 +263,103 @@ pub fn render_help(path: &[&str], ctx: &HelpContext) -> String {
     ui.render().trim_end().to_string()
 }
 
-/// Globals first (a command's own definition of a global replaces its text
-/// in place), then `--version` and `--help`, then the command's own options.
 fn option_entries(
     root: &clap::Command,
-    command: &clap::Command,
+    cmd: &clap::Command,
     is_root: bool,
     leaf: &str,
     ctx: &HelpContext,
 ) -> Vec<HelpEntry> {
-    // The root runs `list`, so its help shows `list`'s text for a redefined global.
+    let visible = |a: &&Arg| !a.is_hide_set() && !a.is_positional();
     let redefining = if is_root {
         root.find_subcommand("list").unwrap_or(root)
     } else {
-        command
+        cmd
     };
-    let local = |id: &str| -> Option<&Arg> {
-        redefining
-            .get_arguments()
-            .find(|arg| arg.get_id() == id && !arg.is_global_set())
-    };
-    let globals: Vec<&Arg> = root
-        .get_arguments()
-        .filter(|arg| arg.is_global_set())
-        .collect();
+    let globals: Vec<&Arg> = root.get_arguments().filter(|a| a.is_global_set()).collect();
     let mut entries: Vec<HelpEntry> = globals
         .iter()
-        .filter(|arg| is_visible_option(arg))
-        .map(|global| option_entry(leaf, local(global.get_id().as_str()).unwrap_or(global), ctx))
+        .filter(|a| visible(a))
+        .map(|g| {
+            let local = redefining
+                .get_arguments()
+                .find(|a| a.get_id() == g.get_id() && !a.is_global_set());
+            option_entry(leaf, local.unwrap_or(g), ctx)
+        })
         .collect();
-    let own = if is_root { root } else { command };
+    let own = if is_root { root } else { cmd };
     entries.extend(
         own.get_arguments()
-            .filter(|arg| is_visible_option(arg) && !arg.is_global_set())
-            .filter(|arg| !globals.iter().any(|global| global.get_id() == arg.get_id()))
-            .map(|arg| option_entry(leaf, arg, ctx)),
+            .filter(|a| visible(a) && !a.is_global_set())
+            .filter(|a| !globals.iter().any(|g| g.get_id() == a.get_id()))
+            .map(|a| option_entry(leaf, a, ctx)),
     );
     entries
 }
 
-fn render_commands(ui: &mut Ui, command: &clap::Command, path: &[&str], ctx: &HelpContext) {
-    // (signature, description, is the default command)
-    let mut rows: Vec<(String, String, bool)> = Vec::new();
-    for sub in command.get_subcommands().filter(|sub| !sub.is_hide_set()) {
-        let about = sub
-            .get_about()
-            .map(|about| about.to_string())
-            .unwrap_or_default();
-        rows.push((command_signature(sub), about, false));
+fn render_commands(ui: &mut Ui, cmd: &clap::Command, path: &[&str], ctx: &HelpContext) {
+    let mut rows = Vec::new();
+    for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
+        rows.push((
+            command_signature(sub),
+            sub.get_about().map(ToString::to_string).unwrap_or_default(),
+            false,
+        ));
         if path.is_empty() && sub.get_name() == "list" {
-            // 1.x listed `$0` (no command means `list`) right after `list`.
-            rows.push((
-                "$0".to_string(),
-                "List Jenkins jobs (default)".to_string(),
-                true,
-            ));
+            rows.push(("$0".into(), "List Jenkins jobs (default)".into(), true));
         }
     }
     if rows.is_empty() {
         return;
     }
-    ui.div_text("Commands:");
     let parents = if path.is_empty() {
         String::new()
     } else {
         format!("{} ", path.join(" "))
     };
-    // 1.x measured `${$0}${parents} ${command}`; the result equals the
-    // displayed width because both forms have exactly one separator.
     let modifier = format!("{}{parents}", ctx.script_name);
-    let max_width = rows
+    let max_w = rows
         .iter()
-        .map(|(signature, _, _)| measure(&format!("{modifier} {signature}")))
+        .map(|(sig, _, _)| console::measure_text_width(&format!("{modifier} {sig}")) as i64)
         .max()
         .unwrap_or(0)
         .min(ctx.width / 2);
-    for (signature, about, is_default) in rows {
-        let shown = signature
-            .strip_prefix("$0")
-            .unwrap_or(&signature)
-            .trim_start();
-        let text = format!("{} {parents}{shown}", ctx.script_name);
-        ui.span(vec![
-            Col::new(&text).padding([0, 2, 0, 2]).width(max_width + 4),
-            Col::new(&about),
-        ]);
-        if is_default {
-            ui.div(vec![
-                Col::new("[default]").padding([0, 0, 0, 2]).align_right(),
-            ]);
-        } else {
-            ui.blank();
-        }
-    }
-    ui.blank();
+    let entries: Vec<HelpEntry> = rows
+        .into_iter()
+        .map(|(sig, describe, is_default)| {
+            let shown = sig.strip_prefix("$0").unwrap_or(&sig).trim_start();
+            HelpEntry {
+                switches: format!("{} {parents}{shown}", ctx.script_name),
+                indent: 0,
+                describe,
+                extra: is_default.then(|| "[default]".to_string()),
+            }
+        })
+        .collect();
+    render_group(ui, "Commands:", &entries, ctx.width, Some(max_w));
 }
 
-fn measure(text: &str) -> i64 {
-    console::measure_text_width(text) as i64
-}
-
-fn render_group(ui: &mut Ui, title: &str, entries: &[HelpEntry], width: i64) {
-    let max_width = entries
-        .iter()
-        .map(|entry| measure(&entry.switches) + entry.indent)
-        .max()
-        .unwrap_or(0)
-        .min(width / 2);
+fn render_group(ui: &mut Ui, title: &str, entries: &[HelpEntry], width: i64, max_w: Option<i64>) {
+    let max_w = max_w.unwrap_or_else(|| {
+        entries
+            .iter()
+            .map(|e| console::measure_text_width(&e.switches) as i64 + e.indent)
+            .max()
+            .unwrap_or(0)
+            .min(width / 2)
+    });
     ui.div_text(title);
-    for entry in entries {
+    for e in entries {
         ui.span(vec![
-            Col::new(&entry.switches)
-                .padding([0, 2, 0, 2 + entry.indent])
-                .width(max_width + 4),
-            Col::new(&entry.describe),
+            Col::new(&e.switches)
+                .padding([0, 2, 0, 2 + e.indent])
+                .width(max_w + 4),
+            Col::new(&e.describe),
         ]);
-        ui.div(vec![
-            Col::new(&entry.extra).padding([0, 0, 0, 2]).align_right(),
-        ]);
+        match &e.extra {
+            Some(extra) => ui.div(vec![Col::new(extra).padding([0, 0, 0, 2]).align_right()]),
+            None => ui.blank(),
+        }
     }
     ui.blank();
 }
@@ -436,27 +373,10 @@ pub struct HelpCatalogCommand {
     pub help: String,
 }
 
-/// The `data` of `help --json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HelpCatalog {
     pub version: String,
     pub commands: Vec<HelpCatalogCommand>,
-}
-
-pub fn help_catalog(ctx: &HelpContext) -> HelpCatalog {
-    HelpCatalog {
-        version: ctx.version.clone(),
-        commands: FULL_HELP_COMMANDS
-            .iter()
-            .map(|path| HelpCatalogCommand {
-                path: path.iter().map(|segment| segment.to_string()).collect(),
-                invocation: invocation(path, ctx),
-                json: command_path_supports_json(path),
-                jsonl: command_path_supports_jsonl(path),
-                help: render_help(path, ctx),
-            })
-            .collect(),
-    }
 }
 
 fn invocation(path: &[&str], ctx: &HelpContext) -> String {
@@ -466,8 +386,25 @@ fn invocation(path: &[&str], ctx: &HelpContext) -> String {
     parts.join(" ")
 }
 
-/// Every command's help in one document, for automation and AI agents.
+pub fn help_catalog(ctx: &HelpContext) -> HelpCatalog {
+    let root = Cli::command();
+    HelpCatalog {
+        version: ctx.version.clone(),
+        commands: FULL_HELP_COMMANDS
+            .iter()
+            .map(|path| HelpCatalogCommand {
+                path: path.iter().map(|s| (*s).to_string()).collect(),
+                invocation: invocation(path, ctx),
+                json: supports_json(&root, path),
+                jsonl: *path == ["logs"],
+                help: render_help_with(&root, path, ctx),
+            })
+            .collect(),
+    }
+}
+
 pub fn render_full_help(ctx: &HelpContext) -> String {
+    let root = Cli::command();
     let rule = "=".repeat(72);
     FULL_HELP_COMMANDS
         .iter()
@@ -475,48 +412,18 @@ pub fn render_full_help(ctx: &HelpContext) -> String {
             format!(
                 "{rule}\n{}\n{rule}\n{}",
                 invocation(path, ctx),
-                render_help(path, ctx)
+                render_help_with(&root, path, ctx)
             )
         })
         .collect::<Vec<_>>()
         .join("\n\n")
 }
 
-/// Commands whose `--json` flag emits the structured envelope (`:` joins a
-/// path).
-const JSON_COMMANDS: &[&str] = &[
-    "list",
-    "params",
-    "build",
-    "status",
-    "history",
-    "wait",
-    "tests",
-    "changes",
-    "artifacts",
-    "run",
-    "cancel",
-    "config",
-    "create",
-    "queue",
-    "nodes",
-    "rerun",
-    "replay",
-    "lint",
-    "input:list",
-    "input:approve",
-    "input:abort",
-    "auth:status",
-    "auth:list",
-    "auth:current",
-    "update",
-    "help",
-];
-
-pub fn command_path_supports_json(path: &[&str]) -> bool {
-    path.is_empty() || JSON_COMMANDS.contains(&path.join(":").as_str())
-}
-
-pub fn command_path_supports_jsonl(path: &[&str]) -> bool {
-    path == ["logs"]
+pub(crate) fn supports_json(root: &clap::Command, path: &[&str]) -> bool {
+    path.is_empty()
+        || matches!(path, ["update"] | ["help"])
+        || find_command(root, path).is_some_and(|cmd| {
+            cmd.get_arguments()
+                .any(|a| !a.is_global_set() && a.get_id() == "json")
+        })
 }

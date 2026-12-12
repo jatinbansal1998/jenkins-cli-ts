@@ -1,7 +1,6 @@
-//! The full command tree. Variant and field order is 1.x's command and option
-//! order, which the help output keeps.
+//! The full command tree. Declaration order matches 1.x help order.
 
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgAction, Args, Parser, Subcommand};
 
 use super::args::{
     BuildArg, BuildUrlArg, ChangeFilterArgs, GlobalArgs, IntervalArg, JobArgs, JsonArg,
@@ -21,7 +20,6 @@ use crate::secret::Secret;
 pub struct Cli {
     #[command(flatten)]
     pub global: GlobalArgs,
-    /// With no command the CLI runs `list`, so the root takes its options.
     #[command(flatten)]
     pub list: ListOptions,
     #[command(subcommand)]
@@ -30,199 +28,160 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum Command {
-    /// The detached worker a stale job cache starts.
     #[command(name = "refresh-job-cache", hide = true)]
     RefreshJobCache,
-    /// The detached worker that refreshes the minimum-version policy.
     #[command(name = "refresh-version-policy", hide = true)]
     RefreshVersionPolicy,
-    #[command(
-        about = "Authentication commands: login, status, list, use, current, rename, logout",
-        subcommand_required = true
-    )]
+    /// Authentication commands: login, status, list, use, current, rename, logout
+    #[command(subcommand_required = true)]
     Auth {
         #[command(subcommand)]
         command: AuthCommand,
     },
-    #[command(about = "List Jenkins jobs")]
+    /// List Jenkins jobs
     List(ListArgs),
-    #[command(about = "Show parameter definitions for a Jenkins job")]
+    /// Show parameter definitions for a Jenkins job
     Params(ParamsArgs),
-    #[command(about = "Print a job or folder's raw config.xml, or replace it with --apply")]
+    /// Print a job or folder's raw config.xml, or replace it with --apply
     Config(ConfigArgs),
-    #[command(about = "Create a Jenkins item from a config.xml file or by copying a job")]
+    /// Create a Jenkins item from a config.xml file or by copying a job
     Create(CreateArgs),
-    #[command(about = "Trigger a Jenkins build")]
+    /// Trigger a Jenkins build
     Build(BuildArgs),
-    #[command(about = "Show last build status for a job", after_help = BUILD_METADATA_HELP)]
+    /// Show last build status for a job
+    #[command(after_help = BUILD_METADATA_HELP)]
     Status(StatusArgs),
-    #[command(about = "Show paginated build history for a job", after_help = BUILD_METADATA_HELP)]
+    /// Show paginated build history for a job
+    #[command(after_help = BUILD_METADATA_HELP)]
     History(HistoryArgs),
-    #[command(about = "Wait for a Jenkins build to finish", after_help = BUILD_METADATA_HELP)]
+    /// Wait for a Jenkins build to finish
+    #[command(after_help = BUILD_METADATA_HELP)]
     Wait(WaitArgs),
-    #[command(about = "Stream Jenkins build logs")]
+    /// Stream Jenkins build logs
     Logs(LogsArgs),
-    #[command(about = "Inspect published test results for a build")]
+    /// Inspect published test results for a build
     Tests(TestsArgs),
-    #[command(about = "Show why a build ran and which commits it contains")]
+    /// Show why a build ran and which commits it contains
     Changes(ChangesArgs),
-    #[command(about = "List or download build artifacts")]
+    /// List or download build artifacts
     Artifacts(ArtifactsArgs),
-    #[command(about = "List running builds and open one in the browser")]
+    /// List running builds and open one in the browser
     Run(JsonArg),
-    #[command(about = "Cancel a queued or running build")]
+    /// Cancel a queued or running build
     Cancel(CancelArgs),
-    #[command(about = "Show the Jenkins build queue")]
+    /// Show the Jenkins build queue
     Queue(QueueArgs),
-    #[command(about = "Show Jenkins agents and executor usage")]
+    /// Show Jenkins agents and executor usage
     Nodes(NodesArgs),
-    #[command(about = "Rerun the last failed build for a job")]
+    /// Rerun the last failed build for a job
     Rerun(BuildTargetArgs),
-    #[command(about = "Run a Pipeline build again with an edited Jenkinsfile", after_help = REPLAY_HELP)]
+    /// Run a Pipeline build again with an edited Jenkinsfile
+    #[command(after_help = REPLAY_HELP)]
     Replay(ReplayArgs),
-    #[command(about = "Check a Declarative Jenkinsfile with Jenkins before you push it")]
+    /// Check a Declarative Jenkinsfile with Jenkins before you push it
     Lint(LintArgs),
-    #[command(
-        about = "Pending Pipeline input actions: list, approve, abort",
-        subcommand_required = true
-    )]
+    /// Pending Pipeline input actions: list, approve, abort
+    #[command(subcommand_required = true)]
     Input {
         #[command(subcommand)]
         command: InputCommand,
     },
-    #[command(about = "Update the jenkins-cli binary")]
+    /// Update the jenkins-cli binary
     Update(UpdateArgs),
-    #[command(
-        about = "Show help (--full prints every command's options; --json prints the catalog)"
-    )]
+    /// Show help (--full prints every command's options; --json prints the catalog)
     Help(HelpArgs),
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum AuthCommand {
-    #[command(about = "Save Jenkins credentials")]
+    /// Save Jenkins credentials
     Login(LoginArgs),
-    #[command(about = "Validate credentials against Jenkins")]
+    /// Validate credentials against Jenkins
     Status(JsonArg),
-    #[command(about = "List stored credential profiles")]
+    /// List stored credential profiles
     List(JsonArg),
-    #[command(about = "Set the default credential profile")]
+    /// Set the default credential profile
     Use(UseArgs),
-    #[command(about = "Show which credentials would be used")]
+    /// Show which credentials would be used
     Current(JsonArg),
-    #[command(about = "Rename a stored credential profile")]
+    /// Rename a stored credential profile
     Rename(RenameArgs),
-    #[command(about = "Remove local credentials (one or --all)")]
+    /// Remove local credentials (one or --all)
     Logout(LogoutArgs),
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum InputCommand {
-    #[command(about = "List pending input actions for one build")]
+    /// List pending input actions for one build
     List(BuildTargetArgs),
-    #[command(about = "Approve a parameterless pending input action")]
+    /// Approve a parameterless pending input action
     Approve(InputMutationArgs),
-    #[command(about = "Abort a pending input action")]
+    /// Abort a pending input action
     Abort(InputMutationArgs),
 }
 
 #[derive(Args, Debug, Clone, PartialEq)]
 pub struct LoginArgs {
-    #[arg(long, help = "Jenkins base URL")]
+    /// Jenkins base URL
+    #[arg(long)]
     pub url: Option<String>,
-    #[arg(long, help = "Jenkins username")]
+    /// Jenkins username
+    #[arg(long)]
     pub user: Option<String>,
-    #[arg(
-        long,
-        visible_alias = "api-token",
-        alias = "apiToken",
-        help = "Jenkins API token"
-    )]
+    /// Jenkins API token
+    #[arg(long, visible_alias = "api-token")]
     pub token: Option<Secret>,
-    #[arg(
-        long,
-        alias = "branchParam",
-        help = "Branch parameter name (default from env/config)"
-    )]
+    /// Branch parameter name (default from env/config)
+    #[arg(long)]
     pub branch_param: Option<String>,
-    #[arg(long, help = "Profile name to create or update")]
+    /// Profile name to create or update
+    #[arg(long)]
     pub profile: Option<String>,
-    #[arg(
-        long,
-        default_value_t = true,
-        overrides_with = "no_keychain",
-        help = "Store the token in the OS keychain when available (use --no-keychain to force plaintext)"
-    )]
+    /// Store the token in the OS keychain when available (use --no-keychain to force plaintext)
+    #[arg(long, action = ArgAction::Set, default_value_t = true)]
     pub keychain: bool,
-    #[arg(long, hide = true, overrides_with = "keychain")]
-    pub no_keychain: bool,
-    #[arg(
-        long,
-        overrides_with = "no_protected",
-        help = "Make the profile read-only: builds, cancels, and reruns then need --confirm-protected (use --no-protected to clear)"
-    )]
-    pub protected: bool,
-    #[arg(long, hide = true, overrides_with = "protected")]
-    pub no_protected: bool,
+    /// Make the profile read-only: builds, cancels, and reruns then need --confirm-protected (use --no-protected to clear)
+    #[arg(long)]
+    pub protected: Option<bool>,
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct UseArgs {
-    #[arg(value_name = "name", help = "Profile name")]
+    /// Profile name
+    #[arg(value_name = "name")]
     pub name: String,
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct RenameArgs {
-    #[arg(value_name = "old", help = "Current profile name")]
+    /// Current profile name
+    #[arg(value_name = "old")]
     pub old: String,
-    #[arg(value_name = "new", help = "New profile name")]
+    /// New profile name
+    #[arg(value_name = "new")]
     pub new: String,
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct LogoutArgs {
-    #[arg(
-        long,
-        default_value_t = false,
-        overrides_with = "no_all",
-        help = "Delete every stored profile"
-    )]
+    /// Delete every stored profile
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub all: bool,
-    #[arg(long, hide = true, overrides_with = "all")]
-    pub no_all: bool,
 }
 
-/// The `list` options without `--json`, which the root already has as a global.
 #[derive(Args, Debug, Clone, PartialEq)]
 pub struct ListOptions {
-    #[arg(long, help = "Search jobs by name or description")]
+    /// Search jobs by name or description
+    #[arg(long)]
     pub search: Option<String>,
-    #[arg(
-        long,
-        default_value_t = false,
-        overrides_with = "no_refresh",
-        help = "Refresh the job cache from Jenkins"
-    )]
+    /// Refresh the job cache from Jenkins
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub refresh: bool,
-    #[arg(long, hide = true, overrides_with = "refresh")]
-    pub no_refresh: bool,
-    #[arg(
-        long,
-        alias = "activeOnly",
-        default_value_t = false,
-        overrides_with = "no_active_only",
-        help = "Show built jobs not marked disabled by Jenkins"
-    )]
+    /// Show built jobs not marked disabled by Jenkins
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub active_only: bool,
-    #[arg(
-        long,
-        hide = true,
-        alias = "no-activeOnly",
-        overrides_with = "active_only"
-    )]
-    pub no_active_only: bool,
-    #[arg(long, value_parser = yargs_number, help = "Print or return at most N jobs after filtering")]
+    /// Print or return at most N jobs after filtering
+    #[arg(long, value_parser = yargs_number)]
     pub limit: Option<f64>,
 }
 
@@ -246,7 +205,8 @@ pub struct ParamsArgs {
 pub struct ConfigArgs {
     #[command(flatten)]
     pub job: JobArgs,
-    #[arg(long, help = "Path to a config.xml to replace the item's config with")]
+    /// Path to a config.xml to replace the item's config with
+    #[arg(long)]
     pub apply: Option<String>,
     #[command(flatten)]
     pub json: JsonArg,
@@ -254,24 +214,17 @@ pub struct ConfigArgs {
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct CreateArgs {
-    #[arg(value_name = "name", help = "Name for the new item")]
+    /// Name for the new item
+    #[arg(value_name = "name")]
     pub name: String,
-    #[arg(
-        long,
-        help = "Path to a config.xml file for the new item (- for stdin)"
-    )]
+    /// Path to a config.xml file for the new item (- for stdin)
+    #[arg(long)]
     pub config: Option<String>,
-    #[arg(
-        long,
-        alias = "copyFrom",
-        help = "Job name or URL to copy the new item from"
-    )]
+    /// Job name or URL to copy the new item from
+    #[arg(long)]
     pub copy_from: Option<String>,
-    #[arg(
-        long,
-        alias = "folderUrl",
-        help = "Folder URL to create the item in (default: root)"
-    )]
+    /// Folder URL to create the item in (default: root)
+    #[arg(long)]
     pub folder_url: Option<String>,
     #[command(flatten)]
     pub json: JsonArg,
@@ -281,45 +234,23 @@ pub struct CreateArgs {
 pub struct BuildArgs {
     #[command(flatten)]
     pub job: JobArgs,
-    #[arg(long, help = "Branch name to build")]
+    /// Branch name to build
+    #[arg(long)]
     pub branch: Option<String>,
-    /// The default is shown in help; whether the flag was passed is read from
-    /// the raw arguments.
-    #[arg(
-        long,
-        alias = "branchParam",
-        default_value = "BRANCH",
-        help = "Parameter name for the branch"
-    )]
+    /// Parameter name for the branch
+    #[arg(long, default_value = "BRANCH")]
     pub branch_param: String,
-    #[arg(long, num_args = 1.., action = clap::ArgAction::Append, help = "Custom build parameter in KEY=VALUE format (repeatable)")]
+    /// Custom build parameter in KEY=VALUE format (repeatable)
+    #[arg(long, num_args = 1.., action = ArgAction::Append)]
     pub param: Vec<String>,
-    #[arg(
-        long,
-        alias = "withoutParams",
-        default_value_t = false,
-        overrides_with = "no_without_params",
-        help = "Trigger build without parameters (non-interactive only; ignored when prompts are shown)"
-    )]
+    /// Trigger build without parameters (non-interactive only; ignored when prompts are shown)
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub without_params: bool,
-    #[arg(
-        long,
-        hide = true,
-        alias = "no-withoutParams",
-        overrides_with = "without_params"
-    )]
-    pub no_without_params: bool,
-    #[arg(long, hide = true, alias = "defaultBranch", default_value_t = false)]
+    #[arg(long, hide = true, action = ArgAction::Set, default_value_t = false)]
     pub default_branch: bool,
-    #[arg(
-        long,
-        default_value_t = false,
-        overrides_with = "no_watch",
-        help = "Watch build status until completion"
-    )]
-    pub watch: bool,
-    #[arg(long, hide = true, overrides_with = "watch")]
-    pub no_watch: bool,
+    /// Watch build status until completion
+    #[arg(long)]
+    pub watch: Option<bool>,
     #[command(flatten)]
     pub interval: IntervalArg,
     #[command(flatten)]
@@ -334,15 +265,9 @@ pub struct StatusArgs {
     pub build: BuildArg,
     #[command(flatten)]
     pub build_url: BuildUrlArg,
-    #[arg(
-        long,
-        default_value_t = false,
-        overrides_with = "no_watch",
-        help = "Watch selected build status until completion"
-    )]
+    /// Watch selected build status until completion
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub watch: bool,
-    #[arg(long, hide = true, overrides_with = "watch")]
-    pub no_watch: bool,
     #[command(flatten)]
     pub interval: IntervalArg,
     #[command(flatten)]
@@ -353,31 +278,20 @@ pub struct StatusArgs {
 pub struct HistoryArgs {
     #[command(flatten)]
     pub job: JobArgs,
-    #[arg(long, value_parser = yargs_number, default_value = "0", help = "Skip the first N builds before showing a page")]
+    /// Skip the first N builds before showing a page
+    #[arg(long, value_parser = yargs_number, default_value = "0")]
     pub offset: f64,
-    #[arg(long, value_parser = yargs_number, default_value = "5", help = "Show N builds per page (one document with --json)")]
+    /// Show N builds per page (one document with --json)
+    #[arg(long, value_parser = yargs_number, default_value = "5")]
     pub limit: f64,
     #[command(flatten)]
     pub json: JsonArg,
-    /// Registered positively, so `--no-changes` is the user-facing spelling.
-    #[arg(
-        long,
-        default_value_t = true,
-        overrides_with = "no_changes",
-        help = "With --json, list each build's commits, up to 20 (--no-changes to skip)"
-    )]
+    /// With --json, list each build's commits, up to 20 (--no-changes to skip)
+    #[arg(long, action = ArgAction::Set, default_value_t = true)]
     pub changes: bool,
-    #[arg(long, hide = true, overrides_with = "changes")]
-    pub no_changes: bool,
-    #[arg(
-        long,
-        default_value_t = true,
-        overrides_with = "no_stages",
-        help = "Fetch Pipeline stages and the failed step, one request per build (--no-stages to skip)"
-    )]
+    /// Fetch Pipeline stages and the failed step, one request per build (--no-stages to skip)
+    #[arg(long, action = ArgAction::Set, default_value_t = true)]
     pub stages: bool,
-    #[arg(long, hide = true, overrides_with = "stages")]
-    pub no_stages: bool,
     #[command(flatten)]
     pub filter: ChangeFilterArgs,
 }
@@ -394,12 +308,8 @@ pub struct WaitArgs {
     pub queue_url: QueueUrlArg,
     #[command(flatten)]
     pub interval: IntervalArg,
-    /// The overall wait deadline. The request timeout then comes only from
-    /// JENKINS_TIMEOUT_MS or the profile.
-    #[arg(
-        long,
-        help = "Overall wait deadline (e.g. 30m, 2h); the request timeout comes from JENKINS_TIMEOUT_MS or the profile"
-    )]
+    /// Overall wait deadline (e.g. 30m, 2h); the request timeout comes from JENKINS_TIMEOUT_MS or the profile
+    #[arg(long)]
     pub timeout: Option<String>,
     #[command(flatten)]
     pub json: JsonArg,
@@ -415,68 +325,41 @@ pub struct LogsArgs {
     pub build_url: BuildUrlArg,
     #[command(flatten)]
     pub queue_url: QueueUrlArg,
-    #[arg(
-        long,
-        default_value_t = false,
-        overrides_with = "no_jsonl",
-        help = "Stream one compact JSON event per line (implies non-interactive)"
-    )]
+    /// Stream one compact JSON event per line (implies non-interactive)
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub jsonl: bool,
-    #[arg(long, hide = true, overrides_with = "jsonl")]
-    pub no_jsonl: bool,
-    /// Defaults to whether stdout is a terminal, decided by the command.
-    #[arg(
-        long,
-        overrides_with = "no_follow",
-        help = "Keep streaming logs until build completes"
-    )]
-    pub follow: bool,
-    #[arg(long, hide = true, overrides_with = "follow")]
-    pub no_follow: bool,
-    #[arg(long, help = "Polling interval when following (e.g. 1s)")]
+    /// Keep streaming logs until build completes
+    #[arg(long)]
+    pub follow: Option<bool>,
+    /// Polling interval when following (e.g. 1s)
+    #[arg(long)]
     pub poll: Option<String>,
-    #[arg(long, value_parser = yargs_number, help = "Show only the last N existing lines")]
+    /// Show only the last N existing lines
+    #[arg(long, value_parser = yargs_number)]
     pub tail: Option<f64>,
-    #[arg(long, help = "Show logs after a duration or ISO-8601 timestamp")]
+    /// Show logs after a duration or ISO-8601 timestamp
+    #[arg(long)]
     pub since: Option<String>,
-    #[arg(long, conflicts_with_all = ["stage_id", "failed"], help = "Show logs for a uniquely named Pipeline stage")]
+    /// Show logs for a uniquely named Pipeline stage
+    #[arg(long, conflicts_with_all = ["stage_id", "failed"])]
     pub stage: Option<String>,
-    #[arg(
-        long,
-        alias = "stageId",
-        conflicts_with = "failed",
-        help = "Show logs for a Pipeline stage or node id"
-    )]
+    /// Show logs for a Pipeline stage or node id
+    #[arg(long, conflicts_with = "failed")]
     pub stage_id: Option<String>,
-    #[arg(
-        long,
-        overrides_with = "no_failed",
-        help = "Show the failed Pipeline stage and relevant error log"
-    )]
-    pub failed: bool,
-    #[arg(long, hide = true, overrides_with = "failed")]
-    pub no_failed: bool,
-    #[arg(
-        long,
-        overrides_with = "no_plain",
-        help = "Strip ANSI, Jenkins metadata, and Pipeline framing"
-    )]
-    pub plain: bool,
-    #[arg(long, hide = true, overrides_with = "plain")]
-    pub no_plain: bool,
-    /// Registered positively, so `--no-timestamps` is the user-facing spelling.
-    #[arg(
-        long,
-        default_value_t = true,
-        overrides_with = "no_timestamps",
-        help = "Keep leading bracketed timestamps (--no-timestamps to strip)"
-    )]
+    /// Show the failed Pipeline stage and relevant error log
+    #[arg(long)]
+    pub failed: Option<bool>,
+    /// Strip ANSI, Jenkins metadata, and Pipeline framing
+    #[arg(long)]
+    pub plain: Option<bool>,
+    /// Keep leading bracketed timestamps (--no-timestamps to strip)
+    #[arg(long, action = ArgAction::Set, default_value_t = true)]
     pub timestamps: bool,
-    #[arg(long, hide = true, overrides_with = "timestamps")]
-    pub no_timestamps: bool,
-    #[arg(long, help = "Show lines matching a JavaScript regular expression")]
+    /// Show lines matching a JavaScript regular expression
+    #[arg(long)]
     pub grep: Option<String>,
-    #[arg(long, value_parser = yargs_number, help = "Show N lines around each --grep match")]
+    /// Show N lines around each --grep match
+    #[arg(long, value_parser = yargs_number)]
     pub context: Option<f64>,
 }
 
@@ -490,15 +373,9 @@ pub struct TestsArgs {
     pub build_url: BuildUrlArg,
     #[command(flatten)]
     pub json: JsonArg,
-    #[arg(
-        long,
-        default_value_t = false,
-        overrides_with = "no_failed",
-        help = "Show failing test cases, messages, and stack traces"
-    )]
+    /// Show failing test cases, messages, and stack traces
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub failed: bool,
-    #[arg(long, hide = true, overrides_with = "failed")]
-    pub no_failed: bool,
 }
 
 #[derive(Args, Debug, Clone, PartialEq)]
@@ -511,17 +388,12 @@ pub struct ChangesArgs {
     pub build_url: BuildUrlArg,
     #[command(flatten)]
     pub json: JsonArg,
-    #[arg(long, value_parser = yargs_number, default_value = "20", help = "Show at most N changes")]
+    /// Show at most N changes
+    #[arg(long, value_parser = yargs_number, default_value = "20")]
     pub limit: f64,
-    #[arg(
-        long,
-        default_value_t = false,
-        overrides_with = "no_paths",
-        help = "Include each change's affected file paths"
-    )]
+    /// Include each change's affected file paths
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub paths: bool,
-    #[arg(long, hide = true, overrides_with = "paths")]
-    pub no_paths: bool,
     #[command(flatten)]
     pub filter: ChangeFilterArgs,
 }
@@ -536,28 +408,18 @@ pub struct ArtifactsArgs {
     pub build_url: BuildUrlArg,
     #[command(flatten)]
     pub json: JsonArg,
-    #[arg(
-        long,
-        default_value_t = false,
-        overrides_with = "no_download",
-        help = "Download artifacts instead of only listing them"
-    )]
+    /// Download artifacts instead of only listing them
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub download: bool,
-    #[arg(long, hide = true, overrides_with = "download")]
-    pub no_download: bool,
-    #[arg(long, help = "Destination directory for downloads (default: cwd)")]
+    /// Destination directory for downloads (default: cwd)
+    #[arg(long)]
     pub dest: Option<String>,
-    #[arg(long, num_args = 1.., action = clap::ArgAction::Append, help = "Restrict downloads to a relativePath (repeatable). Implies --download")]
+    /// Restrict downloads to a relativePath (repeatable). Implies --download
+    #[arg(long, num_args = 1.., action = ArgAction::Append)]
     pub artifact: Vec<String>,
-    #[arg(
-        long,
-        default_value_t = false,
-        overrides_with = "no_force",
-        help = "Overwrite existing files when downloading"
-    )]
+    /// Overwrite existing files when downloading
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub force: bool,
-    #[arg(long, hide = true, overrides_with = "force")]
-    pub no_force: bool,
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
@@ -576,7 +438,8 @@ pub struct CancelArgs {
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct QueueArgs {
-    #[arg(long, help = "Filter queued items to a job name")]
+    /// Filter queued items to a job name
+    #[arg(long)]
     pub job: Option<String>,
     #[command(flatten)]
     pub json: JsonArg,
@@ -584,26 +447,13 @@ pub struct QueueArgs {
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct NodesArgs {
-    #[arg(
-        long,
-        alias = "offlineOnly",
-        default_value_t = false,
-        overrides_with = "no_offline_only",
-        help = "Show only offline nodes"
-    )]
+    /// Show only offline nodes
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub offline_only: bool,
-    #[arg(
-        long,
-        hide = true,
-        alias = "no-offlineOnly",
-        overrides_with = "offline_only"
-    )]
-    pub no_offline_only: bool,
     #[command(flatten)]
     pub json: JsonArg,
 }
 
-/// A job plus an exact build: `rerun` and `input list`.
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct BuildTargetArgs {
     #[command(flatten)]
@@ -620,49 +470,27 @@ pub struct BuildTargetArgs {
 pub struct ReplayArgs {
     #[command(flatten)]
     pub target: BuildTargetArgs,
-    #[arg(long, help = "Edited main script to run (a file path, or - for stdin)")]
+    /// Edited main script to run (a file path, or - for stdin)
+    #[arg(long)]
     pub script: Option<String>,
-    #[arg(long, num_args = 1.., action = clap::ArgAction::Append, help = "Replace a script the build loaded with `load`, as NAME=file (repeatable)")]
+    /// Replace a script the build loaded with `load`, as NAME=file (repeatable)
+    #[arg(long, num_args = 1.., action = ArgAction::Append)]
     pub loaded: Vec<String>,
-    #[arg(
-        long,
-        alias = "printScript",
-        default_value_t = false,
-        overrides_with = "no_print_script",
-        help = "Print the build's main script to stdout and exit"
-    )]
+    /// Print the build's main script to stdout and exit
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub print_script: bool,
-    #[arg(
-        long,
-        hide = true,
-        alias = "no-printScript",
-        overrides_with = "print_script"
-    )]
-    pub no_print_script: bool,
-    #[arg(
-        long,
-        alias = "printLoaded",
-        help = "Print one loaded script, such as Script1, to stdout and exit"
-    )]
+    /// Print one loaded script, such as Script1, to stdout and exit
+    #[arg(long)]
     pub print_loaded: Option<String>,
-    #[arg(
-        long,
-        default_value_t = false,
-        overrides_with = "no_follow",
-        help = "Stream the new build's logs and exit with its result"
-    )]
+    /// Stream the new build's logs and exit with its result
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub follow: bool,
-    #[arg(long, hide = true, overrides_with = "follow")]
-    pub no_follow: bool,
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct LintArgs {
-    #[arg(
-        value_name = "file",
-        default_value = "Jenkinsfile",
-        help = "Jenkinsfile to check (default: ./Jenkinsfile; - for stdin)"
-    )]
+    /// Jenkinsfile to check (default: ./Jenkinsfile; - for stdin)
+    #[arg(value_name = "file", default_value = "Jenkinsfile")]
     pub file: String,
     #[command(flatten)]
     pub json: JsonArg,
@@ -672,104 +500,32 @@ pub struct LintArgs {
 pub struct InputMutationArgs {
     #[command(flatten)]
     pub target: BuildTargetArgs,
-    #[arg(
-        long,
-        help = "Pending input action id (required when several are pending)"
-    )]
+    /// Pending input action id (required when several are pending)
+    #[arg(long)]
     pub id: Option<String>,
-    #[arg(
-        long,
-        default_value_t = false,
-        overrides_with = "no_yes",
-        help = "Skip the confirmation prompt; required with --non-interactive or --json"
-    )]
+    /// Skip the confirmation prompt; required with --non-interactive or --json
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub yes: bool,
-    #[arg(long, hide = true, overrides_with = "yes")]
-    pub no_yes: bool,
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct UpdateArgs {
-    #[arg(
-        value_name = "tag",
-        help = "Install a specific version tag (e.g. v0.2.4)"
-    )]
+    /// Install a specific version tag (e.g. v0.2.4)
+    #[arg(value_name = "tag")]
     pub tag: Option<String>,
-    #[arg(
-        long,
-        default_value_t = false,
-        overrides_with = "no_check",
-        help = "Check for updates without installing"
-    )]
+    /// Check for updates without installing
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub check: bool,
-    #[arg(long, hide = true, overrides_with = "check")]
-    pub no_check: bool,
-    #[arg(long, help = "Set update channel: stable or prerelease")]
+    /// Set update channel: stable or prerelease
+    #[arg(long)]
     pub channel: Option<String>,
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct HelpArgs {
-    #[arg(
-        long,
-        default_value_t = false,
-        overrides_with = "no_full",
-        help = "Print the complete option reference for every command in one output"
-    )]
+    /// Print the complete option reference for every command in one output
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub full: bool,
-    #[arg(long, hide = true, overrides_with = "full")]
-    pub no_full: bool,
-}
-
-impl Command {
-    /// The command path as 1.x named it, e.g. `["auth", "login"]`.
-    pub fn path(&self) -> Vec<&'static str> {
-        match self {
-            Command::RefreshJobCache => vec!["refresh-job-cache"],
-            Command::RefreshVersionPolicy => vec!["refresh-version-policy"],
-            Command::Auth { command } => vec![
-                "auth",
-                match command {
-                    AuthCommand::Login(_) => "login",
-                    AuthCommand::Status(_) => "status",
-                    AuthCommand::List(_) => "list",
-                    AuthCommand::Use(_) => "use",
-                    AuthCommand::Current(_) => "current",
-                    AuthCommand::Rename(_) => "rename",
-                    AuthCommand::Logout(_) => "logout",
-                },
-            ],
-            Command::List(_) => vec!["list"],
-            Command::Params(_) => vec!["params"],
-            Command::Config(_) => vec!["config"],
-            Command::Create(_) => vec!["create"],
-            Command::Build(_) => vec!["build"],
-            Command::Status(_) => vec!["status"],
-            Command::History(_) => vec!["history"],
-            Command::Wait(_) => vec!["wait"],
-            Command::Logs(_) => vec!["logs"],
-            Command::Tests(_) => vec!["tests"],
-            Command::Changes(_) => vec!["changes"],
-            Command::Artifacts(_) => vec!["artifacts"],
-            Command::Run(_) => vec!["run"],
-            Command::Cancel(_) => vec!["cancel"],
-            Command::Queue(_) => vec!["queue"],
-            Command::Nodes(_) => vec!["nodes"],
-            Command::Rerun(_) => vec!["rerun"],
-            Command::Replay(_) => vec!["replay"],
-            Command::Lint(_) => vec!["lint"],
-            Command::Input { command } => vec![
-                "input",
-                match command {
-                    InputCommand::List(_) => "list",
-                    InputCommand::Approve(_) => "approve",
-                    InputCommand::Abort(_) => "abort",
-                },
-            ],
-            Command::Update(_) => vec!["update"],
-            Command::Help(_) => vec!["help"],
-        }
-    }
 }
 
 #[cfg(test)]

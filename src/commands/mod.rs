@@ -24,12 +24,20 @@ pub mod tests;
 pub mod trigger;
 pub mod wait;
 
+use std::cell::Cell;
+
 use crate::cli::args::{GlobalArgs, JobArgs};
+use crate::cli::commands::BuildTargetArgs;
 use crate::context::Context;
-use crate::error::CliError;
+use crate::error::{CliError, ErrorCode};
+use crate::flows::{ActionEffect, MenuAction};
+use crate::jenkins::models::BuildPermalink;
 use crate::session::Session;
+use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_job_target};
 use crate::watch::started_triggered_build;
+use input::{PendingInputsTarget, run_pending_inputs_menu};
 use trigger::Triggered;
+use wait::watch_from_menu;
 
 /// The build a menu's later actions follow: what a trigger returned, then
 /// whatever a watch or the history browser moved on to.
@@ -123,6 +131,169 @@ pub fn job_query(args: &JobArgs) -> Result<Option<String>, CliError> {
         ));
     }
     Ok(positional.or(option))
+}
+
+/// Rejects passing both `--job` (or positional) and `--job-url`.
+pub fn check_job_exclusivity(job: Option<&str>, job_url: Option<&str>) -> Result<(), CliError> {
+    if job.is_some_and(|s| !s.is_empty()) && job_url.is_some_and(|s| !s.is_empty()) {
+        return Err(CliError::usage(
+            "Provide either --job or --job-url, not both.",
+            vec!["Remove one of the flags and try again.".to_string()],
+        ));
+    }
+    Ok(())
+}
+
+/// Builds a [`SelectorArgs`] from the common job/build/build-url fields.
+pub fn build_selector(
+    job: &JobArgs,
+    build: Option<&str>,
+    build_url: Option<&str>,
+    queue_url: Option<&str>,
+) -> Result<SelectorArgs, CliError> {
+    Ok(SelectorArgs {
+        job: job_query(job)?,
+        job_url: job.job_url.clone(),
+        build: parse_build_selection(build)?,
+        build_url: build_url.map(str::to_string),
+        queue_url: queue_url.map(str::to_string),
+        ..SelectorArgs::default()
+    })
+}
+
+pub fn build_target_selector(args: &BuildTargetArgs) -> Result<SelectorArgs, CliError> {
+    build_selector(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        None,
+    )
+}
+
+/// Resolves a `ResolvedTarget` to a completed build URL, label and optional number.
+pub async fn resolve_completed_build(
+    session: &Session,
+    target: ResolvedTarget,
+    usage_msg: &str,
+) -> Result<(String, String, Option<i64>), CliError> {
+    match target {
+        ResolvedTarget::Build {
+            build_url,
+            job_label,
+            build_number,
+            ..
+        } => Ok((
+            build_url,
+            format!("{job_label} #{build_number}"),
+            Some(build_number as i64).filter(|n| *n > 0),
+        )),
+        ResolvedTarget::Job(target) => {
+            match session
+                .client
+                .get_permalink_build(&target.job_url, BuildPermalink::LastCompletedBuild)
+                .await?
+            {
+                Some(c) => Ok((
+                    c.build_url,
+                    format!("{} #{}", target.job_label, c.build_number),
+                    Some(c.build_number),
+                )),
+                None => Err(CliError::new(
+                    ErrorCode::NoCompletedBuild,
+                    format!("No completed builds found for {}.", target.job_label),
+                    vec![
+                        "Trigger a build first, or pass --build <number> or --build-url <url>."
+                            .to_string(),
+                    ],
+                )),
+            }
+        }
+        ResolvedTarget::Queue { .. } => Err(CliError::usage(usage_msg, vec![])),
+    }
+}
+
+/// Shared menu action dispatch for the `list` and `status` job menus.
+#[allow(clippy::too_many_arguments)]
+pub async fn dispatch_job_menu_action(
+    ctx: &Context,
+    session: &Session,
+    action: MenuAction,
+    job_url: &str,
+    job_label: &str,
+    shown_build_url: Option<&str>,
+    interval: Option<&str>,
+    exit_code: &Cell<u8>,
+) -> Result<ActionEffect, CliError> {
+    let flag = [format!("--job-url={job_url}")];
+    match action {
+        MenuAction::Build => return build::run_from_menu(ctx, session, job_url, exit_code).await,
+        MenuAction::ViewParams => params::run_with(session, &command_args(&flag)).await?,
+        MenuAction::Status => {
+            let target = resolve_job_target(session, None, Some(job_url), true).await?;
+            status::show_job(ctx, session, target, false, None).await?;
+        }
+        MenuAction::History => {
+            history::run_with(ctx, session, &command_args(&flag)).await?;
+        }
+        MenuAction::Watch => {
+            let waited = watch_from_menu(ctx, session, flag[0].clone(), interval).await?;
+            if waited.cancelled {
+                return Ok(ActionEffect::WatchCancelled);
+            }
+        }
+        MenuAction::Logs => {
+            logs::run_with(ctx, session, &command_args(&flag)).await?;
+        }
+        MenuAction::PendingInputs => {
+            let opened_from = PendingInputsTarget {
+                job_url,
+                job_label: Some(job_label),
+                build_url: shown_build_url,
+                queue_url: None,
+            };
+            run_pending_inputs_menu(ctx, session, opened_from).await?;
+        }
+        MenuAction::Cancel => cancel::run_with(ctx, session, &command_args(&flag)).await?,
+        MenuAction::Rerun => rerun::run_with(session, &command_args(&flag)).await?,
+        MenuAction::RerunLast => rerun::run_rerun_last(session, job_url).await?,
+        MenuAction::Search | MenuAction::Exit | MenuAction::Done => {
+            return Ok(ActionEffect::Error);
+        }
+    }
+    Ok(ActionEffect::Ok)
+}
+
+/// Shared `Logs | PendingInputs | Cancel` dispatch on an [`ActiveBuild`].
+pub async fn dispatch_active_build_action(
+    ctx: &Context,
+    session: &Session,
+    action: MenuAction,
+    job_url: &str,
+    job_label: &str,
+    active: &mut ActiveBuild,
+) -> Result<ActionEffect, CliError> {
+    match action {
+        MenuAction::Logs => {
+            let flag = active.target_flag(session, job_url).await?;
+            logs::run_with(ctx, session, &command_args(&[flag])).await?;
+        }
+        MenuAction::PendingInputs => {
+            active.locate(session, job_url).await?;
+            let target = PendingInputsTarget {
+                job_url,
+                job_label: Some(job_label),
+                build_url: active.build_url.as_deref(),
+                queue_url: active.queue_url.as_deref(),
+            };
+            run_pending_inputs_menu(ctx, session, target).await?;
+        }
+        MenuAction::Cancel => {
+            let flag = active.target_flag(session, job_url).await?;
+            cancel::run_with(ctx, session, &command_args(&[flag])).await?;
+        }
+        _ => return Ok(ActionEffect::Error),
+    }
+    Ok(ActionEffect::Ok)
 }
 
 /// The text of a file, or of stdin when `path` is `-`.

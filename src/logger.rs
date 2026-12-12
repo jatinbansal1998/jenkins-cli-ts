@@ -2,6 +2,7 @@
 //! days. Registered secrets (the API token and its Basic credential) are
 //! masked before anything reaches disk. Nothing is uploaded.
 
+use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,20 +11,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 
-use crate::config::file::create_private_dir;
 use crate::error::{CliError, ErrorCause};
+use crate::util::{create_private_dir, lock_mutex};
 
 const LOG_RETENTION_DAYS: i64 = 7;
 const REDACTED: &str = "<redacted>";
-/// Errors in one chain, the top one included, as `logCliError` caps it.
 const MAX_CAUSE_DEPTH: usize = 8;
 
 pub struct Logger {
     dir: PathBuf,
     version: String,
-    /// Gates the API log (`--debug` / `JENKINS_DEBUG` / config `debug`).
     debug: AtomicBool,
-    /// Longest first, so an overlapping secret cannot leave a suffix exposed.
     secrets: Mutex<Vec<String>>,
 }
 
@@ -45,15 +43,11 @@ impl Logger {
         self.debug.load(Ordering::Relaxed)
     }
 
-    /// Masks `secret` in every later log write.
     pub fn register_secret(&self, secret: &str) {
         if secret.is_empty() {
             return;
         }
-        let mut secrets = self
-            .secrets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut secrets = lock_mutex(&self.secrets);
         if !secrets.iter().any(|known| known == secret) {
             secrets.push(secret.to_string());
             secrets.sort_by_key(|known| std::cmp::Reverse(known.len()));
@@ -61,22 +55,15 @@ impl Logger {
     }
 
     fn redact(&self, payload: &str) -> String {
-        let secrets = self
-            .secrets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut text = payload.to_string();
-        for secret in secrets.iter() {
-            text = text.replace(secret.as_str(), REDACTED);
-        }
-        text
+        lock_mutex(&self.secrets)
+            .iter()
+            .fold(payload.to_string(), |text, s| text.replace(s, REDACTED))
     }
 
-    /// Appends one entry to `error-YYYY-MM-DD.log`, the CliError half of
-    /// `handleCliError`. Disk failures must not mask the original error.
     pub fn log_cli_error(&self, error: &CliError, now: DateTime<Utc>) {
-        // The first two lines read as 1.x's stack trace did; the code follows.
-        let mut entry = format!(
+        let mut entry = String::new();
+        let _ = write!(
+            entry,
             "[{}] jenkins-cli {}\nCliError: {}\n    at {}\n  code: {}",
             iso(now),
             self.version,
@@ -85,49 +72,45 @@ impl Logger {
             error.code.as_str()
         );
         for hint in &error.hints {
-            entry.push_str("\n  hint: ");
-            entry.push_str(hint);
+            let _ = write!(entry, "\n  hint: {hint}");
         }
-        // The cause chain, capped so a cycle cannot grow the log.
-        let mut cause = error.cause.as_deref();
-        let mut depth = 1;
+        let (mut cause, mut depth) = (error.cause.as_deref(), 1);
         while let Some(next) = cause
             && depth < MAX_CAUSE_DEPTH
         {
             entry.push_str("\nCaused by\n");
-            match next {
+            cause = match next {
                 ErrorCause::Cli(inner) => {
-                    entry.push_str(&format!(
+                    let _ = write!(
+                        entry,
                         "CliError: {}\n    at {}",
                         inner.message, inner.location
-                    ));
-                    cause = inner.cause.as_deref();
+                    );
+                    inner.cause.as_deref()
                 }
                 ErrorCause::Detail(detail) => {
                     entry.push_str(detail);
-                    cause = None;
+                    None
                 }
-            }
+            };
             depth += 1;
         }
         entry.push_str("\n\n");
         let _ = self.append("error", &entry, now);
     }
 
-    /// One block in `api-YYYY-MM-DD.log` when debug logging is on. Request
-    /// and response bodies are never passed here.
     pub fn log_api(&self, lines: &[String], now: DateTime<Utc>) {
         if !self.is_debug() {
             return;
         }
-        let payload = lines
-            .iter()
-            .filter(|line| !line.is_empty())
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n");
+        let mut payload = String::new();
+        for line in lines.iter().filter(|l| !l.is_empty()) {
+            payload.push_str(line);
+            payload.push('\n');
+        }
         if !payload.is_empty() {
-            let _ = self.append("api", &format!("{payload}\n\n"), now);
+            payload.push('\n');
+            let _ = self.append("api", &payload, now);
         }
     }
 
@@ -136,64 +119,49 @@ impl Logger {
         let path = self
             .dir
             .join(format!("{kind}-{}.log", now.format("%Y-%m-%d")));
-        let mut file = open_private_append(&path)?;
-        file.write_all(self.redact(payload).as_bytes())
+        open_private_append(&path)?.write_all(self.redact(payload).as_bytes())
     }
 
-    /// Deletes dated logs past the retention window and the undated legacy
-    /// `api.log` (which older versions wrote unredacted). Best effort.
     pub fn prune_old_logs(&self, now: DateTime<Utc>) {
         let cutoff = now - chrono::TimeDelta::days(LOG_RETENTION_DAYS);
+        let cutoff_date = cutoff.date_naive();
         let Ok(entries) = fs::read_dir(&self.dir) else {
             return;
         };
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name == "analytics-id" {
-                let _ = fs::remove_file(entry.path());
-                continue;
-            }
-            let Some(date) = dated_log_date(&name) else {
-                continue;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let remove = if name == "analytics-id" {
+                true
+            } else if name == "api.log" {
+                entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| DateTime::<Utc>::from(t) <= cutoff)
+            } else {
+                dated_log_date(&name).is_some_and(|d| d < cutoff_date)
             };
-            // A file dated D holds entries up to the end of day D, so it only
-            // leaves retention once that whole day is past the cutoff.
-            let end_of_day = date
-                .succ_opt()
-                .and_then(|next| next.and_hms_opt(0, 0, 0))
-                .map(|midnight| midnight.and_utc());
-            if end_of_day.is_some_and(|end| end <= cutoff) {
+            if remove {
                 let _ = fs::remove_file(entry.path());
             }
-        }
-        let legacy = self.dir.join("api.log");
-        if let Ok(modified) = fs::metadata(&legacy).and_then(|meta| meta.modified())
-            && DateTime::<Utc>::from(modified) <= cutoff
-        {
-            let _ = fs::remove_file(legacy);
         }
     }
 }
 
-/// Matches `api-YYYY-MM-DD.log` and `error-YYYY-MM-DD.log`.
 fn dated_log_date(name: &str) -> Option<NaiveDate> {
     let stem = name.strip_suffix(".log")?;
     let date = stem
         .strip_prefix("api-")
         .or_else(|| stem.strip_prefix("error-"))?;
-    if date.len() != 10 {
-        return None;
-    }
-    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
+    (date.len() == 10)
+        .then(|| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+        .flatten()
 }
 
-/// `Date.prototype.toISOString` format: UTC, milliseconds, `Z`.
 pub fn iso(now: DateTime<Utc>) -> String {
     now.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// 0600, and never through a symlink someone planted in the config dir, nor
-/// blocking on a FIFO.
+/// 0600, refusing symlinks and FIFOs.
 #[cfg(unix)]
 fn open_private_append(path: &Path) -> std::io::Result<fs::File> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};

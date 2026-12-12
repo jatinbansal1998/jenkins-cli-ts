@@ -119,22 +119,30 @@ pub fn fit_watch_spinner_message(message: &str, columns: usize) -> String {
 /// a wide character straddling the edge is left out.
 fn slice_to_width(message: &str, max_width: usize, from_end: bool) -> String {
     let mut width = 0;
-    let mut taken: Vec<char> = Vec::new();
-    let chars: Box<dyn Iterator<Item = char>> = if from_end {
-        Box::new(message.chars().rev())
-    } else {
-        Box::new(message.chars())
-    };
-    for c in chars {
-        let char_width = measure_text_width(&c.to_string());
-        if width + char_width > max_width {
-            break;
+    let mut taken = Vec::new();
+    let mut buf = [0u8; 4];
+    let mut take = |c: char| -> bool {
+        let w = measure_text_width(c.encode_utf8(&mut buf));
+        if width + w > max_width {
+            return false;
         }
-        width += char_width;
+        width += w;
         taken.push(c);
-    }
+        true
+    };
     if from_end {
+        for c in message.chars().rev() {
+            if !take(c) {
+                break;
+            }
+        }
         taken.reverse();
+    } else {
+        for c in message.chars() {
+            if !take(c) {
+                break;
+            }
+        }
     }
     taken.into_iter().collect()
 }

@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use super::env::{EnvSnapshot, Platform};
-use crate::util::js_trim;
+use crate::util::js_trimmed;
 
 pub const CONFIG_FILE_NAME: &str = "jenkins-cli-config.json";
 const APP_DIR: &str = "jenkins-cli";
@@ -32,45 +32,33 @@ impl Paths {
     }
 }
 
-fn trimmed(value: &Option<String>) -> Option<&str> {
-    value.as_deref().map(js_trim).filter(|v| !v.is_empty())
-}
-
 /// `$HOME` wins, except on Windows when it is not a native path (an MSYS or
 /// Cygwin `/c/Users/...`), which Windows file APIs cannot open.
 fn select_user_home(env: &EnvSnapshot, platform: Platform) -> PathBuf {
-    let native = env.native_home.clone().unwrap_or_default();
-    let Some(home) = trimmed(&env.home) else {
-        return native;
-    };
-    if platform == Platform::Windows && !is_native_windows_path(home) {
-        return native;
-    }
-    PathBuf::from(home)
+    js_trimmed(env.home.as_deref())
+        .filter(|h| platform != Platform::Windows || is_native_windows_path(h))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| env.native_home.clone().unwrap_or_default())
 }
 
 /// `C:\...`, `C:/...` or a UNC path `\\server\...`.
 fn is_native_windows_path(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    let drive = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/');
-    let unc = bytes.len() >= 3 && bytes[0] == b'\\' && bytes[1] == b'\\' && bytes[2] != b'\\';
-    drive || unc
+    matches!(
+        path.as_bytes(),
+        [a, b':', b'\\' | b'/', ..] if a.is_ascii_alphabetic()
+    ) || matches!(path.as_bytes(), [b'\\', b'\\', c, ..] if *c != b'\\')
 }
 
 fn select_config_dir(env: &EnvSnapshot, home: &Path, platform: Platform) -> PathBuf {
-    if let Some(dir) = trimmed(&env.jenkins_cli_config_dir) {
+    if let Some(dir) = js_trimmed(env.jenkins_cli_config_dir.as_deref()) {
         return PathBuf::from(dir);
     }
-    if let Some(xdg) = trimmed(&env.xdg_config_home) {
-        return Path::new(xdg).join(APP_DIR);
-    }
-    if platform == Platform::Windows
-        && let Some(appdata) = trimmed(&env.appdata)
-    {
-        return Path::new(appdata).join(APP_DIR);
+    if let Some(base) = js_trimmed(env.xdg_config_home.as_deref()).or_else(|| {
+        (platform == Platform::Windows)
+            .then(|| js_trimmed(env.appdata.as_deref()))
+            .flatten()
+    }) {
+        return Path::new(base).join(APP_DIR);
     }
     home.join(".config").join(APP_DIR)
 }
@@ -78,14 +66,12 @@ fn select_config_dir(env: &EnvSnapshot, home: &Path, platform: Platform) -> Path
 fn select_cache_dir(env: &EnvSnapshot, home: &Path, platform: Platform) -> PathBuf {
     match platform {
         Platform::MacOs => home.join("Library").join("Caches").join(APP_DIR),
-        Platform::Windows => match trimmed(&env.localappdata) {
-            Some(local) => Path::new(local).join(APP_DIR),
-            None => home.join("AppData").join("Local").join(APP_DIR),
-        },
-        Platform::Linux => match trimmed(&env.xdg_cache_home) {
-            Some(xdg) => Path::new(xdg).join(APP_DIR),
-            None => home.join(".cache").join(APP_DIR),
-        },
+        Platform::Windows => js_trimmed(env.localappdata.as_deref())
+            .map_or_else(|| home.join("AppData").join("Local"), PathBuf::from)
+            .join(APP_DIR),
+        Platform::Linux => js_trimmed(env.xdg_cache_home.as_deref())
+            .map_or_else(|| home.join(".cache"), PathBuf::from)
+            .join(APP_DIR),
     }
 }
 

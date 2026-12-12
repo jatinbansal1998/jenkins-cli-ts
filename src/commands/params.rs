@@ -1,11 +1,11 @@
 //! `params`: a job's parameter definitions.
 
-use super::{job_query, open_session};
+use super::{check_job_exclusivity, job_query, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ParamsArgs;
 use crate::context::Context;
 use crate::error::CliError;
-use crate::format::format_table;
+use crate::format::{format_table, table_header};
 use crate::jenkins::models::JobParameterDefinition;
 use crate::output::{emit_json_success, print_line, print_ok};
 use crate::session::{OutputMode, Session};
@@ -16,21 +16,9 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ParamsArgs) -> Resul
     run_with(&session, args).await
 }
 
-/// `run` on an open session, as the interactive menus call it.
 pub async fn run_with(session: &Session, args: &ParamsArgs) -> Result<(), CliError> {
     let job = job_query(&args.job)?;
-    if job.as_deref().is_some_and(|job| !job.is_empty())
-        && args
-            .job
-            .job_url
-            .as_deref()
-            .is_some_and(|url| !url.is_empty())
-    {
-        return Err(CliError::usage(
-            "Provide either --job or --job-url, not both.",
-            vec!["Remove one of the flags and try again.".to_string()],
-        ));
-    }
+    check_job_exclusivity(job.as_deref(), args.job.job_url.as_deref())?;
     let target = resolve_job_target(
         session,
         job.as_deref(),
@@ -50,53 +38,47 @@ pub async fn run_with(session: &Session, args: &ParamsArgs) -> Result<(), CliErr
     }
     if definitions.is_empty() {
         print_ok("No parameter definitions found for this job.");
-        return Ok(());
+    } else {
+        print_line(&format_parameters_table(&definitions));
     }
-    print_line(&format_parameters_table(&definitions));
     Ok(())
 }
 
-/// Sensitive defaults never leave the CLI; the Jenkins class is internal.
-fn json_definition(definition: JobParameterDefinition) -> JobParameterDefinition {
+fn json_definition(def: JobParameterDefinition) -> JobParameterDefinition {
     JobParameterDefinition {
-        description: definition.description.filter(|text| !text.is_empty()),
-        default_value: if definition.sensitive {
-            None
-        } else {
-            definition.default_value
-        },
-        choices: definition.choices.filter(|choices| !choices.is_empty()),
+        description: def.description.filter(|t| !t.is_empty()),
+        default_value: (!def.sensitive).then_some(def.default_value).flatten(),
+        choices: def.choices.filter(|c| !c.is_empty()),
         jenkins_class: None,
-        ..definition
+        ..def
     }
 }
 
 pub fn format_parameters_table(definitions: &[JobParameterDefinition]) -> String {
-    let mut rows = vec![
-        ["NAME", "TYPE", "DEFAULT", "CHOICES", "DESCRIPTION"]
-            .iter()
-            .map(|cell| cell.to_string())
-            .collect::<Vec<String>>(),
-    ];
-    for definition in definitions {
+    let mut rows = vec![table_header(&[
+        "NAME",
+        "TYPE",
+        "DEFAULT",
+        "CHOICES",
+        "DESCRIPTION",
+    ])];
+    for def in definitions {
         rows.push(vec![
-            definition.name.clone(),
-            definition.kind.as_str().to_string(),
-            if definition.sensitive {
+            def.name.clone(),
+            def.kind.as_str().to_string(),
+            if def.sensitive {
                 String::new()
             } else {
-                definition
-                    .default_value
+                def.default_value
                     .as_ref()
-                    .map(|value| value.text())
+                    .map(|v| v.text())
                     .unwrap_or_default()
             },
-            definition
-                .choices
+            def.choices
                 .as_ref()
-                .map(|choices| choices.join(", "))
+                .map(|c| c.join(", "))
                 .unwrap_or_default(),
-            definition.description.clone().unwrap_or_default(),
+            def.description.clone().unwrap_or_default(),
         ]);
     }
     format_table(&rows)

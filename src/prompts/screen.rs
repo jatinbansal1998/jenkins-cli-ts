@@ -3,7 +3,131 @@
 
 use std::io::{self, Write};
 
-use console::{Key, Term, measure_text_width};
+use console::{Key, StyledObject, Term, measure_text_width, style};
+
+pub(super) const S_BAR: &str = "│";
+pub(super) const S_BAR_END: &str = "└";
+pub(super) const S_RADIO_ACTIVE: &str = "●";
+pub(super) const S_RADIO_INACTIVE: &str = "○";
+pub(super) const S_CHECKBOX_SELECTED: &str = "◼";
+pub(super) const S_CHECKBOX_INACTIVE: &str = "◻";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    Active,
+    Error(String),
+    Submit,
+    Cancel,
+}
+
+impl Phase {
+    pub(super) fn symbol(&self) -> StyledObject<&'static str> {
+        match self {
+            Phase::Active => style("◆").cyan(),
+            Phase::Error(_) => style("▲").yellow(),
+            Phase::Submit => style("◇").green(),
+            Phase::Cancel => style("■").red(),
+        }
+    }
+
+    pub(super) fn error(&self) -> Option<&str> {
+        match self {
+            Phase::Error(msg) => Some(msg),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct TextInput {
+    pub chars: Vec<char>,
+    pub cursor: usize,
+}
+
+impl TextInput {
+    pub(super) fn set(&mut self, value: &str) {
+        self.chars = value.chars().collect();
+        self.cursor = self.chars.len();
+    }
+
+    pub(super) fn text(&self) -> String {
+        self.chars.iter().collect()
+    }
+
+    pub(super) fn edit(&mut self, key: &Key) {
+        match key {
+            Key::Char(c) if !c.is_control() => {
+                self.chars.insert(self.cursor, *c);
+                self.cursor += 1;
+            }
+            Key::Backspace if self.cursor > 0 => {
+                self.cursor -= 1;
+                self.chars.remove(self.cursor);
+            }
+            Key::Del if self.cursor < self.chars.len() => {
+                self.chars.remove(self.cursor);
+            }
+            Key::ArrowLeft => self.cursor = self.cursor.saturating_sub(1),
+            Key::ArrowRight => self.cursor = (self.cursor + 1).min(self.chars.len()),
+            Key::Home => self.cursor = 0,
+            Key::End => self.cursor = self.chars.len(),
+            _ => {}
+        }
+    }
+
+    pub(super) fn render_with_cursor(&self, end_cursor: &str) -> String {
+        let before: String = self.chars[..self.cursor].iter().collect();
+        if self.cursor >= self.chars.len() {
+            return format!("{before}{end_cursor}");
+        }
+        let at = self.chars[self.cursor].to_string();
+        let after: String = self.chars[self.cursor + 1..].iter().collect();
+        format!("{before}{}{after}", style(at).reverse())
+    }
+}
+
+pub(super) fn step_cursor(cursor: usize, len: usize, key: &Key) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    match key {
+        Key::ArrowUp if cursor == 0 => len - 1,
+        Key::ArrowUp => cursor - 1,
+        _ if cursor + 1 >= len => 0,
+        _ => cursor + 1,
+    }
+}
+
+pub(super) fn radio_row(label: &str, active: bool) -> String {
+    if active {
+        format!("{} {label}", style(S_RADIO_ACTIVE).green())
+    } else {
+        format!("{} {}", style(S_RADIO_INACTIVE).dim(), style(label).dim())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn push_windowed_rows<T>(
+    lines: &mut Vec<String>,
+    bar: &StyledObject<&str>,
+    items: &[T],
+    cursor: usize,
+    max_items: Option<usize>,
+    rows: usize,
+    reserved: usize,
+    mut format_row: impl FnMut(usize, &T) -> String,
+) {
+    let (first, end, above, below) = visible_window(cursor, items.len(), max_items, rows, reserved);
+    if above {
+        lines.push(format!("{bar}  {}", style("...").dim()));
+    }
+    for (i, item) in items.iter().enumerate().take(end).skip(first) {
+        lines.push(format!("{bar}  {}", format_row(i, item)));
+    }
+    if below {
+        lines.push(format!("{bar}  {}", style("...").dim()));
+    }
+}
 
 /// Raw input (no echo, no line buffering, Ctrl-C as a key) for as long as a
 /// prompt is open, as 1.x's prompts had it. `console` only switches

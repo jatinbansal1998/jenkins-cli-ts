@@ -21,25 +21,25 @@ const mutations: Mutation[] = network
         name: "retries a committed build POST",
         file: "src/jenkins/client.rs",
         original:
-          'let response = self.http.post(&request, WriteKind::NonIdempotent).await?;\n        if !response.status().is_success() {\n            return Err(self.http.http_error(response, "trigger build").await);',
+          'self.http.post(&req, WriteKind::NonIdempotent).await?,\n                "trigger build",',
         replacement:
-          'let response = self.http.post(&request, WriteKind::Idempotent).await?;\n        if !response.status().is_success() {\n            return Err(self.http.http_error(response, "trigger build").await);',
+          'self.http.post(&req, WriteKind::Idempotent).await?,\n                "trigger build",',
       },
       {
         name: "retries a committed create POST",
         file: "src/jenkins/client.rs",
         original:
-          "let response = self.http.post(&request, WriteKind::NonIdempotent).await?;\n        if !response.status().is_success() {\n            return Err(self.http.http_error(response, context).await);\n        }\n        Ok(join_url(",
+          "let resp = self.http.post(&req, WriteKind::NonIdempotent).await?;\n        self.http.expect_ok(resp, ctx).await?;\n        Ok(join_url(",
         replacement:
-          "let response = self.http.post(&request, WriteKind::Idempotent).await?;\n        if !response.status().is_success() {\n            return Err(self.http.http_error(response, context).await);\n        }\n        Ok(join_url(",
+          "let resp = self.http.post(&req, WriteKind::Idempotent).await?;\n        self.http.expect_ok(resp, ctx).await?;\n        Ok(join_url(",
       },
       {
         name: "does not retry a reset read",
         file: "src/jenkins/http.rs",
         original:
-          "pub async fn get(&self, url: &str, context: &str) -> Result<Response, CliError> {\n        let headers = self.json_headers()?;\n        self.send(&SendRequest {\n            method: Method::GET,\n            url: url.to_string(),\n            headers,\n            body: None,\n            redirects: Redirects::Follow,\n            retries: self.transport_retries,",
+          'pub async fn get(&self, url: &str, context: &str) -> Result<Response, CliError> {\n        self.request_raw(\n            Method::GET,\n            url,\n            Some("application/json"),\n            Redirects::Follow,\n            self.transport_retries,\n            context,\n        )',
         replacement:
-          "pub async fn get(&self, url: &str, context: &str) -> Result<Response, CliError> {\n        let headers = self.json_headers()?;\n        self.send(&SendRequest {\n            method: Method::GET,\n            url: url.to_string(),\n            headers,\n            body: None,\n            redirects: Redirects::Follow,\n            retries: 0,",
+          'pub async fn get(&self, url: &str, context: &str) -> Result<Response, CliError> {\n        self.request_raw(\n            Method::GET,\n            url,\n            Some("application/json"),\n            Redirects::Follow,\n            0,\n            context,\n        )',
       },
       {
         name: "does not retry an idempotent cancellation",
@@ -53,28 +53,32 @@ const mutations: Mutation[] = network
         name: "uses an invalid Jenkins authorization scheme",
         file: "src/jenkins/http.rs",
         original:
-          'Ok(format!("Basic {}", basic_credentials(&self.user, &token)))',
+          'Ok(format!(\n            "Basic {}",\n            basic_credentials(&self.user, &self.api_token()?)\n        ))',
         replacement:
-          'Ok(format!("Bearer {}", basic_credentials(&self.user, &token)))',
+          'Ok(format!(\n            "Bearer {}",\n            basic_credentials(&self.user, &self.api_token()?)\n        ))',
       },
       {
         name: "drops submitted build parameter values",
         file: "src/jenkins/client.rs",
-        original: "filtered.insert(key.to_string(), value.clone());",
-        replacement: "filtered.insert(key.to_string(), String::new());",
+        original:
+          ".filter_map(|(k, v)| Some((crate::util::trimmed(Some(k))?, v.as_str())))",
+        replacement:
+          '.filter_map(|(k, _v)| Some((crate::util::trimmed(Some(k))?, "")))',
       },
       {
         name: "ignores the Jenkins queue Location header",
         file: "src/jenkins/client.rs",
-        original: 'let queue_url = header_text(response.headers(), "location")',
+        original: 'let queue_url = header_text(resp.headers(), "location")',
         replacement:
-          'let queue_url = header_text(response.headers(), "x-location")',
+          'let queue_url = header_text(resp.headers(), "x-location")',
       },
       {
         name: "hides the latest build result",
         file: "src/jenkins/client.rs",
-        original: "build_url,\n            result: last.result.flatten(),",
-        replacement: "build_url,\n            result: None,",
+        original:
+          "Ok(build_status_from_api(\n            &last,\n            build_url,\n            details.as_ref(),\n            pipeline,\n            queue_time_ms,\n            data.disabled,\n        ))",
+        replacement:
+          "let mut status = build_status_from_api(\n            &last,\n            build_url,\n            details.as_ref(),\n            pipeline,\n            queue_time_ms,\n            data.disabled,\n        );\n        status.result = None;\n        Ok(status)",
       },
       {
         name: "requests JSON instead of progressive build logs",
@@ -88,9 +92,9 @@ const mutations: Mutation[] = network
         name: "downloads artifacts without authentication",
         file: "src/jenkins/client.rs",
         original:
-          'let context = format!("download artifact {relative_path}");\n        let headers = vec![("Authorization".to_string(), self.http.authorization()?)];',
+          'let resp = self\n            .http\n            .request_raw(\n                Method::GET,\n                &join_url(build_url, &format!("artifact/{encoded}")),\n                None,\n                Redirects::Follow,\n                0,\n                &ctx,\n            )\n            .await?;',
         replacement:
-          'let context = format!("download artifact {relative_path}");\n        let headers: Vec<(String, String)> = Vec::new();',
+          'let resp = self\n            .http\n            .send(&super::http::SendRequest {\n                method: Method::GET,\n                url: join_url(build_url, &format!("artifact/{encoded}")),\n                headers: Vec::new(),\n                body: None,\n                redirects: Redirects::Follow,\n                retries: 0,\n                context: ctx.clone(),\n            })\n            .await?;',
       },
       {
         name: "hides build results from history",

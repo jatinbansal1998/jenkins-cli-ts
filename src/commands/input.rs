@@ -4,13 +4,14 @@
 
 use serde::Serialize;
 
-use super::{job_query, open_session};
+use super::{build_target_selector, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::{BuildTargetArgs, InputCommand, InputMutationArgs};
 use crate::config::resolve::assert_protected_mutation_allowed;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::flows::print_menu_action_error;
+use crate::format::plural_s;
 use crate::jenkins::client::{InputOperation, JenkinsClient};
 use crate::jenkins::http::{PostSubmission, RejectionKind};
 use crate::jenkins::models::{PendingInputAction, PendingInputParameter};
@@ -19,7 +20,7 @@ use crate::jenkins::urls::{canonical_job_url, normalize_job_url};
 use crate::output::{emit_json_success, print_line, print_ok};
 use crate::prompts::{self, PromptOption, operation_cancelled};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_build_selector};
+use crate::targets::{ResolvedTarget, SelectorArgs, resolve_build_selector};
 
 struct InputBuild {
     job_url: String,
@@ -48,7 +49,6 @@ struct JsonInputAction {
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     proceed_text: Option<String>,
-    /// `null` when Jenkins did not report parameter metadata.
     requires_parameters: Option<bool>,
     parameters: Option<Vec<PendingInputParameter>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,8 +71,6 @@ struct JsonActionRef {
     message: String,
 }
 
-/// Receipt for a confirmed approve/abort. An unconfirmed submission is an
-/// `INPUT_OUTCOME_UNKNOWN` error, never a receipt.
 #[derive(Debug, Serialize)]
 struct JsonInputReceipt {
     operation: &'static str,
@@ -81,15 +79,8 @@ struct JsonInputReceipt {
     action: JsonActionRef,
 }
 
-/// A rejected submission's fields.
-struct Rejection<'a> {
-    http_status: u16,
-    detail: Option<&'a str>,
-    kind: RejectionKind,
-}
-
-fn verb(operation: InputOperation) -> &'static str {
-    match operation {
+fn verb(op: InputOperation) -> &'static str {
+    match op {
         InputOperation::Approve => "approve",
         InputOperation::Abort => "abort",
     }
@@ -109,25 +100,14 @@ pub async fn run(
     }
 }
 
-fn selector(args: &BuildTargetArgs) -> Result<SelectorArgs, CliError> {
-    Ok(SelectorArgs {
-        job: job_query(&args.job)?,
-        job_url: args.job.job_url.clone(),
-        build: parse_build_selection(args.build.build.as_deref())?,
-        build_url: args.build_url.build_url.clone(),
-        ..SelectorArgs::default()
-    })
-}
-
 async fn run_list(
     ctx: &Context,
     global: &GlobalArgs,
     args: &BuildTargetArgs,
 ) -> Result<(), CliError> {
     let session = open_session(ctx, global, "input list")?;
-    let selector = selector(args)?;
-    let non_interactive = !session.interactive();
-    let target = resolve_input_build(&session, &selector, non_interactive).await?;
+    let selector = build_target_selector(args)?;
+    let target = resolve_input_build(&session, &selector, !session.interactive()).await?;
     let actions = session
         .client
         .list_pending_input_actions(&target.build_url)
@@ -154,17 +134,16 @@ async fn run_mutation(
 ) -> Result<(), CliError> {
     let command = format!("input {}", verb(operation));
     let session = open_session(ctx, global, &command)?;
-    let selector = selector(&args.target)?;
+    let selector = build_target_selector(&args.target)?;
     assert_protected_mutation_allowed(&session.env)?;
     let non_interactive = !session.interactive();
-    let yes = args.yes;
-    if non_interactive && !yes {
-        let verb = verb(operation);
+    if non_interactive && !args.yes {
+        let v = verb(operation);
         return Err(CliError::new(
             ErrorCode::InputConfirmationRequired,
-            format!("Refusing to {verb} a pending input without confirmation."),
+            format!("Refusing to {v} a pending input without confirmation."),
             vec![format!(
-                "Pass --yes to {verb} non-interactively (--json and --non-interactive alone never submit)."
+                "Pass --yes to {v} non-interactively (--json and --non-interactive alone never submit)."
             )],
         ));
     }
@@ -179,7 +158,7 @@ async fn run_mutation(
     if operation == InputOperation::Approve {
         assert_parameterless_approval(&action)?;
     }
-    if !yes {
+    if !args.yes {
         match confirm_settle(operation, &target, &action)? {
             Some(true) => {}
             Some(false) => {
@@ -192,38 +171,26 @@ async fn run_mutation(
     let receipt = settle_pending_input(&session.client, operation, &target, &action).await?;
     if session.mode == OutputMode::Json {
         emit_json_success(&command, &receipt);
-        return Ok(());
+    } else {
+        print_settled(&receipt, &target);
     }
-    print_settled(&receipt, &target);
     Ok(())
 }
 
-/// Shows the build and input, then asks; `None` is Esc.
 fn confirm_settle(
     operation: InputOperation,
     target: &InputBuild,
     action: &PendingInputAction,
 ) -> Result<Option<bool>, CliError> {
-    let verb = match operation {
+    let label = build_label(target);
+    print_ok(&format!("Build: {label} ({})", target.build_url));
+    print_ok(&format!("Input: {}", action_label(action)));
+    let title = match operation {
         InputOperation::Approve => "Approve",
         InputOperation::Abort => "Abort",
     };
-    print_ok(&format!(
-        "Build: {} ({})",
-        build_label(target),
-        target.build_url
-    ));
-    print_ok(&format!(
-        "Input: {}: {}",
-        display_id(action),
-        display_message(action)
-    ));
     prompts::confirm(
-        &format!(
-            "{verb} input \"{}\" on {}?",
-            display_id(action),
-            build_label(target)
-        ),
+        &format!("{title} input \"{}\" on {label}?", display_id(action)),
         false,
     )
 }
@@ -236,9 +203,10 @@ fn print_skipped(operation: InputOperation) {
 }
 
 fn print_settled(receipt: &JsonInputReceipt, target: &InputBuild) {
-    let done = match receipt.disposition {
-        "approved" => "Approved",
-        _ => "Aborted",
+    let done = if receipt.disposition == "approved" {
+        "Approved"
+    } else {
+        "Aborted"
     };
     print_ok(&format!(
         "{done} input \"{}\" on {}.",
@@ -252,20 +220,13 @@ const BACK_VALUE: &str = "__jenkins_cli_input_back__";
 const APPROVE_VALUE: &str = "approve";
 const ABORT_VALUE: &str = "abort";
 
-/// What a menu knows about the build to act on.
 pub struct PendingInputsTarget<'a> {
-    /// The job the menu was opened from; every build acted on must belong to it.
     pub job_url: &'a str,
     pub job_label: Option<&'a str>,
     pub build_url: Option<&'a str>,
-    /// A build the caller triggered that may not have left the queue yet.
     pub queue_url: Option<&'a str>,
 }
 
-/// The sub-menu the list, build, status and history menus open: the build's
-/// pending inputs, then an operation, a confirmation and the submission.
-/// Back, Esc, a declined confirmation or a failed submission return to the
-/// inputs; listing and selecting never submit anything.
 pub async fn run_pending_inputs_menu(
     ctx: &Context,
     session: &Session,
@@ -276,12 +237,10 @@ pub async fn run_pending_inputs_menu(
     if build_url.is_none()
         && let Some(queue_url) = opened_from.queue_url
     {
-        // Never fall back to the job's latest build for a queued trigger:
-        // that could be the previous run. Wait for the queue item to start.
         let Some(started) = client
             .get_queue_build(queue_url)
             .await?
-            .and_then(|queued| queued.build_url)
+            .and_then(|q| q.build_url)
         else {
             print_ok(&format!(
                 "{} is still queued; pending inputs appear once the build starts.",
@@ -311,31 +270,27 @@ pub async fn run_pending_inputs_menu(
     }
     loop {
         let actions = client.list_pending_input_actions(&target.build_url).await?;
+        let label = build_label(&target);
         if actions.is_empty() {
-            print_ok(&format!(
-                "No pending input actions for {}.",
-                build_label(&target)
-            ));
+            print_ok(&format!("No pending input actions for {label}."));
             return Ok(());
         }
         let mut options: Vec<PromptOption> = actions
             .iter()
-            .map(|action| PromptOption::new(&action.id, action_label(action)))
+            .map(|a| PromptOption::new(&a.id, action_label(a)))
             .collect();
         options.push(PromptOption::new(BACK_VALUE, "Back"));
-        let message = format!("Pending inputs for {}", build_label(&target));
-        let Some(selected) = prompts::select(&message, &options, None)? else {
+        let Some(selected) =
+            prompts::select(&format!("Pending inputs for {label}"), &options, None)?
+        else {
             return Ok(());
         };
         if selected == BACK_VALUE {
             return Ok(());
         }
-        let Some(action) = actions.iter().find(|action| action.id == selected) else {
+        let Some(action) = actions.iter().find(|a| a.id == selected) else {
             continue;
         };
-        // Only what Jenkins returned a usable link for. A parameterized
-        // approval stays visible, labelled unsupported, so the user gets the
-        // stable error and the Jenkins link instead of a missing option.
         let mut operations = Vec::new();
         if action.proceed_url.is_some() {
             operations.push(PromptOption::new(APPROVE_VALUE, approve_label(action)));
@@ -344,18 +299,16 @@ pub async fn run_pending_inputs_menu(
             operations.push(PromptOption::new(ABORT_VALUE, "Abort"));
         }
         operations.push(PromptOption::new(BACK_VALUE, "Back"));
-        let message = format!(
-            "Input \"{}\" on {}: {}",
+        let msg = format!(
+            "Input \"{}\" on {label}: {}",
             display_id(action),
-            build_label(&target),
             display_message(action)
         );
-        let operation = match prompts::select(&message, &operations, None)?.as_deref() {
+        let operation = match prompts::select(&msg, &operations, None)?.as_deref() {
             Some(APPROVE_VALUE) => InputOperation::Approve,
             Some(ABORT_VALUE) => InputOperation::Abort,
             _ => continue,
         };
-        // Stay on this build's inputs so the user can retry or pick another.
         if let Err(error) = settle_from_menu(session, operation, &target, action).await {
             print_menu_action_error(ctx, &error);
         }
@@ -388,9 +341,6 @@ async fn settle_from_menu(
     Ok(())
 }
 
-/// Menus hand over build URLs that came from Jenkins (queue items, history
-/// entries, status). Only a numeric build directly under the originating job
-/// is accepted, so a stray URL can never move the action to another job.
 fn assert_build_belongs_to_job(
     build_url: &str,
     job_url: &str,
@@ -421,16 +371,14 @@ fn action_label(action: &PendingInputAction) -> String {
 fn approve_label(action: &PendingInputAction) -> String {
     match &action.parameters {
         None => "Approve (parameter metadata unavailable)".to_string(),
-        Some(parameters) if !parameters.is_empty() => format!(
-            "Approve (requires {} parameter{}, unsupported)",
-            parameters.len(),
-            if parameters.len() == 1 { "" } else { "s" }
-        ),
-        Some(_) => match action
-            .proceed_text
-            .as_deref()
-            .filter(|text| !text.is_empty())
-        {
+        Some(p) if !p.is_empty() => {
+            format!(
+                "Approve (requires {} parameter{}, unsupported)",
+                p.len(),
+                plural_s(p.len())
+            )
+        }
+        Some(_) => match action.proceed_text.as_deref().filter(|t| !t.is_empty()) {
             Some(text) => format!("Approve ({})", sanitize_input_text(text)),
             None => "Approve".to_string(),
         },
@@ -458,9 +406,6 @@ async fn resolve_input_build(
             build_url,
             build_number,
         } => {
-            // The selector validated this URL against the active controller.
-            // Jenkins' own `url` field is display data and must never
-            // replace it, or every later request would trust the server.
             let status = session.client.get_build_status(&build_url).await?;
             return Ok(InputBuild {
                 job_url,
@@ -480,9 +425,6 @@ async fn resolve_input_build(
             vec!["Pending inputs only exist on a running Pipeline build.".to_string()],
         ));
     };
-    // Only the number is taken from Jenkins; the URL is rebuilt under the
-    // validated job URL so a hostile response cannot redirect authenticated
-    // requests elsewhere.
     if last.build_number <= 0 || last.build_number > 9_007_199_254_740_991 {
         return Err(CliError::new(
             ErrorCode::PipelineInputInvalidResponse,
@@ -535,17 +477,20 @@ async fn select_pending_input(
                 .join(", ")
         )
     };
-    if let Some(requested) = id.map(str::trim).filter(|id| !id.is_empty()) {
-        let Some(index) = actions.iter().position(|action| action.id == requested) else {
-            return Err(CliError::new(
-                ErrorCode::InputActionNotFound,
-                format!(
-                    "No pending input action with id \"{}\" on {label}.",
-                    sanitize_input_text(requested)
-                ),
-                vec![pending_ids()],
-            ));
-        };
+    if let Some(requested) = id.map(str::trim).filter(|s| !s.is_empty()) {
+        let index = actions
+            .iter()
+            .position(|a| a.id == requested)
+            .ok_or_else(|| {
+                CliError::new(
+                    ErrorCode::InputActionNotFound,
+                    format!(
+                        "No pending input action with id \"{}\" on {label}.",
+                        sanitize_input_text(requested)
+                    ),
+                    vec![pending_ids()],
+                )
+            })?;
         return Ok(actions.swap_remove(index));
     }
     if actions.len() == 1 {
@@ -563,7 +508,7 @@ async fn select_pending_input(
     }
     let options: Vec<PromptOption> = actions
         .iter()
-        .map(|action| PromptOption::new(&action.id, action_label(action)))
+        .map(|a| PromptOption::new(&a.id, action_label(a)))
         .collect();
     let selected = prompts::select(
         &format!("Select a pending input on {label}"),
@@ -573,26 +518,20 @@ async fn select_pending_input(
     .ok_or_else(operation_cancelled)?;
     let index = actions
         .iter()
-        .position(|action| action.id == selected)
+        .position(|a| a.id == selected)
         .ok_or_else(operation_cancelled)?;
     Ok(actions.swap_remove(index))
 }
 
-/// Refreshes the action, submits once through the Jenkins-provided URL, and
-/// turns the response into a receipt or a stable error.
 async fn settle_pending_input(
     client: &JenkinsClient,
     operation: InputOperation,
     target: &InputBuild,
     selected: &PendingInputAction,
 ) -> Result<JsonInputReceipt, CliError> {
-    // Re-read right before submitting so a settled action, or one that
-    // gained parameters, is caught.
+    // Re-read right before submitting so a settled action or newly-parameterized one is caught.
     let refreshed = client.list_pending_input_actions(&target.build_url).await?;
-    let Some(action) = refreshed
-        .into_iter()
-        .find(|candidate| candidate.id == selected.id)
-    else {
+    let Some(action) = refreshed.into_iter().find(|c| c.id == selected.id) else {
         return Err(stale_action_error(&selected.id, target, operation, None));
     };
     if operation == InputOperation::Approve {
@@ -603,16 +542,13 @@ async fn settle_pending_input(
         InputOperation::Abort => action.abort_url.as_deref(),
     };
     let Some(url) = url else {
-        let mut hints = vec!["The link was missing or pointed outside this build on the active controller, so nothing was submitted.".to_string()];
-        hints.push(inspect_hint(&action, target));
         return Err(CliError::new(
             ErrorCode::InputActionUrlInvalid,
-            format!(
-                "Jenkins did not return a usable {} URL for input \"{}\".",
-                verb(operation),
-                display_id(&action)
-            ),
-            hints,
+            format!("Jenkins did not return a usable {} URL for input \"{}\".", verb(operation), display_id(&action)),
+            vec![
+                "The link was missing or pointed outside this build on the active controller, so nothing was submitted.".to_string(),
+                inspect_hint(&action, target),
+            ],
         ));
     };
     let submission = client.submit_pending_input(url, operation).await?;
@@ -647,21 +583,12 @@ async fn settle_pending_input(
             kind,
         } => (*http_status, detail.as_deref(), *kind),
     };
-    let rejection = Rejection {
-        http_status,
-        detail,
-        kind,
-    };
     let still_pending = is_still_pending(client, &target.build_url, &action.id).await;
     if still_pending == Some(false) {
-        // Only a Jenkins-authored 4xx proves the request was refused before
-        // anything committed. A server error, a redirect or an HTML page
-        // could follow an accepted POST, so an action gone afterwards has no
-        // authoritative disposition.
-        if rejection.kind != RejectionKind::HttpError || rejection.http_status >= 500 {
+        if kind != RejectionKind::HttpError || http_status >= 500 {
             let reason = format!(
                 "{} and the action is no longer pending",
-                describe_rejection(&rejection)
+                describe_rejection(http_status, detail, kind)
             );
             return Err(unknown_outcome_error(
                 operation,
@@ -675,26 +602,25 @@ async fn settle_pending_input(
             &action.id,
             target,
             operation,
-            Some(&rejection),
+            Some((http_status, detail)),
         ));
     }
-    Err(rejection_error(operation, &action, target, &rejection))
+    Err(rejection_error(
+        operation,
+        &action,
+        target,
+        http_status,
+        detail,
+        kind,
+    ))
 }
 
-fn describe_rejection(rejection: &Rejection) -> String {
-    let detail = rejection
-        .detail
-        .map(|d| format!(" ({d})"))
-        .unwrap_or_default();
-    let status = rejection.http_status;
-    match rejection.kind {
-        RejectionKind::Redirect => {
-            format!("Jenkins redirected the request with HTTP {status}{detail}")
-        }
-        RejectionKind::HtmlPage => {
-            format!("Jenkins answered HTTP {status} with an HTML page{detail}")
-        }
-        RejectionKind::HttpError => format!("Jenkins returned HTTP {status}{detail}"),
+fn describe_rejection(status: u16, detail: Option<&str>, kind: RejectionKind) -> String {
+    let d = detail.map(|d| format!(" ({d})")).unwrap_or_default();
+    match kind {
+        RejectionKind::Redirect => format!("Jenkins redirected the request with HTTP {status}{d}"),
+        RejectionKind::HtmlPage => format!("Jenkins answered HTTP {status} with an HTML page{d}"),
+        RejectionKind::HttpError => format!("Jenkins returned HTTP {status}{d}"),
     }
 }
 
@@ -745,7 +671,6 @@ fn assert_parameterless_approval(action: &PendingInputAction) -> Result<(), CliE
     if parameters.is_empty() {
         return Ok(());
     }
-    let count = parameters.len();
     let names: Vec<&str> = parameters.iter().map(|p| p.name.as_str()).collect();
     let mut hints = vec![
         "Approve it in Jenkins to supply the values; aborting from the CLI is still supported."
@@ -757,41 +682,38 @@ fn assert_parameterless_approval(action: &PendingInputAction) -> Result<(), CliE
     Err(CliError::new(
         ErrorCode::InputParametersUnsupported,
         format!(
-            "Input \"{}\" requires {count} parameter{} ({}); parameterized approval is not supported by the CLI.",
+            "Input \"{}\" requires {} parameter{} ({}); parameterized approval is not supported by the CLI.",
             display_id(action),
-            if count == 1 { "" } else { "s" },
+            parameters.len(),
+            plural_s(parameters.len()),
             names.join(", ")
         ),
         hints,
     ))
 }
 
-/// `None` when the actions could not be re-read.
 async fn is_still_pending(client: &JenkinsClient, build_url: &str, id: &str) -> Option<bool> {
     let actions = client.list_pending_input_actions(build_url).await.ok()?;
-    Some(actions.iter().any(|action| action.id == id))
+    Some(actions.iter().any(|a| a.id == id))
 }
 
 fn stale_action_error(
     id: &str,
     target: &InputBuild,
     operation: InputOperation,
-    rejection: Option<&Rejection>,
+    rejection: Option<(u16, Option<&str>)>,
 ) -> CliError {
-    let verb = verb(operation);
+    let v = verb(operation);
     let rejected = rejection
-        .map(|r| {
-            let detail = r.detail.map(|d| format!(" ({d})")).unwrap_or_default();
-            format!(
-                " Jenkins rejected this {verb} with HTTP {}{detail}.",
-                r.http_status
-            )
+        .map(|(status, detail)| {
+            let d = detail.map(|d| format!(" ({d})")).unwrap_or_default();
+            format!(" Jenkins rejected this {v} with HTTP {status}{d}.")
         })
         .unwrap_or_default();
     CliError::new(
         ErrorCode::InputActionStale,
         format!(
-            "Input \"{}\" on {} is no longer pending; another user, a timeout, or a build cancellation settled it, so this {verb} was not applied.{rejected}",
+            "Input \"{}\" on {} is no longer pending; another user, a timeout, or a build cancellation settled it, so this {v} was not applied.{rejected}",
             sanitize_input_text(id),
             build_label(target)
         ),
@@ -803,30 +725,31 @@ fn rejection_error(
     operation: InputOperation,
     action: &PendingInputAction,
     target: &InputBuild,
-    rejection: &Rejection,
+    status: u16,
+    detail: Option<&str>,
+    kind: RejectionKind,
 ) -> CliError {
-    let verb = verb(operation);
-    let detail = rejection.detail.unwrap_or_default();
-    let lower = detail.to_lowercase();
-    let status = rejection.http_status;
+    let v = verb(operation);
+    let detail_str = detail.unwrap_or_default();
+    let lower = detail_str.to_lowercase();
     let place = format!(
         "input \"{}\" on {}",
         display_id(action),
         build_label(target)
     );
     let inspect = inspect_hint(action, target);
-    match rejection.kind {
+    match kind {
         RejectionKind::Redirect => {
             return CliError::new(
                 ErrorCode::JenkinsLoginRedirect,
-                format!("The Jenkins API request was redirected to another page while trying to {verb} {place}; nothing was submitted."),
+                format!("The Jenkins API request was redirected to another page while trying to {v} {place}; nothing was submitted."),
                 vec!["Jenkins or a proxy in front of it probably sent the request to a login page. Check credentials with `auth status`.".to_string()],
             );
         }
         RejectionKind::HtmlPage => {
             return CliError::new(
                 ErrorCode::PipelineInputInvalidResponse,
-                format!("Unexpected Jenkins response while trying to {verb} {place}: received an HTML page instead of a Jenkins response, so the input was not settled by this command."),
+                format!("Unexpected Jenkins response while trying to {v} {place}: received an HTML page instead of a Jenkins response, so the input was not settled by this command."),
                 vec![
                     "A login page or proxy intercepted the request. Check the controller URL and credentials with `auth status`.".to_string(),
                     inspect,
@@ -838,14 +761,14 @@ fn rejection_error(
     if lower.contains("crumb") {
         return CliError::new(
             ErrorCode::JenkinsCrumbRejected,
-            format!("Jenkins rejected the {verb} for {place} with HTTP {status} because the CSRF crumb was missing or invalid."),
+            format!("Jenkins rejected the {v} for {place} with HTTP {status} because the CSRF crumb was missing or invalid."),
             vec!["CSRF crumbs are on by default. If this profile set useCrumb to false, remove that or set JENKINS_USE_CRUMB=true and retry.".to_string()],
         );
     }
     if lower.contains("you need to be") || lower.contains("you need to have") {
         return CliError::new(
             ErrorCode::InputPermissionDenied,
-            format!("Jenkins denied the {verb} for {place}: {detail}"),
+            format!("Jenkins denied the {v} for {place}: {detail_str}"),
             vec![
                 match operation {
                     InputOperation::Approve => "Approving needs Job/Build permission or membership in the input's submitter list; you may still be allowed to abort.",
@@ -857,27 +780,28 @@ fn rejection_error(
         );
     }
     if lower.contains("already been given") || lower.contains("does not have an input with an id") {
-        return stale_action_error(&action.id, target, operation, Some(rejection));
+        return stale_action_error(&action.id, target, operation, Some((status, detail)));
     }
-    let tail = if detail.is_empty() {
+    let tail = if detail_str.is_empty() {
         ".".to_string()
     } else {
-        format!(": {detail}")
+        format!(": {detail_str}")
     };
     let first = if status == 401 || status == 403 {
         "Jenkins did not say whether this was a permission or CSRF rejection. Check credentials with `auth status` and crumb settings, and confirm you may settle this input.".to_string()
     } else {
         format!(
             "Jenkins rejected the request, so the input was not {} by this command. Check that you may settle it, then retry.",
-            match operation {
-                InputOperation::Approve => "approved",
-                InputOperation::Abort => "aborted",
+            if operation == InputOperation::Approve {
+                "approved"
+            } else {
+                "aborted"
             }
         )
     };
     CliError::new(
         ErrorCode::InputSubmissionRejected,
-        format!("Jenkins returned HTTP {status} while trying to {verb} {place}{tail}"),
+        format!("Jenkins returned HTTP {status} while trying to {v} {place}{tail}"),
         vec![first, inspect],
     )
 }
@@ -911,49 +835,43 @@ fn print_pending_inputs(target: &InputBuild, actions: &[PendingInputAction]) {
     print_ok(&format!(
         "{} pending input action{}:",
         actions.len(),
-        if actions.len() == 1 { "" } else { "s" }
+        plural_s(actions.len())
     ));
     for action in actions {
-        print_line(&format!(
-            "  - {}: {}",
-            display_id(action),
-            display_message(action)
-        ));
+        print_line(&format!("  - {}", action_label(action)));
         let parameters = match &action.parameters {
             None => "unknown".to_string(),
-            Some(parameters) if parameters.is_empty() => "none".to_string(),
-            Some(parameters) => parameters
+            Some(p) if p.is_empty() => "none".to_string(),
+            Some(p) => p
                 .iter()
                 .map(|p| sanitize_input_text(&p.name))
                 .collect::<Vec<_>>()
                 .join(", "),
         };
-        let mut operations = Vec::new();
+        let mut ops = Vec::new();
         if action.proceed_url.is_some() {
-            operations.push("approve");
+            ops.push("approve");
         }
         if action.abort_url.is_some() {
-            operations.push("abort");
+            ops.push("abort");
         }
         let proceed = action
             .proceed_text
             .as_deref()
-            .filter(|text| !text.is_empty())
+            .filter(|t| !t.is_empty())
             .map(sanitize_input_text)
             .unwrap_or_else(|| "Proceed".to_string());
         print_line(&format!(
             "    proceed: {proceed} | parameters: {parameters} | actions: {}",
-            if operations.is_empty() {
+            if ops.is_empty() {
                 "none".to_string()
             } else {
-                operations.join(", ")
+                ops.join(", ")
             }
         ));
     }
 }
 
-/// Terminal-safe copy of the id; the raw id stays authoritative for matching
-/// and URLs.
 fn display_id(action: &PendingInputAction) -> String {
     let id = sanitize_input_text(&action.id);
     if id.is_empty() {
@@ -964,17 +882,17 @@ fn display_id(action: &PendingInputAction) -> String {
 }
 
 fn display_message(action: &PendingInputAction) -> String {
-    let message = sanitize_input_text(&action.message);
-    if message.is_empty() {
+    let msg = sanitize_input_text(&action.message);
+    if msg.is_empty() {
         "(no message)".to_string()
     } else {
-        message
+        msg
     }
 }
 
 fn build_label(target: &InputBuild) -> String {
     match target.build_number {
-        Some(number) => format!("{} #{number}", target.job_label),
+        Some(n) => format!("{} #{n}", target.job_label),
         None => target.build_url.clone(),
     }
 }

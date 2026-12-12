@@ -1,22 +1,31 @@
-//! Small parsers shared by config, env and commands.
+//! Small parsers and filesystem/concurrency helpers shared across modules.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use crate::error::{CliError, ErrorCode};
 
-/// `String.prototype.trim`. Rust's `trim` differs on two characters: it
-/// strips U+0085, which JS keeps, and keeps U+FEFF, which JS strips. Profile
-/// names go into keychain account names, so the difference would lose 1.x tokens.
+/// `String.prototype.trim`: strips U+FEFF (BOM), keeps U+0085 (NEL), matching 1.x keychain accounts.
 pub fn js_trim(value: &str) -> &str {
     value.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
 }
 
-/// Trimmed value, or `None` when missing or blank.
+/// Trimmed non-empty slice (standard whitespace).
+pub fn trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Trimmed non-empty slice (JS whitespace: strips U+FEFF, keeps U+0085).
+pub fn js_trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(js_trim).filter(|s| !s.is_empty())
+}
+
+/// Trimmed value (JS whitespace), or `None` when missing or blank.
 pub fn normalize_optional_string(value: Option<&str>) -> Option<String> {
-    let trimmed = js_trim(value?);
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
+    js_trimmed(value).map(str::to_string)
 }
 
 /// Tri-state flag: "true"/"1" is true, "false"/"0" is false, anything else unset.
@@ -28,63 +37,181 @@ pub fn parse_boolean_flag(value: Option<&str>) -> Option<bool> {
     }
 }
 
-/// Parses `500ms`, `30s`, `5m`, `1h`; a bare number is milliseconds. `label`
-/// names the source in errors, e.g. `--timeout` or `JENKINS_TIMEOUT_MS`.
+/// Parses `500ms`, `30s`, `5m`, `1h`; a bare number is milliseconds.
 pub fn parse_duration_ms(input: &str, label: &str) -> Result<u64, CliError> {
     let value = js_trim(input);
     if value.is_empty() {
         return Err(CliError::usage(
             format!("Missing {label}."),
-            vec![format!(
-                "Provide {label} with a duration like 30s, 5m, or 1h."
-            )],
+            format!("Provide {label} with a duration like 30s, 5m, or 1h."),
         ));
     }
     let invalid = || {
         CliError::usage(
             format!("Invalid {label} value \"{value}\"."),
-            vec!["Use duration values like 500ms, 30s, 5m, or 1h.".to_string()],
+            "Use duration values like 500ms, 30s, 5m, or 1h.",
         )
     };
-    let digits_end = value
+    let end = value
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(value.len());
-    let (digits, unit) = value.split_at(digits_end);
+    let (digits, unit) = value.split_at(end);
     if digits.is_empty() {
         return Err(invalid());
     }
-    let multiplier: u64 = match unit.to_ascii_lowercase().as_str() {
+    let mult: u64 = match unit.to_ascii_lowercase().as_str() {
         "" | "ms" => 1,
         "s" => 1_000,
         "m" => 60_000,
         "h" => 3_600_000,
         _ => return Err(invalid()),
     };
-    // 1.x parsed the digits as a double; anything past u64 is far beyond any
-    // usable duration, so it is rejected rather than rounded.
-    let amount: u64 = digits.parse().map_err(|_| invalid())?;
-    amount.checked_mul(multiplier).ok_or_else(invalid)
+    digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(mult))
+        .ok_or_else(invalid)
 }
 
-/// Normalizes and validates a Jenkins controller URL: WHATWG serialization
-/// (the `url` crate follows the same standard as JS `URL`), then trailing
-/// slashes removed.
-pub fn normalize_url(raw_url: &str) -> Result<String, CliError> {
+/// Parses an http(s) URL after JS-trimming, or `ConfigInvalid`.
+pub fn parse_http_url(raw_url: &str) -> Result<url::Url, CliError> {
     let parsed = url::Url::parse(js_trim(raw_url)).map_err(|_| {
         CliError::new(
             ErrorCode::ConfigInvalid,
             "Invalid JENKINS_URL.",
-            vec!["Use a full URL like https://jenkins.example.com.".to_string()],
+            "Use a full URL like https://jenkins.example.com.",
         )
     })?;
-    if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err(CliError::new(
+    if matches!(parsed.scheme(), "http" | "https") {
+        Ok(parsed)
+    } else {
+        Err(CliError::new(
             ErrorCode::ConfigInvalid,
             "Invalid JENKINS_URL protocol.",
-            vec!["Use http:// or https:// for JENKINS_URL.".to_string()],
-        ));
+            "Use http:// or https:// for JENKINS_URL.",
+        ))
     }
-    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+/// Normalizes and validates a Jenkins controller URL (WHATWG, no trailing slashes).
+pub fn normalize_url(raw_url: &str) -> Result<String, CliError> {
+    Ok(parse_http_url(raw_url)?
+        .as_str()
+        .trim_end_matches('/')
+        .to_string())
+}
+
+pub fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir_all(dir)
+}
+
+pub(crate) fn set_private_file_mode(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// Writes `bytes` via a temp file in `dir` and renames it to `path`.
+pub(crate) fn write_atomic(
+    dir: &Path,
+    path: &Path,
+    prefix: &str,
+    bytes: &[u8],
+    private: bool,
+) -> io::Result<()> {
+    if private {
+        create_private_dir(dir)?;
+    } else {
+        fs::create_dir_all(dir)?;
+    }
+    let mut temp = tempfile::Builder::new()
+        .prefix(prefix)
+        .suffix(".tmp")
+        .tempfile_in(dir)?;
+    temp.write_all(bytes)?;
+    if private {
+        set_private_file_mode(temp.path())?;
+    }
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+const SYNC_LOCK_DELAYS_MS: [u64; 12] = [20, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 100];
+const ASYNC_LOCK_DELAYS_MS: [u64; 12] = [20, 40, 80, 100, 100, 100, 100, 100, 100, 100, 100, 100];
+
+fn open_lock_file(path: &Path, private: bool) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    if private {
+        set_private_file_mode(path)?;
+    }
+    Ok(file)
+}
+
+pub(crate) fn lock_flock(path: &Path, private: bool, busy_msg: &'static str) -> io::Result<File> {
+    let file = open_lock_file(path, private)?;
+    for delay in SYNC_LOCK_DELAYS_MS {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(delay)),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    file.try_lock()
+        .map(|()| file)
+        .map_err(|e| map_lock_err(e, busy_msg))
+}
+
+pub(crate) async fn lock_flock_async(
+    path: &Path,
+    private: bool,
+    busy_msg: &'static str,
+) -> io::Result<File> {
+    let file = open_lock_file(path, private)?;
+    for delay in ASYNC_LOCK_DELAYS_MS {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    file.try_lock()
+        .map(|()| file)
+        .map_err(|e| map_lock_err(e, busy_msg))
+}
+
+fn map_lock_err(err: TryLockError, busy_msg: &'static str) -> io::Error {
+    match err {
+        TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, busy_msg),
+        TryLockError::Error(e) => e,
+    }
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use crate::cli::commands::QueueArgs;
 use crate::context::Context;
 use crate::error::CliError;
 use crate::format::json::{JsonQueueItem, json_queue_item, queue_state};
-use crate::format::{format_table, truncate_cell};
+use crate::format::{format_table, plural_s, table_header, truncate_cell};
 use crate::jenkins::models::QueueItemSummary;
 use crate::jenkins::urls::job_url_to_full_name;
 use crate::output::{emit_json_success, print_line, print_ok};
@@ -143,12 +143,7 @@ fn render_queue(items: &[QueueItemSummary], filter: &str) {
         return;
     }
     let now = Utc::now().timestamp_millis();
-    let mut rows = vec![
-        ["ID", "Job", "Queued", "State", "Why"]
-            .iter()
-            .map(|cell| cell.to_string())
-            .collect::<Vec<String>>(),
-    ];
+    let mut rows = vec![table_header(&["ID", "Job", "Queued", "State", "Why"])];
     for item in items {
         rows.push(vec![
             item.id.to_string(),
@@ -160,7 +155,7 @@ fn render_queue(items: &[QueueItemSummary], filter: &str) {
     }
     print_line(&format_table(&rows));
     if let [only] = items
-        && let Some(reason) = only.reason.as_deref().filter(|reason| !reason.is_empty())
+        && let Some(reason) = only.reason.as_deref().filter(|r| !r.is_empty())
     {
         print_line("");
         print_line(&format!("Why: {reason}"));
@@ -170,8 +165,11 @@ fn render_queue(items: &[QueueItemSummary], filter: &str) {
     } else {
         format!(" matching \"{filter}\"")
     };
-    let noun = if items.len() == 1 { "item" } else { "items" };
-    print_ok(&format!("{} queued {noun}{suffix}.", items.len()));
+    print_ok(&format!(
+        "{} queued item{}{suffix}.",
+        items.len(),
+        plural_s(items.len())
+    ));
 }
 
 /// `42s`, `3m 7s`, `2h 5m`, `1d 4h`.

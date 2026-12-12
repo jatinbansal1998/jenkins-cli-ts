@@ -52,12 +52,9 @@ pub fn normalize_controller_target_url(
     };
     let mut target =
         url::Url::parse(value.trim()).map_err(|_| invalid("Provide a full Jenkins URL."))?;
-    // An empty `?` or `#` counts as no query or fragment, as 1.x read it.
-    let has_query = target.query().is_some_and(|query| !query.is_empty());
-    let has_fragment = target
-        .fragment()
-        .is_some_and(|fragment| !fragment.is_empty());
-    if (target.scheme() != "http" && target.scheme() != "https")
+    let has_query = target.query().is_some_and(|q| !q.is_empty());
+    let has_fragment = target.fragment().is_some_and(|f| !f.is_empty());
+    if !matches!(target.scheme(), "http" | "https")
         || !target.username().is_empty()
         || target.password().is_some()
         || has_query
@@ -72,12 +69,14 @@ pub fn normalize_controller_target_url(
 
     let controller =
         url::Url::parse(controller_url).map_err(|_| invalid("Provide a full Jenkins URL."))?;
-    let controller_path = controller.path().trim_end_matches('/').to_string();
+    let controller_path = controller.path().trim_end_matches('/');
     let target_path = target.path().trim_end_matches('/').to_string();
     let inside = target.origin() == controller.origin()
         && (controller_path.is_empty()
             || target_path == controller_path
-            || target_path.starts_with(&format!("{controller_path}/")));
+            || target_path
+                .strip_prefix(controller_path)
+                .is_some_and(|rest| rest.starts_with('/')));
     if !inside {
         return Err(CliError::new(
             ErrorCode::CrossControllerUrl,
@@ -154,6 +153,24 @@ pub async fn resolve_job_targets(
     resolve_job_targets_inner(session, job, job_url, non_interactive, multiple, !multiple).await
 }
 
+pub async fn load_jobs_non_empty(session: &Session) -> Result<(Vec<JenkinsJob>, bool), CliError> {
+    let (cache, freshly_fetched) = load_jobs_checked(
+        &session.client,
+        &session.job_cache_env(),
+        &session.cache_dir,
+        false,
+    )
+    .await?;
+    if cache.jobs.is_empty() {
+        return Err(CliError::new(
+            ErrorCode::JobCacheEmpty,
+            "No jobs found in cache.",
+            vec!["Run `jenkins-cli list --refresh` to fetch jobs from Jenkins.".to_string()],
+        ));
+    }
+    Ok((cache.jobs, freshly_fetched))
+}
+
 async fn resolve_job_targets_inner(
     session: &Session,
     job: Option<&str>,
@@ -173,35 +190,14 @@ async fn resolve_job_targets_inner(
             job_label: url,
         }]);
     }
-    let (cache, freshly_fetched) = load_jobs_checked(
-        &session.client,
-        &session.job_cache_env(),
-        &session.cache_dir,
-        false,
-    )
-    .await?;
-    let jobs = cache.jobs;
-    if jobs.is_empty() {
-        return Err(CliError::new(
-            ErrorCode::JobCacheEmpty,
-            "No jobs found in cache.",
-            vec!["Run `jenkins-cli list --refresh` to fetch jobs from Jenkins.".to_string()],
-        ));
-    }
+    let (jobs, freshly_fetched) = load_jobs_non_empty(session).await?;
     let query = job.map(str::trim).unwrap_or_default();
-    if query.is_empty() && non_interactive {
+    let selected = if non_interactive && query.is_empty() {
         if !infer {
-            return Err(CliError::usage(
-                "Missing required --job.",
-                vec!["Pass --job <name> or use --job-url <url>.".to_string()],
-            ));
+            return Err(missing_job_error());
         }
-        let selected = infer_job_non_interactive(session, &jobs, freshly_fetched).await?;
-        let target = job_target(&selected)?;
-        record_repo_recent_for_session(session, &target.job_url).await;
-        return Ok(vec![target]);
-    }
-    let selected = if non_interactive {
+        vec![infer_job_non_interactive(session, &jobs, freshly_fetched).await?]
+    } else if non_interactive {
         vec![
             resolve_job_match_refreshing(
                 &session.client,
@@ -213,20 +209,15 @@ async fn resolve_job_targets_inner(
             .await?,
         ]
     } else {
-        // An unclear query opens the picker over every job, searching for it.
-        // Only a query that matched skips the picker: a one-job cache must
-        // not turn a typo into that job.
         let matched = if query.is_empty() {
             None
         } else {
             match resolve_job_match(query, &jobs) {
                 Ok(job) => Some(job),
-                Err(error)
-                    if matches!(error.code, ErrorCode::JobAmbiguous | ErrorCode::JobNotFound) =>
-                {
+                Err(e) if matches!(e.code, ErrorCode::JobAmbiguous | ErrorCode::JobNotFound) => {
                     None
                 }
-                Err(error) => return Err(error),
+                Err(e) => return Err(e),
             }
         };
         if let (Some(job), false) = (&matched, multiple) {
@@ -247,7 +238,7 @@ async fn resolve_job_targets_inner(
                 &session.env.jenkins_url,
                 &candidates,
                 multiple,
-                Some(query).filter(|query| !query.is_empty()),
+                Some(query).filter(|q| !q.is_empty()),
                 git,
             )? {
                 JobPickerResult::Selected(jobs) => jobs,
@@ -264,6 +255,13 @@ async fn resolve_job_targets_inner(
     Ok(targets)
 }
 
+fn missing_job_error() -> CliError {
+    CliError::usage(
+        "Missing required --job.",
+        vec!["Pass --job <name> or use --job-url <url>.".to_string()],
+    )
+}
+
 /// Runs non-interactive repo-aware inference against `jobs`, refetching the
 /// cache once on a miss when `already_refreshed` is false, and prints the
 /// visibility hint on stderr when a job is selected.
@@ -273,34 +271,31 @@ pub async fn infer_job_non_interactive(
     already_refreshed: bool,
 ) -> Result<JenkinsJob, CliError> {
     let Some(git) = session.git_context().filter(|g| !g.remotes.is_empty()) else {
-        return Err(CliError::usage(
-            "Missing required --job.",
-            vec!["Pass --job <name> or use --job-url <url>.".to_string()],
-        ));
+        return Err(missing_job_error());
     };
     let repo_keys: Vec<&str> = git.remotes.iter().map(|r| r.normalized.as_str()).collect();
     let recents = repo_recent_jobs(&session.cache_dir, &session.env.jenkins_url, &repo_keys);
-    match auto_select_non_interactive(git, jobs, &recents, already_refreshed) {
-        AutoSelect::Selected { job, hint } => {
-            output::print_hint(&hint);
-            Ok(job)
-        }
-        AutoSelect::Ambiguous(error) | AutoSelect::Missing(error) => Err(error),
-        AutoSelect::NeedsRefresh => {
-            let refreshed = fetch_and_cache_jobs(
-                &session.client,
-                &session.job_cache_env(),
-                &session.cache_dir,
-            )
-            .await?
-            .jobs;
-            match auto_select_non_interactive(git, &refreshed, &recents, true) {
-                AutoSelect::Selected { job, hint } => {
-                    output::print_hint(&hint);
-                    Ok(job)
-                }
-                AutoSelect::Ambiguous(error) | AutoSelect::Missing(error) => Err(error),
-                AutoSelect::NeedsRefresh => unreachable!("already_refreshed is true"),
+    let mut refreshed_jobs: Option<Vec<JenkinsJob>> = None;
+    let mut refreshed = already_refreshed;
+    loop {
+        let current = refreshed_jobs.as_deref().unwrap_or(jobs);
+        match auto_select_non_interactive(git, current, &recents, refreshed) {
+            AutoSelect::Selected { job, hint } => {
+                output::print_hint(&hint);
+                return Ok(job);
+            }
+            AutoSelect::Ambiguous(error) | AutoSelect::Missing(error) => return Err(error),
+            AutoSelect::NeedsRefresh => {
+                refreshed_jobs = Some(
+                    fetch_and_cache_jobs(
+                        &session.client,
+                        &session.job_cache_env(),
+                        &session.cache_dir,
+                    )
+                    .await?
+                    .jobs,
+                );
+                refreshed = true;
             }
         }
     }
@@ -314,17 +309,12 @@ pub async fn maybe_refresh_for_git_branch(
     jobs: Vec<JenkinsJob>,
     already_refreshed: bool,
 ) -> Result<Vec<JenkinsJob>, CliError> {
-    if already_refreshed {
-        return Ok(jobs);
-    }
-    let Some(git) = session.git_context() else {
-        return Ok(jobs);
-    };
-    if git.branch.is_none() || git.remotes.is_empty() {
-        return Ok(jobs);
-    }
-    let needs_refresh = rank_for_git(git, &jobs, &[], &[], true)
-        .is_some_and(|ranked| ranked.has_multibranch_parent && !ranked.has_branch_subjob_match);
+    let needs_refresh = !already_refreshed
+        && session
+            .git_context()
+            .filter(|g| g.branch.is_some() && !g.remotes.is_empty())
+            .and_then(|git| rank_for_git(git, &jobs, &[], &[], true))
+            .is_some_and(|r| r.has_multibranch_parent && !r.has_branch_subjob_match);
     if !needs_refresh {
         return Ok(jobs);
     }

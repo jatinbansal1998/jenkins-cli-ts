@@ -1,13 +1,13 @@
 //! `nodes`: agents with status, executor use and labels. Read-only.
 
 use super::open_session;
-use crate::cli::args::{GlobalArgs, flag};
+use crate::cli::args::GlobalArgs;
 use crate::cli::commands::NodesArgs;
 use crate::context::Context;
 use crate::error::CliError;
 use crate::format::json::json_nodes;
-use crate::format::{format_table, js_float, truncate_cell};
-use crate::jenkins::models::{NodeSummary, NodesSummary};
+use crate::format::{format_table, js_float, plural_s, table_header, truncate_cell};
+use crate::jenkins::models::NodeSummary;
 use crate::output::{emit_json_success, print_line, print_ok};
 use crate::session::OutputMode;
 
@@ -16,12 +16,11 @@ const STATUS_COLUMN_WIDTH: usize = 40;
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &NodesArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "nodes")?;
-    let offline_only = flag(args.offline_only, args.no_offline_only) == Some(true);
     let summary = session.client.list_nodes().await?;
     let nodes: Vec<NodeSummary> = summary
         .nodes
         .iter()
-        .filter(|node| !offline_only || node.offline || node.temporarily_offline)
+        .filter(|n| !args.offline_only || n.offline || n.temporarily_offline)
         .cloned()
         .collect();
     if session.mode == OutputMode::Json {
@@ -29,19 +28,14 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &NodesArgs) -> Result
         return Ok(());
     }
     if nodes.is_empty() {
-        print_ok(if offline_only {
+        print_ok(if args.offline_only {
             "no offline nodes"
         } else {
             "no nodes found"
         });
         return Ok(());
     }
-    let mut rows = vec![
-        ["Name", "Status", "Executors", "Labels"]
-            .iter()
-            .map(|cell| cell.to_string())
-            .collect::<Vec<String>>(),
-    ];
+    let mut rows = vec![table_header(&["Name", "Status", "Executors", "Labels"])];
     for node in &nodes {
         let labels = node.labels.join(", ");
         rows.push(vec![
@@ -59,15 +53,18 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &NodesArgs) -> Result
         ]);
     }
     print_line(&format_table(&rows));
-    print_ok(&format_summary(&summary));
+    print_ok(&format!(
+        "{} node{}, {} offline, {}/{} executors busy.",
+        summary.total_nodes,
+        plural_s(summary.total_nodes),
+        summary.offline_nodes,
+        js_float(summary.busy_executors),
+        js_float(summary.total_executors)
+    ));
     Ok(())
 }
 
 fn node_status(node: &NodeSummary) -> String {
-    let reason = node
-        .offline_cause_reason
-        .as_deref()
-        .filter(|reason| !reason.is_empty());
     let base = if node.temporarily_offline {
         "temp-offline"
     } else if node.offline {
@@ -75,23 +72,12 @@ fn node_status(node: &NodeSummary) -> String {
     } else {
         return "online".to_string();
     };
-    match reason {
+    match node
+        .offline_cause_reason
+        .as_deref()
+        .filter(|r| !r.is_empty())
+    {
         Some(reason) => format!("{base} ({reason})"),
         None => base.to_string(),
     }
-}
-
-fn format_summary(summary: &NodesSummary) -> String {
-    let noun = if summary.total_nodes == 1 {
-        "node"
-    } else {
-        "nodes"
-    };
-    format!(
-        "{} {noun}, {} offline, {}/{} executors busy.",
-        summary.total_nodes,
-        summary.offline_nodes,
-        js_float(summary.busy_executors),
-        js_float(summary.total_executors)
-    )
 }

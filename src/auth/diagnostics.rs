@@ -5,6 +5,7 @@
 //! thing being diagnosed, so expected failures are kept in the result rather
 //! than raised.
 
+use std::ops::Not;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,51 +13,23 @@ use reqwest::Method;
 use serde::Serialize;
 
 use super::keychain::{Keychain, account_for};
+use crate::cli::args::GlobalArgs;
 use crate::config::env::EnvSnapshot;
-use crate::config::file::{JenkinsConfig, ProfileConfig, TokenStorage, read_auth_config};
+use crate::config::file::{ProfileConfig, TokenStorage, read_auth_config};
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::jenkins::http::{
-    Http, HttpOptions, Redirects, SendRequest, basic_credentials, header_text,
+    Http, HttpOptions, Redirects, SendRequest, basic_credentials, header_text, is_html_body,
     sanitize_redirect_location,
 };
 use crate::logger::Logger;
 use crate::secret::Secret;
 use crate::session::extra_ca_files;
-use crate::util::{normalize_optional_string, normalize_url};
+use crate::util::{normalize_optional_string, normalize_url, parse_http_url};
 
 const AUTH_PROBE_TIMEOUT_MS: u64 = 10_000;
 
-/// The `--profile`/`--url`/`--user`/`--token` flags as passed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AuthOptions {
-    pub profile: Option<String>,
-    pub url: Option<String>,
-    pub user: Option<String>,
-    pub api_token: Option<String>,
-}
-
-impl AuthOptions {
-    fn has_direct_flag(&self) -> bool {
-        self.url.is_some() || self.user.is_some() || self.api_token.is_some()
-    }
-}
-
-/// Why the credentials cannot even be tried.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CredentialProblem {
-    pub code: ErrorCode,
-    pub message: String,
-    pub hints: Vec<String>,
-}
-
-impl CredentialProblem {
-    pub fn to_error(&self) -> CliError {
-        CliError::new(self.code, self.message.clone(), self.hints.clone())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CredentialResolution {
     pub profile_label: String,
@@ -68,32 +41,26 @@ pub struct CredentialResolution {
     pub token_storage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_present: Option<bool>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "Not::not")]
     pub keychain_read_error: bool,
     /// Never serialized: reports must not carry the token.
     #[serde(skip)]
     pub token: Option<String>,
     /// Only ever reported as an error, never in a success document.
     #[serde(skip)]
-    pub problem: Option<CredentialProblem>,
+    pub problem: Option<CliError>,
 }
 
 impl CredentialResolution {
     fn new(profile_label: &str) -> CredentialResolution {
         CredentialResolution {
             profile_label: profile_label.to_string(),
-            controller: None,
-            username: None,
-            token_storage: None,
-            token_present: None,
-            keychain_read_error: false,
-            token: None,
-            problem: None,
+            ..Default::default()
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProbeKind {
     Authenticated,
@@ -101,6 +68,7 @@ pub enum ProbeKind {
     Unauthorized,
     Forbidden,
     Redirect,
+    #[default]
     UnexpectedResponse,
     Timeout,
     NetworkError,
@@ -116,7 +84,7 @@ pub enum UnexpectedReason {
 }
 
 /// One `whoAmI` request's outcome. Field order is the `--json` order 1.x printed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeResult {
     pub kind: ProbeKind,
@@ -142,14 +110,7 @@ impl ProbeResult {
     fn bare(kind: ProbeKind) -> ProbeResult {
         ProbeResult {
             kind,
-            http_status: None,
-            content_type: None,
-            jenkins_version: None,
-            authenticated: None,
-            anonymous: None,
-            jenkins_user: None,
-            redirect_location: None,
-            unexpected_reason: None,
+            ..Default::default()
         }
     }
 }
@@ -167,73 +128,74 @@ pub struct AuthDiagnostics {
 
 /// Direct flags, then the named profile, then the default profile, then
 /// `JENKINS_*` variables: the precedence every command uses.
-pub fn resolve_auth_credentials(options: &AuthOptions, ctx: &Context) -> CredentialResolution {
-    let cli_url = normalize_optional_string(options.url.as_deref());
-    let cli_user = normalize_optional_string(options.user.as_deref());
-    let cli_token = normalize_optional_string(options.api_token.as_deref());
-    let requested_profile = normalize_optional_string(options.profile.as_deref());
+pub fn resolve_auth_credentials(global: &GlobalArgs, ctx: &Context) -> CredentialResolution {
+    let cli_url = normalize_optional_string(global.url.as_deref());
+    let cli_user = normalize_optional_string(global.user.as_deref());
+    let cli_token = normalize_optional_string(global.token.as_ref().map(Secret::expose));
+    let requested_profile = normalize_optional_string(global.profile.as_deref());
 
     match (cli_url, cli_user, cli_token) {
         (Some(url), Some(user), Some(token)) => return direct_credentials(&url, user, token),
-        (url, user, token) if options.has_direct_flag() => {
+        (url, user, token)
+            if global.url.is_some() || global.user.is_some() || global.token.is_some() =>
+        {
             return CredentialResolution {
-                controller: url.as_deref().and_then(|url| normalize_controller_url(url).ok()),
+                controller: url
+                    .as_deref()
+                    .and_then(|u| normalize_controller_url(u).ok()),
                 username: user,
                 token_storage: Some("Command line".to_string()),
                 token_present: Some(token.is_some()),
-                problem: Some(CredentialProblem {
-                    code: ErrorCode::InvalidUsage,
-                    message: "Incomplete direct Jenkins credentials.".to_string(),
-                    hints: vec![
-                        "Pass --url, --user, and --token together.".to_string(),
-                        "Or omit all three options to use a configured profile or environment credentials.".to_string(),
+                problem: Some(CliError::usage(
+                    "Incomplete direct Jenkins credentials.",
+                    [
+                        "Pass --url, --user, and --token together.",
+                        "Or omit all three options to use a configured profile or environment credentials.",
                     ],
-                }),
+                )),
                 ..CredentialResolution::new("Direct credentials")
             };
         }
         _ => {}
     }
 
-    let config: Option<JenkinsConfig> = match read_auth_config(&ctx.paths.config_file()) {
+    let config = match read_auth_config(&ctx.paths.config_file()) {
         Ok(config) => config,
         Err(_) => {
             return CredentialResolution {
-                problem: Some(CredentialProblem {
-                    code: ErrorCode::ConfigInvalid,
-                    message: "Unable to read the Jenkins CLI configuration.".to_string(),
-                    hints: vec!["Check the config file format and permissions.".to_string()],
-                }),
+                problem: Some(CliError::new(
+                    ErrorCode::ConfigInvalid,
+                    "Unable to read the Jenkins CLI configuration.",
+                    "Check the config file format and permissions.",
+                )),
                 ..CredentialResolution::new(requested_profile.as_deref().unwrap_or("Unknown"))
             };
         }
     };
 
+    let keychain = Keychain::from_env(&ctx.env);
     if let Some(requested) = requested_profile {
-        let Some(profile) = config
-            .as_ref()
-            .and_then(|config| config.profiles.get(&requested))
-        else {
-            return CredentialResolution {
-                problem: Some(CredentialProblem {
-                    code: ErrorCode::ProfileNotFound,
-                    message: format!("Profile \"{requested}\" is not configured."),
-                    hints: vec![
+        return match config.as_ref().and_then(|c| c.profiles.get(&requested)) {
+            Some(profile) => configured_profile(&requested, profile, &keychain),
+            None => CredentialResolution {
+                problem: Some(CliError::new(
+                    ErrorCode::ProfileNotFound,
+                    format!("Profile \"{requested}\" is not configured."),
+                    [
                         "Run `jenkins-cli auth list` to see configured profiles.".to_string(),
                         format!("Run `jenkins-cli auth login --profile {requested}` to create it."),
                     ],
-                }),
+                )),
                 ..CredentialResolution::new(&requested)
-            };
+            },
         };
-        return configured_profile(&requested, profile, &Keychain::from_env(&ctx.env));
     }
 
     if let Some(config) = &config
         && let Some(name) = config.default_profile_name()
         && let Some(profile) = config.profiles.get(&name)
     {
-        return configured_profile(&name, profile, &Keychain::from_env(&ctx.env));
+        return configured_profile(&name, profile, &keychain);
     }
     environment_credentials(&ctx.env)
 }
@@ -265,78 +227,59 @@ fn configured_profile(
     let in_keychain = profile.token_storage == Some(TokenStorage::Keychain);
     let username = normalize_optional_string(Some(&profile.jenkins_user));
     let Ok(controller) = normalize_controller_url(&profile.jenkins_url) else {
-        return invalid_controller(
-            profile_name,
-            username,
-            if in_keychain {
-                "OS secure store"
-            } else {
-                "Config file"
-            },
-            if in_keychain {
-                None
-            } else {
-                Some(normalize_optional_string(Some(profile.jenkins_api_token.expose())).is_some())
-            },
-        );
+        let storage = if in_keychain {
+            "OS secure store"
+        } else {
+            "Config file"
+        };
+        let present = (!in_keychain)
+            .then(|| normalize_optional_string(Some(profile.jenkins_api_token.expose())).is_some());
+        return invalid_controller(profile_name, username, storage, present);
+    };
+    let mut res = CredentialResolution {
+        controller: Some(controller.clone()),
+        username,
+        ..CredentialResolution::new(profile_name)
     };
     if !in_keychain {
         let token = normalize_optional_string(Some(profile.jenkins_api_token.expose()));
-        return CredentialResolution {
-            controller: Some(controller),
-            username,
-            token_storage: Some("Config file".to_string()),
-            token_present: Some(token.is_some()),
-            token,
-            ..CredentialResolution::new(profile_name)
-        };
+        res.token_storage = Some("Config file".to_string());
+        res.token_present = Some(token.is_some());
+        res.token = token;
+        return res;
     }
-
-    let label = keychain.label().to_string();
-    let read = account_for(profile_name, &controller)
-        .map_err(|_| ())
-        .and_then(|account| keychain.get_token(&account).map_err(|_| ()));
-    match read {
-        Ok(token) => {
+    res.token_storage = Some(keychain.label().to_string());
+    match account_for(profile_name, &controller)
+        .ok()
+        .and_then(|acc| keychain.get_token(&acc).ok())
+    {
+        Some(token) => {
             let token = normalize_optional_string(token.as_deref());
-            CredentialResolution {
-                controller: Some(controller),
-                username,
-                token_storage: Some(label),
-                token_present: Some(token.is_some()),
-                token,
-                ..CredentialResolution::new(profile_name)
-            }
+            res.token_present = Some(token.is_some());
+            res.token = token;
         }
-        Err(()) => CredentialResolution {
-            controller: Some(controller),
-            username,
-            token_storage: Some(label),
-            keychain_read_error: true,
-            ..CredentialResolution::new(profile_name)
-        },
+        None => res.keychain_read_error = true,
     }
+    res
 }
 
 fn environment_credentials(env: &EnvSnapshot) -> CredentialResolution {
     let raw_url = normalize_optional_string(env.jenkins_url.as_deref());
     let username = normalize_optional_string(env.jenkins_user.as_deref());
     let token = normalize_optional_string(env.jenkins_api_token.as_ref().map(Secret::expose));
-    let base = CredentialResolution {
+    let mut res = CredentialResolution {
         token_storage: Some("Environment variables".to_string()),
         token_present: Some(token.is_some()),
         ..CredentialResolution::new("Environment")
     };
     let Some(raw_url) = raw_url else {
-        return CredentialResolution {
-            username,
-            problem: Some(CredentialProblem {
-                code: ErrorCode::CredentialsMissing,
-                message: "Missing JENKINS_URL.".to_string(),
-                hints: vec!["Set JENKINS_URL or run `jenkins-cli auth login`.".to_string()],
-            }),
-            ..base
-        };
+        res.username = username;
+        res.problem = Some(CliError::new(
+            ErrorCode::CredentialsMissing,
+            "Missing JENKINS_URL.",
+            "Set JENKINS_URL or run `jenkins-cli auth login`.",
+        ));
+        return res;
     };
     let Ok(controller) = normalize_controller_url(&raw_url) else {
         return invalid_controller(
@@ -346,24 +289,18 @@ fn environment_credentials(env: &EnvSnapshot) -> CredentialResolution {
             Some(token.is_some()),
         );
     };
+    res.controller = Some(controller);
+    res.token = token;
     if username.is_none() {
-        return CredentialResolution {
-            controller: Some(controller),
-            token,
-            problem: Some(CredentialProblem {
-                code: ErrorCode::CredentialsMissing,
-                message: "Missing JENKINS_USER.".to_string(),
-                hints: vec!["Set JENKINS_USER or run `jenkins-cli auth login`.".to_string()],
-            }),
-            ..base
-        };
+        res.problem = Some(CliError::new(
+            ErrorCode::CredentialsMissing,
+            "Missing JENKINS_USER.",
+            "Set JENKINS_USER or run `jenkins-cli auth login`.",
+        ));
+    } else {
+        res.username = username;
     }
-    CredentialResolution {
-        controller: Some(controller),
-        username,
-        token,
-        ..base
-    }
+    res
 }
 
 fn invalid_controller(
@@ -376,20 +313,18 @@ fn invalid_controller(
         username,
         token_storage: Some(token_storage.to_string()),
         token_present,
-        problem: Some(CredentialProblem {
-            code: ErrorCode::ConfigInvalid,
-            message: "The Jenkins controller URL is invalid.".to_string(),
-            hints: vec!["Use a full http:// or https:// Jenkins URL.".to_string()],
-        }),
+        problem: Some(CliError::new(
+            ErrorCode::ConfigInvalid,
+            "The Jenkins controller URL is invalid.",
+            "Use a full http:// or https:// Jenkins URL.",
+        )),
         ..CredentialResolution::new(profile_label)
     }
 }
 
 /// The controller root without credentials, query or fragment.
 pub fn normalize_controller_url(value: &str) -> Result<String, CliError> {
-    let normalized = normalize_url(value)?;
-    let mut url = url::Url::parse(&normalized)
-        .map_err(|_| CliError::new(ErrorCode::ConfigInvalid, "Invalid JENKINS_URL.", vec![]))?;
+    let mut url = parse_http_url(&normalize_url(value)?)?;
     let _ = url.set_username("");
     let _ = url.set_password(None);
     url.set_query(None);
@@ -414,7 +349,7 @@ pub async fn probe_jenkins_identity(
         logger.register_secret(&encoded);
         headers.push(("Authorization".to_string(), format!("Basic {encoded}")));
     }
-    let http = match Http::new(HttpOptions {
+    let Ok(http) = Http::new(HttpOptions {
         base_url: controller.to_string(),
         user: username.unwrap_or_default().to_string(),
         token: Box::new(|| Ok(String::new())),
@@ -423,15 +358,13 @@ pub async fn probe_jenkins_identity(
         use_crumb: false,
         extra_ca_files,
         logger,
-    }) {
-        Ok(http) => http,
-        Err(_) => return ProbeResult::bare(ProbeKind::NetworkError),
+    }) else {
+        return ProbeResult::bare(ProbeKind::NetworkError);
     };
-    // One deadline for headers and body: a controller that sends 200 and then
-    // stalls must still end as a timeout.
+    // One deadline for headers and body: a controller that sends 200 and then stalls still times out.
     let deadline =
         tokio::time::Instant::now() + std::time::Duration::from_millis(AUTH_PROBE_TIMEOUT_MS);
-    let sent = http
+    let response = match http
         .send(&SendRequest {
             method: Method::GET,
             url: request_url.clone(),
@@ -441,17 +374,17 @@ pub async fn probe_jenkins_identity(
             retries: 0,
             context: "check Jenkins authentication".to_string(),
         })
-        .await;
-    let response = match sent {
-        Ok(response) => response,
-        Err(error) if error.code == ErrorCode::JenkinsTimeout => {
+        .await
+    {
+        Ok(r) => r,
+        Err(e) if e.code == ErrorCode::JenkinsTimeout => {
             return ProbeResult::bare(ProbeKind::Timeout);
         }
         Err(_) => return ProbeResult::bare(ProbeKind::NetworkError),
     };
 
     let status = response.status().as_u16();
-    let common = ProbeResult {
+    let mut result = ProbeResult {
         http_status: Some(status),
         content_type: normalize_optional_string(
             header_text(response.headers(), "content-type").as_deref(),
@@ -459,35 +392,27 @@ pub async fn probe_jenkins_identity(
         jenkins_version: normalize_optional_string(
             header_text(response.headers(), "x-jenkins").as_deref(),
         ),
-        ..ProbeResult::bare(ProbeKind::UnexpectedResponse)
+        ..Default::default()
     };
     match status {
         401 => {
-            return ProbeResult {
-                kind: ProbeKind::Unauthorized,
-                ..common
-            };
+            result.kind = ProbeKind::Unauthorized;
+            return result;
         }
         403 => {
-            return ProbeResult {
-                kind: ProbeKind::Forbidden,
-                ..common
-            };
+            result.kind = ProbeKind::Forbidden;
+            return result;
         }
         300..=399 => {
-            let location = header_text(response.headers(), "location").unwrap_or_default();
-            return ProbeResult {
-                kind: ProbeKind::Redirect,
-                redirect_location: sanitize_redirect_location(&location, &request_url),
-                ..common
-            };
+            let loc = header_text(response.headers(), "location").unwrap_or_default();
+            result.kind = ProbeKind::Redirect;
+            result.redirect_location = sanitize_redirect_location(&loc, &request_url);
+            return result;
         }
         200 => {}
         _ => {
-            return ProbeResult {
-                unexpected_reason: Some(UnexpectedReason::HttpStatus),
-                ..common
-            };
+            result.unexpected_reason = Some(UnexpectedReason::HttpStatus);
+            return result;
         }
     }
 
@@ -496,70 +421,49 @@ pub async fn probe_jenkins_identity(
         Ok(Err(_)) => return ProbeResult::bare(ProbeKind::NetworkError),
         Err(_) => return ProbeResult::bare(ProbeKind::Timeout),
     };
-    // Drop a leading BOM, as 1.x's UTF-8 decoding did: reqwest keeps it, and
-    // serde_json rejects it.
+    // Drop a leading BOM: reqwest keeps it, and serde_json rejects it.
     let body = body.strip_prefix('\u{feff}').unwrap_or(&body);
-    if is_html(common.content_type.as_deref(), body) {
-        return ProbeResult {
-            unexpected_reason: Some(UnexpectedReason::Html),
-            ..common
-        };
+    if is_html(result.content_type.as_deref(), body) {
+        result.unexpected_reason = Some(UnexpectedReason::Html);
+        return result;
     }
     let Ok(identity) = serde_json::from_str::<serde_json::Value>(body) else {
-        return ProbeResult {
-            unexpected_reason: Some(UnexpectedReason::MalformedJson),
-            ..common
-        };
+        result.unexpected_reason = Some(UnexpectedReason::MalformedJson);
+        return result;
     };
-    // Untyped on purpose: each field is checked for its type independently,
-    // and a wrong type is a finding to report, not a parse failure.
-    let authenticated = identity
+    // Untyped on purpose: each field is checked for its type independently.
+    result.authenticated = identity
         .get("authenticated")
         .and_then(serde_json::Value::as_bool);
-    let anonymous = identity
+    result.anonymous = identity
         .get("anonymous")
         .and_then(serde_json::Value::as_bool);
-    let jenkins_user =
+    result.jenkins_user =
         normalize_optional_string(identity.get("name").and_then(serde_json::Value::as_str));
-    let with_fields = ProbeResult {
-        authenticated,
-        anonymous,
-        jenkins_user: jenkins_user.clone(),
-        ..common
-    };
-    if authenticated == Some(true) && anonymous == Some(false) && jenkins_user.is_some() {
-        return ProbeResult {
-            kind: ProbeKind::Authenticated,
-            ..with_fields
-        };
+    if result.authenticated == Some(true)
+        && result.anonymous == Some(false)
+        && result.jenkins_user.is_some()
+    {
+        result.kind = ProbeKind::Authenticated;
+    } else if result.authenticated == Some(false) && result.anonymous == Some(true) {
+        result.kind = ProbeKind::Anonymous;
+    } else {
+        result.unexpected_reason = Some(UnexpectedReason::IdentityShape);
     }
-    if authenticated == Some(false) && anonymous == Some(true) {
-        return ProbeResult {
-            kind: ProbeKind::Anonymous,
-            ..with_fields
-        };
-    }
-    ProbeResult {
-        unexpected_reason: Some(UnexpectedReason::IdentityShape),
-        ..with_fields
-    }
+    result
 }
 
 fn is_html(content_type: Option<&str>, body: &str) -> bool {
-    if content_type.is_some_and(|value| value.to_lowercase().contains("text/html")) {
-        return true;
-    }
-    let start = body.trim_start().to_lowercase();
-    start.starts_with("<!doctype") && start["<!doctype".len()..].trim_start().starts_with("html")
-        || start.starts_with("<html")
-            && start[5..]
-                .chars()
-                .next()
-                .is_some_and(|next| next == '>' || next.is_whitespace())
+    is_html_body(content_type.unwrap_or(""), body)
+        || body
+            .trim_start()
+            .to_lowercase()
+            .strip_prefix("<!doctype")
+            .is_some_and(|r| r.trim_start().starts_with("html"))
 }
 
-pub async fn diagnose_authentication(options: &AuthOptions, ctx: &Context) -> AuthDiagnostics {
-    let credentials = resolve_auth_credentials(options, ctx);
+pub async fn diagnose_authentication(global: &GlobalArgs, ctx: &Context) -> AuthDiagnostics {
+    let mut credentials = resolve_auth_credentials(global, ctx);
     let probe = match &credentials.controller {
         Some(controller) => Some(
             probe_jenkins_identity(
@@ -578,12 +482,10 @@ pub async fn diagnose_authentication(options: &AuthOptions, ctx: &Context) -> Au
         && credentials.token_present == Some(true)
         && probe
             .as_ref()
-            .is_some_and(|probe| probe.kind == ProbeKind::Authenticated);
+            .is_some_and(|p| p.kind == ProbeKind::Authenticated);
+    credentials.token = None;
     AuthDiagnostics {
-        credentials: CredentialResolution {
-            token: None,
-            ..credentials
-        },
+        credentials,
         config_file: ctx.paths.config_file().display().to_string(),
         probe,
         success,
