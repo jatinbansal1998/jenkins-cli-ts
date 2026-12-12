@@ -67,7 +67,7 @@ env_snapshot! {
     no_color: String => "NO_COLOR",
     force_color: String => "FORCE_COLOR",
     term: String => "TERM",
-    ts_keyring_backend: String => "TS_KEYRING_BACKEND",
+    jenkins_cli_keyring_backend: String => "JENKINS_CLI_KEYRING_BACKEND",
     dbus_session_bus_address: String => "DBUS_SESSION_BUS_ADDRESS",
     xdg_runtime_dir: String => "XDG_RUNTIME_DIR",
     ssl_cert_file: String => "SSL_CERT_FILE",

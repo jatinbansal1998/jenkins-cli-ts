@@ -10,16 +10,38 @@ lists everything since the previous stable release, including its prereleases.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-12
+
+Everything since 1.1.1, including 2.0.0-rc.1 through 2.0.0-rc.7.
+
 ### Added
 
+- Local git repo job inference: running inside a git checkout infers and ranks
+  matching Jenkins jobs from the current branch, ordered remotes (tracking
+  remote, `upstream`, `origin`, then the rest), and module path prefix. The
+  interactive picker opens ranked for the repo (`from git: <owner/repo> @
+  <branch>`) with `(last: <branch>)` per candidate, and `build` puts the
+  current git branch first labelled `(current git branch)`. Non-interactive and
+  `--json` runs auto-select only a unique multibranch branch sub-job (never a
+  plain or deploy job), refresh the job cache once on a miss, print one stderr
+  `HINT: Job …`, allow `--build N` without `--job` when inferred, and fail with
+  `JOB_AMBIGUOUS` or `Missing required --job.` otherwise. Explicit job/build/queue
+  selectors always win; `create`, `config`, `list`, and multi-job `status` stay
+  opted out. Job-cache refreshes extract `remotes` and `lastBuiltBranch` from
+  `lastBuild.actions` with zero extra API calls (and strip them from
+  `list --json`).
 - `auth login --token-stdin` reads the Jenkins API token from standard input so
-  scripted logins keep secrets out of process arguments and shell history.
+  scripted logins keep secrets out of process arguments and shell history. It
+  trims surrounding whitespace, rejects empty, multi-line, or TTY stdin as well
+  as `--token`, and implies `--non-interactive`.
 - `lint [file]` validates a Declarative Jenkinsfile on the controller
   before you push it (default `./Jenkinsfile`, `-` for stdin). Errors print
   as `ERROR: file:line:column: message` and exit `1`; `--json` returns `valid` and
   `errors` with `line` and `column`. A Scripted Pipeline fails with
   `JENKINSFILE_NOT_DECLARATIVE` (exit 2), a controller without the
   Declarative plugin with `LINT_UNAVAILABLE` (exit 4).
+- Installable agent skill at `skills/jenkins-cli/SKILL.md`
+  (`npx skills add jatinbansal1998/jenkins-cli`).
 - `history --json` answers "what ran, did it pass, what shipped" in one
   call. Each build gains `changeSets` (its commits, up to 20, with
   `changesTruncated`), `failure` (the worst stage and failed step), and
@@ -40,24 +62,18 @@ lists everything since the previous stable release, including its prereleases.
   filter, Jenkins is asked for up to 200 commits per repo so matches past
   the limit are found. In `history`, the repo filters also pick whose branch
   `resolvedBranch` reports when checkouts disagree.
-- `status --json` reports `resolvedBranch` too.
+- `status --json` and `wait --json` report `resolvedBranch` too.
 
 ### Changed
 
-- The `history` table's Branch column shows the resolved branch, so jobs
-  without a branch parameter show their checkout's branch instead of `-`.
-- Only the command that starts a background job cache refresh prints
-  "Job cache is … old; refreshing it in the background". Commands that ran
-  while that refresh was still going printed it again each time.
-- The interactive `logs` build picker no longer fetches Pipeline stages for
-  the ten builds it lists, which it never showed.
-
-- 2.0.0: the CLI is rewritten in Rust. Commands, flags, `--json` / `--jsonl`
-  shapes, exit codes, the config file and keychain entries are unchanged, and
-  release asset names stay the same, so `jenkins-cli update` and
-  `brew upgrade` move 1.x installs onto it. The Linux x64 binary is about
-  12 MB instead of about 100 MB. Help text, prompt styling and some parser edge cases differ
-  slightly, hence the major version.
+- Rewritten in Rust. Commands, flags, `--json` / `--jsonl` shapes, exit codes,
+  the config file and keychain entries are unchanged, and release asset names
+  stay the same, so `jenkins-cli update` and `brew upgrade` move 1.x installs
+  onto it. The `v2.0.0` Linux x64 binary is 11.9 MB (was 120.3 MB in `v1.1.1`).
+  Help text, prompt styling and some parser edge cases differ slightly, hence
+  the major version.
+- Every Jenkins HTTP request now sends `Accept-Encoding: gzip` and decodes
+  compressed responses transparently, shrinking the job list 22–26× on the wire.
 - `--version` names the release asset without the Bun prefix, for example
   `2.0.0 (linux-x64-musl)` instead of `1.1.1 (bun-linux-x64-musl)`.
 - `update` finds releases by the repository's numeric ID instead of its
@@ -75,7 +91,8 @@ lists everything since the previous stable release, including its prereleases.
   prompt failed". This includes `cancel`, which then cancels without asking.
   `auth` is the exception: there `--non-interactive` also means consent, as
   `auth logout` then deletes credentials without asking, so it stays
-  explicit.
+  explicit. Interactive prompts also require stdin to be a terminal so
+  redirected stdin (`< /dev/null`) inside a PTY fails fast instead of hanging.
 - When stdout is not a terminal, `logs` (text and `--jsonl` chunks) and
   `replay --follow` drop Jenkins' hidden console notes
   (`ESC[8mha:////…ESC[0m` in front of `[Pipeline]` lines), and `--grep`
@@ -91,18 +108,39 @@ lists everything since the previous stable release, including its prereleases.
   saying how old it was. `data` is unchanged.
 - The job cache starts a background refresh once it is older than 3 hours
   instead of 24. The command that notices still returns the cached data,
-  however old; run `list --refresh` when you need fresh data.
+  however old; run `list --refresh` when you need fresh data. Only the command
+  that starts the background refresh prints the "Job cache is … old" notice.
+- The `history` table's Branch column shows the resolved branch, so jobs
+  without a branch parameter show their checkout's branch instead of `-`.
+- The interactive `logs` build picker no longer fetches Pipeline stages for
+  the ten builds it lists, which it never showed.
 - Every trigger reports a queued build as "Build queued for JOB. Track at
   JOB_URL."; the history menu's rebuild named the queue item instead, and
   the post-build "Rerun same inputs" left out where to track it. A failed
   read of the job's last build before a trigger now stops the command
   before anything is posted; `build` used to ignore it.
+- The repository is now `jatinbansal1998/jenkins-cli` (was `jenkins-cli-ts`;
+  old links redirect).
 
 ### Fixed
 
-These bugs were in 1.x too; 2.0.0 fixes them on purpose because scripts and
-agents hit them often.
-
+- `auth login --profile <existing> --protected` now applies other supplied
+  flags (`--token-stdin`, `--url`, `--user`, `--branch-param`, `--no-keychain`)
+  instead of returning early after updating protection.
+- `wait --json` and `wait --non-interactive` no longer enable interactive watch
+  controls (`HINT: Controls:`) when run in a terminal.
+- `status <exact-job-name>` (and other exact job matches) skips the interactive
+  job picker instead of opening a one-item list.
+- `help <unknown-arg> --json` and `help <unknown-arg> --full` reject unknown
+  positional arguments with `INVALID_USAGE` (exit 2) instead of printing help.
+- When a build had more than 20 commits in one repo, `history` and `changes`
+  now fetch full commit IDs in one extra request so `--repo` and
+  `changesSincePrevious` keep the checkout attribution.
+- `logs --queue-url`, `wait --queue-url`, and `replay --follow` fail with
+  `QUEUE_ITEM_NOT_FOUND` (exit 4) instead of hanging forever once Jenkins
+  forgets a queue item; `wait --timeout` stops at the deadline instead of
+  waiting for the next poll; `build --watch --json` reports an empty build
+  result as `UNKNOWN`.
 - `build` of a parameterized job without `--param` (also `--without-params`
   and `--job-url`) failed with HTTP 400 "This page expects a form
   submission". It now triggers `buildWithParameters`, so Jenkins applies the
@@ -154,6 +192,162 @@ agents hit them often.
   the post-build menus, also acted on the job's running build or newest queue item; they
   now act only on a build newer than that read, and until one starts say
   "The triggered build has not started yet; nothing was done."
+
+## [2.0.0-rc.7] - 2026-12-12
+
+### Added
+
+- `auth login --token-stdin` reads the Jenkins API token from standard input.
+
+### Fixed
+
+- `auth login --profile <existing> --protected` applies other supplied flags;
+  interactive prompts require stdin to be a terminal.
+- `wait --json` and `wait --non-interactive` no longer print interactive watch
+  controls; exact `status` targets skip the picker; `help <unknown> --json` and
+  `--full` exit `2` with `INVALID_USAGE`.
+
+## [2.0.0-rc.6] - 2026-12-12
+
+No CLI behaviour change; soak build after an internal Rust codebase
+simplification (−4,875 production lines across `src/`).
+
+## [2.0.0-rc.5] - 2026-12-11
+
+### Added
+
+- Local git repo job inference and ranking for interactive pickers and
+  non-interactive multibranch runs.
+- `lint [file]` to validate Declarative Jenkinsfiles against Jenkins.
+- Installable agent skill at `skills/jenkins-cli/SKILL.md`.
+
+### Changed
+
+- Every Jenkins HTTP request sends `Accept-Encoding: gzip` and decodes
+  compressed responses transparently.
+
+## [2.0.0-rc.4] - 2026-12-11
+
+### Fixed
+
+- `history` and `changes` keep checkout attribution and `--repo` filtering when
+  a build has more than 20 commits in one repo.
+
+## [2.0.0-rc.3] - 2026-12-11
+
+### Added
+
+- Single-call `history --json` (`changeSets`, `failure`, `resolvedBranch`,
+  `previousSha`, `changesSincePrevious`, `oldestRetainedBuild`), `--no-changes`,
+  `--no-stages`, and commit filters (`--repo`, `--author`, `--message`, plus
+  `--exclude-*`).
+
+### Fixed
+
+- Rebuilds (`rerun` and menu rebuilds) capture the job's last build before
+  triggering so watches follow their own build; `logs --queue-url`,
+  `wait --queue-url`, and `replay --follow` fail with `QUEUE_ITEM_NOT_FOUND`
+  when Jenkins forgets a queue item; `wait --timeout` stops at the deadline.
+
+## [2.0.0-rc.2] - 2026-12-11
+
+### Changed
+
+- `list --json` adds top-level `cachedAt`; background job-cache refresh runs
+  after 3 hours instead of 24.
+
+### Fixed
+
+- `run` and `cancel` read executors for concurrent builds; folder URLs fail
+  with `JOB_NOT_FOUND`; `build --branch` validates the branch parameter;
+  `queue --job` matches full names; `logs --stage` matches case-insensitively;
+  `build --job-url` enforces `CROSS_CONTROLLER_URL`; HTTP 404 errors quote only
+  the message; `wait --json` on `--timeout` reports the build as still running.
+
+## [2.0.0-rc.1] - 2026-12-10
+
+### Changed
+
+- First Rust soak release: native Rust binary, repo-ID self-update with SHA-256
+  verification, macOS `/usr/bin/security` stdin writes, automatic
+  non-interactive mode without a TTY, hidden console-note stripping when piped,
+  and `<file>.flock` state locks.
+
+### Fixed
+
+- Parameterized `build` without `--param` uses `buildWithParameters`,
+  `wait --job` follows queued builds, cache misses refresh once, `rerun` omits
+  password parameters, `logs --tail` counts filtered lines, and `logs --failed`
+  matches `UNSTABLE` and `ABORTED` stages.
+
+## [1.1.1] - 2026-12-10
+
+Everything since 1.1.0, including 1.1.1-rc.1 and 1.1.1-rc.2.
+
+### Changed
+
+- Detached background job-cache refreshes pass the Jenkins API token on stdin
+  instead of in an environment variable.
+- Built on Bun 1.4.5 with locked dependency installs, 3-day npm release-age
+  gating, built-in semver version comparison, and ~1,600 lines of dead code
+  removed.
+
+### Fixed
+
+- Locked macOS keychains no longer stall every command for ~10 seconds during
+  plaintext-token migration.
+- Non-string Pipeline error messages from Jenkins are ignored instead of
+  crashing the command.
+
+## [1.1.1-rc.2] - 2026-12-09
+
+### Fixed
+
+- Non-string Pipeline error messages from Jenkins are ignored instead of
+  crashing the command; ~1,600 lines of dead code removed.
+
+## [1.1.1-rc.1] - 2026-12-03
+
+### Changed
+
+- Detached background job-cache refreshes receive the API token on stdin
+  instead of an environment variable; built on Bun 1.4.5 with locked installs.
+
+### Fixed
+
+- Locked macOS keychains no longer stall commands for ~10 seconds during
+  plaintext-token migration.
+
+## [1.1.0] - 2026-10-23
+
+Everything since 1.0.0, including 1.1.0-rc.1 through 1.1.0-rc.4.
+
+### Added
+
+- `replay` command to rerun a Pipeline build with an edited Jenkinsfile without
+  committing it (`--print-script`, `--print-loaded`, `--script`, `--loaded`,
+  `--follow`, `--json`).
+- `config --apply FILE` (or `-` for stdin) to replace a job's or folder's
+  `config.xml`; `create --config` also accepts `-` for stdin.
+- `JENKINS_HTTP_ERROR` errors in `--json` output carry `details.httpStatus`.
+
+### Changed
+
+- Watches (`build --watch`, `wait`, `replay --follow`, non-interactive
+  `status --watch`) exit `7` for `UNSTABLE`, `8` for `ABORTED`, and `9` for
+  `NOT_BUILT` (`1` stays for `FAILURE`).
+- `build --watch`, `status --watch`, and `wait` poll from 1s up to 5s (or fixed
+  `--interval <dur>`) and ride out Jenkins restarts (HTTP 502/503/504 and
+  connection errors) for up to 10 minutes.
+- Built on Bun 1.4.4.
+
+### Fixed
+
+- `create --copy-from` saves copied jobs (and jobs inside copied folders) so
+  they can be built right away, and sends XML as UTF-8.
+- `build --watch` and `wait` follow only their own queued build and end with
+  `ABORTED` if the queue item is cancelled; `logs --queue-url` stops with
+  `NO_ACTIVE_BUILD` on cancellation.
 
 ## [1.1.0-rc.4] - 2026-10-19
 
@@ -916,7 +1110,19 @@ No CLI behaviour change.
 
 - Backspace and Delete in the interactive branch picker under Bun.
 
-[Unreleased]: https://github.com/jatinbansal1998/jenkins-cli/compare/v1.1.0-rc.4...HEAD
+[Unreleased]: https://github.com/jatinbansal1998/jenkins-cli/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v2.0.0
+[2.0.0-rc.7]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v2.0.0-rc.7
+[2.0.0-rc.6]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v2.0.0-rc.6
+[2.0.0-rc.5]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v2.0.0-rc.5
+[2.0.0-rc.4]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v2.0.0-rc.4
+[2.0.0-rc.3]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v2.0.0-rc.3
+[2.0.0-rc.2]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v2.0.0-rc.2
+[2.0.0-rc.1]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v2.0.0-rc.1
+[1.1.1]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.1.1
+[1.1.1-rc.2]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.1.1-rc.2
+[1.1.1-rc.1]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.1.1-rc.1
+[1.1.0]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.1.0
 [1.1.0-rc.4]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.1.0-rc.4
 [1.1.0-rc.3]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.1.0-rc.3
 [1.1.0-rc.2]: https://github.com/jatinbansal1998/jenkins-cli/releases/tag/v1.1.0-rc.2

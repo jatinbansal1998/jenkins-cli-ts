@@ -400,12 +400,12 @@ pub fn write_config(
 mod tests {
     use super::*;
 
-    const LEGACY: &str = include_str!("../../tests/fixtures/ts-golden/config/legacy-flat.json");
+    const LEGACY: &str = include_str!("../../tests/fixtures/cli-golden/config/legacy-flat.json");
     const MIGRATED: &str =
-        include_str!("../../tests/fixtures/ts-golden/config/legacy-flat.migrated.json");
+        include_str!("../../tests/fixtures/cli-golden/config/legacy-flat.migrated.json");
 
     #[test]
-    fn profiles_are_read_in_typescript_object_order() {
+    fn profiles_are_read_in_js_object_order() {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Resolved {
@@ -413,9 +413,9 @@ mod tests {
             default_profile: String,
         }
         let input = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/ts-golden/config/profile-order.json");
+            .join("tests/fixtures/cli-golden/config/profile-order.json");
         let expected: Resolved = serde_json::from_str(include_str!(
-            "../../tests/fixtures/ts-golden/config/profile-order.resolved.json"
+            "../../tests/fixtures/cli-golden/config/profile-order.resolved.json"
         ))
         .unwrap();
         let config = read_config(&input).unwrap().unwrap().config;

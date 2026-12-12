@@ -18,7 +18,7 @@ const withoutCredentialEnv = {
   JENKINS_URL: undefined,
   JENKINS_USER: undefined,
   JENKINS_API_TOKEN: undefined,
-  TS_KEYRING_BACKEND: undefined,
+  JENKINS_CLI_KEYRING_BACKEND: undefined,
 };
 
 async function jenkinsGet(path: string): Promise<Response> {

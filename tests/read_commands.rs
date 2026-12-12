@@ -19,7 +19,7 @@ fn cli(home: &TempDir, server: &MockServer) -> Command {
         .env_clear()
         .env("HOME", home.path())
         .env("NO_COLOR", "1")
-        .env("TS_KEYRING_BACKEND", "null")
+        .env("JENKINS_CLI_KEYRING_BACKEND", "null")
         .env("JENKINS_CLI_CONFIG_DIR", home.path().join("config"))
         .env("XDG_CACHE_HOME", home.path().join("cache"))
         .env("JENKINS_URL", server.uri())

@@ -130,17 +130,7 @@ impl Logger {
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let remove = if name == "analytics-id" {
-                true
-            } else if name == "api.log" {
-                entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .is_ok_and(|t| DateTime::<Utc>::from(t) <= cutoff)
-            } else {
-                dated_log_date(&name).is_some_and(|d| d < cutoff_date)
-            };
-            if remove {
+            if dated_log_date(&name).is_some_and(|d| d < cutoff_date) {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -238,7 +228,6 @@ mod tests {
             "error-2026-12-03.log",
             "api-2026-12-04.log",
             "notes.log",
-            "analytics-id",
         ] {
             fs::write(dir.path().join(name), "x").unwrap();
         }

@@ -263,7 +263,7 @@ describe.skipIf(!integrationEnabled)(
             JENKINS_URL: undefined,
             JENKINS_USER: undefined,
             JENKINS_API_TOKEN: undefined,
-            TS_KEYRING_BACKEND: undefined,
+            JENKINS_CLI_KEYRING_BACKEND: undefined,
           };
           const login = await runCli(
             home,
@@ -325,7 +325,7 @@ describe.skipIf(!integrationEnabled)(
           // commands read the keychain: a fresh-cache list must not.
           const withoutKeychain = {
             ...withoutCredentialEnv,
-            TS_KEYRING_BACKEND: "null",
+            JENKINS_CLI_KEYRING_BACKEND: "null",
           };
           const cachedJobs = parseJson<{ data: Array<{ name: string }> }>(
             await runCli(

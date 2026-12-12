@@ -654,7 +654,7 @@ stage('Test') {
           JENKINS_USER: undefined,
           JENKINS_API_TOKEN: undefined,
           JENKINS_BRANCH_PARAM: undefined,
-          TS_KEYRING_BACKEND: "null",
+          JENKINS_CLI_KEYRING_BACKEND: "null",
         };
         // `auth login` reads the token only from --token or a prompt.
         await runCli(
@@ -709,7 +709,7 @@ stage('Test') {
         JENKINS_URL: undefined,
         JENKINS_USER: undefined,
         JENKINS_API_TOKEN: undefined,
-        TS_KEYRING_BACKEND: "null",
+        JENKINS_CLI_KEYRING_BACKEND: "null",
       };
       const login = await runPiped(
         home,

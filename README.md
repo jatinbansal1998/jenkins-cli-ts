@@ -369,10 +369,11 @@ The full list of error codes and their exit codes is in
 
 ## Performance
 
-`v2.0.0-rc.4` (Rust) against `v1.1.1`, the last TypeScript release. Medians of
-30 runs on a 4 vCPU AMD EPYC Linux VM against a local Jenkins 2.568.1, warm job
-cache, output to `/dev/null`. Wall time from `hyperfine -N --warmup 3`, CPU
-time (user + sys) from `wait4()`, peak memory from `/usr/bin/time -v`.
+Measured on `v2.0.0-rc.4` (Rust) against `v1.1.1`, the last TypeScript release.
+Medians of 30 runs on a 4 vCPU AMD EPYC Linux VM against a local Jenkins
+2.568.1, warm job cache, output to `/dev/null`. Wall time from `hyperfine -N
+--warmup 3`, CPU time (user + sys) from `wait4()`, peak memory from
+`/usr/bin/time -v`.
 
 | Command                            | Wall time, TS → Rust  | CPU time, TS → Rust   | Peak memory, TS → Rust |
 | ---------------------------------- | --------------------- | --------------------- | ---------------------- |
@@ -384,9 +385,10 @@ time (user + sys) from `wait4()`, peak memory from `/usr/bin/time -v`.
 | `logs --tail 200` (4.9 MB console) | 70.3 → 48.6 ms (1.4×) | 75.9 → 4.25 ms (18×)  | 84.3 → 9.6 MiB         |
 | `auth status --json`               | 25.5 → 2.85 ms (8.9×) | 37.0 → 2.43 ms (15×)  | 67.3 → 8.5 MiB         |
 
-The linux-x64 binary is 12.0 MB (was 120.3 MB) and its gzip tarball 5.0 MB
-(was 56.5 MB). Commands that call Jenkins gain less wall time because most of
-it is spent waiting on the controller: `logs` takes 49 ms but only 4 ms of CPU.
+The `v2.0.0` linux-x64 binary is 11.9 MB (was 120.3 MB in `v1.1.1`) and its
+gzip tarball 5.0 MB (was 56.5 MB). Commands that call Jenkins gain less wall
+time because most of it is spent waiting on the controller: `logs` takes 49 ms
+but only 4 ms of CPU.
 
 ### Compressed responses
 

@@ -12,10 +12,10 @@ struct Vector {
 }
 
 #[test]
-fn account_names_match_typescript() {
+fn account_names_match_1x_golden() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/ts-golden/keychain-accounts.json"
+        "/tests/fixtures/cli-golden/keychain-accounts.json"
     );
     let vectors: Vec<Vector> =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();

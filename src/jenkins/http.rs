@@ -1,7 +1,7 @@
 //! HTTP transport for the Jenkins API: authentication, header deadlines,
 //! transport retries, CSRF crumbs and the error mapping every command shows.
 //!
-//! Write rules (AGENTS.md, plan §3): a non-idempotent POST (trigger a build,
+//! Write rules (AGENTS.md): a non-idempotent POST (trigger a build,
 //! create an item, submit an input, replay) commits on the server even when
 //! the response is lost, so it is never transport retried. That is why
 //! [`WriteKind`] has no default: every POST names which kind it is.

@@ -34,36 +34,55 @@ jobs:
         with:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 20
 
       # A release commit only bumps the version on top of a main commit that
       # Post-merge Tests already ran on every OS, so rerunning the tests here
-      # would repeat that run. Any other tag, or a parent without a green
-      # post-merge run, still runs them.
+      # would repeat that run. Walk past consecutive version-only release
+      # commits (for example promoting v2.0.0-rc.7 directly to v2.0.0) so we
+      # check the tested code commit beneath them.
       - name: Check whether main CI already tested this code
         id: tested
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          parent="$(git rev-parse HEAD^)"
-          old="$(git show HEAD^:Cargo.toml | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)"
-          new="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
-          # Exactly the package's version line in Cargo.toml and Cargo.lock,
-          # nothing else: a dependency bump in Cargo.lock is a code change.
-          expected="$(printf -- '-version = "%s"\n+version = "%s"\n-version = "%s"\n+version = "%s"' "$old" "$new" "$old" "$new")"
-          changed="$(git diff -U0 HEAD^ HEAD | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' || true)"
-          files="$(git diff --name-only HEAD^ HEAD | sort | tr '\n' ' ')"
-          if [ "$old" = "$new" ] || [ "$files" != "Cargo.lock Cargo.toml " ] || [ "$changed" != "$expected" ]; then
+          is_version_only_commit() {
+            local commit="$1"
+            local parent="$2"
+            local old new expected changed files
+            old="$(git show "${parent}:Cargo.toml" | awk -F'"' '!found && /^version = "/ { print $2; found=1 }')"
+            new="$(git show "${commit}:Cargo.toml" | awk -F'"' '!found && /^version = "/ { print $2; found=1 }')"
+            # Exactly the package's version line in Cargo.toml and Cargo.lock,
+            # nothing else: a dependency bump in Cargo.lock is a code change.
+            expected="$(printf -- '-version = "%s"\n+version = "%s"\n-version = "%s"\n+version = "%s"' "$old" "$new" "$old" "$new")"
+            changed="$(git diff -U0 "$parent" "$commit" | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' || true)"
+            files="$(git diff --name-only "$parent" "$commit" | sort | tr '\n' ' ')"
+            [ -n "$old" ] && [ -n "$new" ] && [ "$old" != "$new" ] && [ "$files" = "Cargo.lock Cargo.toml " ] && [ "$changed" = "$expected" ]
+          }
+
+          cur="$(git rev-parse HEAD)"
+          steps=0
+          while git rev-parse -q --verify "${cur}^" >/dev/null && ! git rev-parse -q --verify "${cur}^2" >/dev/null; do
+            parent="$(git rev-parse "${cur}^")"
+            if ! is_version_only_commit "$cur" "$parent"; then
+              break
+            fi
+            cur="$parent"
+            steps=$((steps + 1))
+          done
+
+          if [ "$steps" -eq 0 ]; then
             echo "The tagged commit changes more than the version; running the tests."
             exit 0
           fi
-          runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/post-merge.yml/runs?head_sha=${parent}&status=success" -q '.total_count')"
+
+          runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/post-merge.yml/runs?head_sha=${cur}&status=success" -q '.total_count')"
           if [ "$runs" -gt 0 ]; then
-            echo "Post-merge Tests passed on ${parent}; skipping the tests." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "Post-merge Tests passed on ${cur} (${steps} version-bump commit(s) beneath tag); skipping the tests." | tee -a "$GITHUB_STEP_SUMMARY"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
-            echo "No green Post-merge Tests run on ${parent}; running the tests."
+            echo "No green Post-merge Tests run on ${cur}; running the tests."
           fi
 
       - if: steps.tested.outputs.skip != 'true'
