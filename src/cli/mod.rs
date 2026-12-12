@@ -89,6 +89,12 @@ async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Resu
             (),
         ));
     }
+    if is_help
+        && !startup.help
+        && let Some(err) = usage::unknown_arguments_error(&startup.positionals[1..])
+    {
+        return Err(err);
+    }
     if is_help && startup.json {
         output::write_stdout_always(&output::json_success_line("help", &help_catalog(&help_ctx)));
         return Ok(0);
@@ -122,12 +128,6 @@ async fn dispatch(
     help_ctx: &HelpContext,
     is_help: bool,
 ) -> Result<u8, CliError> {
-    if is_help
-        && !startup.help
-        && let Some(err) = usage::unknown_arguments_error(&startup.positionals[1..])
-    {
-        return Err(err);
-    }
     let root = Cli::command();
     if startup.help || startup.trailing_help || is_help {
         let mut cur = &root;

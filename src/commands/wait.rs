@@ -235,7 +235,7 @@ pub async fn wait_for_build(
     let emit_output = !options.suppress_output;
     let is_build = options.style == WatchStyle::Build;
     let job_url = target.job_url().map(str::to_string);
-    let controls = if is_build && options.suppress_output {
+    let controls = if !session.interactive() || options.suppress_output {
         None
     } else {
         WatchControls::listen(ctx)

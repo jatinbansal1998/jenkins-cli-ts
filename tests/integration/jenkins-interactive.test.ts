@@ -19,6 +19,7 @@ import {
   withCliHome,
 } from "./jenkins/harness";
 import { jenkinsJson, post, until } from "./jenkins-rest";
+import { runInteractiveCliToExit } from "./jenkins-pty";
 
 const down = "\u001b[B";
 const esc = "\u001b";
@@ -489,6 +490,65 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
         rmSync(checkout, { recursive: true, force: true });
       }
     }, 180_000);
+
+    test("status with an exact job name skips the job picker", async () => {
+      await withCliHome(async (home) => {
+        const number = await finishedBuild("cli-no-params");
+        await runCli(home, ["list", "--refresh", "--json"]);
+        const session = await observeInteractiveCli(
+          home,
+          ["status", "cli-no-params", "--no-banner"],
+          [{ text: "Action for cli-no-params", input: esc }],
+        );
+        expect(session.output).toContain(
+          `Last build for cli-no-params: #${number}`,
+        );
+        expect(session.output).not.toContain("Job name or description");
+      });
+    }, 60_000);
+
+    test.skipIf(process.platform !== "linux")(
+      "wait --json and wait --non-interactive do not enable watch controls on a terminal",
+      async () => {
+        await withCliHome(async (home) => {
+          const number = await finishedBuild("cli-no-params");
+          const jobUrl = `${jenkinsUrl}/job/cli-no-params/`;
+          const jsonRun = await runInteractiveCliToExit(
+            home,
+            ["wait", "--job-url", jobUrl, "--build", String(number), "--json"],
+            [],
+          );
+          expect(jsonRun.exitCode, jsonRun.output).toBe(0);
+          expect(jsonRun.output).not.toContain("HINT: Controls:");
+          const payload = JSON.parse(jsonRun.output.trim()) as {
+            ok: boolean;
+            command: string;
+            data: { result: string; build: { number: number } };
+          };
+          expect(payload).toMatchObject({
+            ok: true,
+            command: "wait",
+            data: { result: "SUCCESS", build: { number } },
+          });
+
+          const nonInteractiveRun = await runInteractiveCliToExit(
+            home,
+            [
+              "wait",
+              "--job-url",
+              jobUrl,
+              "--build",
+              String(number),
+              "--non-interactive",
+            ],
+            [],
+          );
+          expect(nonInteractiveRun.exitCode, nonInteractiveRun.output).toBe(0);
+          expect(nonInteractiveRun.output).not.toContain("HINT: Controls:");
+        });
+      },
+      60_000,
+    );
 
     // Last: it queues a build that can never start, and cancels it after.
     test("queue shows a queued item's URL and returns to the list", async () => {
