@@ -1,9 +1,9 @@
 {
-  "recordedOn": "2026-12-10",
+  "recordedOn": "2026-12-12",
   "source": {
     "request": {
       "method": "GET",
-      "url": "https://api.github.com/repositories/1146710815/releases/assets/858536254",
+      "url": "https://api.github.com/repositories/1146710815/releases/assets/871043325",
       "accept": "application/octet-stream"
     }
   },
@@ -12,7 +12,7 @@
     "status": 302,
     "headers": {
       "content-type": "text/html;charset=utf-8",
-      "location": "https://release-assets.githubusercontent.com/github-production-release-asset/1146710815/ed789e34-fbe8-453f-84b5-e0f1e039f5cf"
+      "location": "https://release-assets.githubusercontent.com/github-production-release-asset/1146710815/606bb9b5-6c41-4bf5-ba4e-0371948e77a1"
     },
     "body": ""
   }
