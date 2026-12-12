@@ -76,9 +76,9 @@ const mutations: Mutation[] = network
         name: "hides the latest build result",
         file: "src/jenkins/client.rs",
         original:
-          "building: last.building.unwrap_or(false),\n            result: last.result.flatten(),",
+          "Ok(build_status_from_api(\n            &last,\n            build_url,\n            details.as_ref(),\n            pipeline,\n            queue_time_ms,\n            data.disabled,\n        ))",
         replacement:
-          "building: last.building.unwrap_or(false),\n            result: None,",
+          "let mut status = build_status_from_api(\n            &last,\n            build_url,\n            details.as_ref(),\n            pipeline,\n            queue_time_ms,\n            data.disabled,\n        );\n        status.result = None;\n        Ok(status)",
       },
       {
         name: "requests JSON instead of progressive build logs",
